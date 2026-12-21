@@ -31,6 +31,7 @@ import im.yunluo7.hikaria.data.DEFAULT_UI_SCALE
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.macos.MacOsThemeObserver
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
+import im.yunluo7.hikaria.ui.animation.LocalDropletAnimationEnabled
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuRepresentation
 import im.yunluo7.hikaria.ui.components.resolveLiuliScrollbarStyle
 import kotlinx.coroutines.Dispatchers
@@ -201,6 +202,7 @@ fun HikariaDesktopTheme(
     colorSource: ColorSource = ColorSource.SYSTEM,
     seedColor: Int = LIULI_DEFAULT_SEED,
     liquidGlassEnabled: Boolean = true,
+    dropletAnimationEnabled: Boolean = true,
     uiScale: Float = DEFAULT_UI_SCALE,
     chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
     showMessageSeconds: Boolean = true,
@@ -334,6 +336,7 @@ fun HikariaDesktopTheme(
             val liquidGlass = liquidGlassEnabled && shaderSupported
             CompositionLocalProvider(
                 LocalLiquidGlass provides liquidGlass,
+                LocalDropletAnimationEnabled provides dropletAnimationEnabled,
                 LocalChatColors provides chatColors,
                 LocalChatFontSizeSp provides chatFontSizeSp,
                 LocalShowMessageSeconds provides showMessageSeconds,

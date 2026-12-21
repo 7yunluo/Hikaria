@@ -3,8 +3,6 @@
 
 package im.yunluo7.hikaria.ui.components
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.ContextMenuRepresentation
 import androidx.compose.foundation.ContextMenuState
@@ -26,34 +24,57 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.rememberPopupPositionProviderAtPosition
 import im.yunluo7.hikaria.platform.DesktopInputFocusBridge
 import im.yunluo7.hikaria.platform.LocalHostAwtWindow
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionConfig
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
+import im.yunluo7.hikaria.ui.animation.DropletExpandDirection
+import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
+import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
+import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalWindowSceneBackdrop
+import im.yunluo7.hikaria.ui.liquid.PopupWindowAlignedBackdrop
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import kotlinx.coroutines.channels.Channel
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -274,50 +295,231 @@ internal fun resolveDefaultContextMenuIcon(label: String): ImageVector? =
         else -> null
     }
 
+private class ContextMenuOpenCache {
+    var openStatus: ContextMenuState.Status.Open? = null
+    var items: List<ContextMenuItem> = emptyList()
+    var openSeq: Int = 0
+    var wasOpen: Boolean = false
+    var clickedAction: Boolean = false
+}
+
 object LiuliContextMenuRepresentation : ContextMenuRepresentation {
-    @OptIn(ExperimentalComposeUiApi::class)
     @Composable
     override fun Representation(
         state: ContextMenuState,
         items: () -> List<ContextMenuItem>,
     ) {
-        val status = state.status
-        if (status !is ContextMenuState.Status.Open) return
-        val menuItems = remember(status) { items() }
-        if (menuItems.isEmpty()) return
-
-        val popupPositionProvider = rememberPopupPositionProviderAtPosition(
-            positionPx = status.rect.center,
-            windowMargin = 8.dp,
+        val openStatus = state.status as? ContextMenuState.Status.Open
+        // Zero-idle fast path: closed ContextMenuAreas (80+ cells in StickerPanel, avatars,
+        // room rows, etc.) must NEVER allocate DropletAdhesionState, Channels, or LaunchedEffect
+        // coroutines until the user actually right-clicks that item.
+        var activeSession by remember { mutableStateOf(false) }
+        if (openStatus != null && !activeSession) {
+            activeSession = true
+        }
+        if (!activeSession) {
+            return
+        }
+        LiuliActiveContextMenuRepresentation(
+            state = state,
+            openStatus = openStatus,
+            items = items,
+            onSessionFinished = { activeSession = false },
         )
-        val hostWindow = LocalHostAwtWindow.current
-        DisposableEffect(status, hostWindow) {
-            onDispose {
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun LiuliActiveContextMenuRepresentation(
+    state: ContextMenuState,
+    openStatus: ContextMenuState.Status.Open?,
+    items: () -> List<ContextMenuItem>,
+    onSessionFinished: () -> Unit,
+) {
+    val openCache = remember { ContextMenuOpenCache() }
+    if (openStatus != null) {
+        if (!openCache.wasOpen || openCache.openStatus != openStatus) {
+            openCache.openStatus = openStatus
+            openCache.items = items()
+            openCache.openSeq += 1
+            openCache.clickedAction = false
+        }
+        openCache.wasOpen = true
+    } else {
+        openCache.wasOpen = false
+    }
+
+    val activeStatus = openStatus ?: openCache.openStatus
+    val cachedItems = openCache.items
+    val dropletState = rememberDropletAdhesionState(
+        targetOpen = openStatus != null && cachedItems.isNotEmpty(),
+        resetKey = openCache.openSeq,
+        config = DropletAdhesionConfig.ContextMenu,
+        buttonRadiusDp = 14f,
+        initialOpen = false,
+    )
+    // Read granular boolean isVisible (NOT dropletState.frame) so Popup does NOT recompose at 60-120Hz!
+    val isVisible = dropletState.isVisible
+    val hostWindow = LocalHostAwtWindow.current
+    val windowSceneBackdrop = LocalWindowSceneBackdrop.current
+    val isPopupSessionActive = activeStatus != null && cachedItems.isNotEmpty() && (openStatus != null || isVisible)
+    var sceneSnapshotCaptured by remember(openCache.openSeq) { mutableStateOf(false) }
+    var captureRetryTick by remember(openCache.openSeq) { mutableIntStateOf(0) }
+    val snapshotStateChannel = remember(openCache.openSeq) { Channel<Boolean>(Channel.CONFLATED) }
+    val shouldCaptureScene = isPopupSessionActive && !sceneSnapshotCaptured
+
+    LaunchedEffect(snapshotStateChannel, isPopupSessionActive) {
+        if (!isPopupSessionActive) return@LaunchedEffect
+        for (captured in snapshotStateChannel) {
+            if (sceneSnapshotCaptured != captured) {
+                sceneSnapshotCaptured = captured
+            }
+        }
+    }
+
+    // Acquire window scene recording on Frame 0 and release IMMEDIATELY after the popup captures
+    // its tight cropped region snapshot on Frame 1 — eliminating continuous whole-window recording
+    // and nested full-window RenderNode replay while the context menu is open or hovered!
+    DisposableEffect(shouldCaptureScene, windowSceneBackdrop) {
+        if (shouldCaptureScene) {
+            windowSceneBackdrop?.acquire()
+        }
+        onDispose {
+            if (shouldCaptureScene) {
+                windowSceneBackdrop?.release()
+            }
+        }
+    }
+
+    // Ensure static submenu expansions or non-animated popups redraw once after root finishes
+    // recording so the fresh cropped snapshot is captured and root recording releases promptly.
+    LaunchedEffect(shouldCaptureScene, isVisible, openCache.openSeq) {
+        if (!shouldCaptureScene || !isVisible) return@LaunchedEffect
+        withFrameNanos { }
+        withFrameNanos { }
+        if (shouldCaptureScene && !sceneSnapshotCaptured) {
+            captureRetryTick += 1
+        }
+    }
+
+    // Restore keyboard/IME focus strictly when the context menu session actually closes.
+    DisposableEffect(isPopupSessionActive, hostWindow) {
+        onDispose {
+            if (isPopupSessionActive && !openCache.clickedAction) {
                 DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow)
             }
         }
+    }
+
+    SideEffect {
+        if (openStatus == null && !isVisible) {
+            openCache.openStatus = null
+            openCache.items = emptyList()
+            onSessionFinished()
+        }
+    }
+
+    if (activeStatus == null || cachedItems.isEmpty() || !isVisible) {
+        return
+    }
+
+        val density = LocalDensity.current
+        // 28.dp outer pad accommodates 18.dp POPOVER drop-shadow tail + spring overshoot without hard clipping
+        val outerPad = 28.dp
+        val outerPadPx = with(density) { outerPad.roundToPx() }
+        val snapshotPadPx = with(density) { 48.dp.roundToPx() }
+        var flippedLeft by remember(openCache.openSeq) { mutableStateOf(false) }
+        var flippedUp by remember(openCache.openSeq) { mutableStateOf(false) }
+        val popupWindowOriginRef = remember(openCache.openSeq) { arrayOf<IntOffset?>(null) }
+        val popupWindowSizeRef = remember(openCache.openSeq) { arrayOf<IntSize?>(null) }
+        val basePositionProvider = rememberPopupPositionProviderAtPosition(
+            positionPx = activeStatus.rect.center,
+            windowMargin = 8.dp,
+        )
+
+        val popupPositionProvider = remember(basePositionProvider, outerPadPx, openCache.openSeq) {
+            object : PopupPositionProvider {
+                override fun calculatePosition(
+                    anchorBounds: IntRect,
+                    windowSize: IntSize,
+                    layoutDirection: LayoutDirection,
+                    popupContentSize: IntSize,
+                ): IntOffset {
+                    val menuW = (popupContentSize.width - outerPadPx * 2).coerceAtLeast(1)
+                    val menuH = (popupContentSize.height - outerPadPx * 2).coerceAtLeast(1)
+                    val clickPos = basePositionProvider.calculatePosition(
+                        anchorBounds = anchorBounds,
+                        windowSize = windowSize,
+                        layoutDirection = layoutDirection,
+                        popupContentSize = IntSize(1, 1),
+                    )
+                    val menuPos = basePositionProvider.calculatePosition(
+                        anchorBounds = anchorBounds,
+                        windowSize = windowSize,
+                        layoutDirection = layoutDirection,
+                        popupContentSize = IntSize(menuW, menuH),
+                    )
+                    val willFlipLeft = menuPos.x < clickPos.x - 4
+                    val willFlipUp = menuPos.y < clickPos.y - 4
+                    if (flippedLeft != willFlipLeft) flippedLeft = willFlipLeft
+                    if (flippedUp != willFlipUp) flippedUp = willFlipUp
+
+                    val popupOrigin = IntOffset(menuPos.x - outerPadPx, menuPos.y - outerPadPx)
+                    popupWindowOriginRef[0] = popupOrigin
+                    popupWindowSizeRef[0] = popupContentSize
+                    return popupOrigin
+                }
+            }
+        }
+
+        val minRecordVersion = remember(openCache.openSeq, windowSceneBackdrop) {
+            windowSceneBackdrop?.backdrop?.recordVersion ?: 0L
+        }
+        val alignedSceneBackdrop = remember(
+            windowSceneBackdrop,
+            popupWindowOriginRef,
+            popupWindowSizeRef,
+            snapshotPadPx,
+            minRecordVersion,
+            snapshotStateChannel,
+        ) {
+            windowSceneBackdrop?.let { controller ->
+                PopupWindowAlignedBackdrop(
+                    delegate = controller.backdrop,
+                    popupWindowOriginProvider = { popupWindowOriginRef[0] },
+                    popupWindowSizeProvider = { popupWindowSizeRef[0] },
+                    snapshotPaddingPx = snapshotPadPx,
+                    minRecordVersionForCapture = minRecordVersion,
+                    onSnapshotStateChanged = { captured ->
+                        snapshotStateChannel.trySend(captured)
+                    },
+                )
+            }
+        }
+        DisposableEffect(alignedSceneBackdrop) {
+            onDispose {
+                alignedSceneBackdrop?.dispose()
+            }
+        }
+        val fallbackFrostedBackdrop = LocalBackdrop.current ?: LocalRootBackdrop.current
+        val fallbackLiquidBackdrop = LocalLiquidBackdrop.current ?: LocalLiquidRootBackdrop.current
+        val popupFrostedBackdrop = alignedSceneBackdrop ?: fallbackFrostedBackdrop
+        val popupLiquidBackdrop = alignedSceneBackdrop ?: fallbackLiquidBackdrop
 
         Popup(
             popupPositionProvider = popupPositionProvider,
             onDismissRequest = { state.status = ContextMenuState.Status.Closed },
             properties = PopupProperties(focusable = true),
         ) {
-            var submenuStack by remember(status) {
+            var submenuStack by remember(openCache.openSeq) {
                 mutableStateOf<List<Pair<String, List<ContextMenuItem>>>>(emptyList())
-            }
-            val openProgress = remember(status) { Animatable(0f) }
-            LaunchedEffect(status) {
-                openProgress.snapTo(0f)
-                openProgress.animateTo(
-                    targetValue = 1f,
-                    animationSpec = spring(dampingRatio = 0.74f, stiffness = 500f),
-                )
             }
 
             val liuli = LocalLiuliPalette.current
             val dangerColor = MiuixTheme.colorScheme.error
             val activeTitle = submenuStack.lastOrNull()?.first
-            val activeItems = submenuStack.lastOrNull()?.second ?: menuItems
+            val activeItems = submenuStack.lastOrNull()?.second ?: cachedItems
             val hasAnyIcon = remember(activeItems) {
                 activeItems.any { item ->
                     val styled = item as? LiuliContextMenuItem
@@ -327,74 +529,94 @@ object LiuliContextMenuRepresentation : ContextMenuRepresentation {
             }
 
             val menuScrollState = rememberScrollState()
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        val p = openProgress.value.coerceAtLeast(0f)
-                        scaleX = 0.88f + 0.12f * p
-                        scaleY = 0.76f + 0.24f * p
-                        alpha = (p * 1.4f).coerceIn(0f, 1f)
-                        transformOrigin = TransformOrigin(0.15f, 0f)
-                    }
-                    .shadow(16.dp, DESKTOP_CONTEXT_MENU_SHAPE, clip = false)
-                    .clip(DESKTOP_CONTEXT_MENU_SHAPE)
-                    .background(liuli.dialogSurface)
-                    .border(0.6.dp, liuli.hairline, DESKTOP_CONTEXT_MENU_SHAPE),
+            CompositionLocalProvider(
+                LocalBackdrop provides popupFrostedBackdrop,
+                LocalLiquidBackdrop provides popupLiquidBackdrop,
             ) {
-                Column(
+                Box(
                     modifier = Modifier
-                        .width(IntrinsicSize.Max)
-                        .widthIn(min = 188.dp, max = 264.dp)
-                        .verticalScroll(menuScrollState)
-                        .padding(vertical = 4.dp),
+                        .drawBehind {
+                            // Read captureRetryTick in draw phase so static submenu resizes wake
+                            // PopupWindowAlignedBackdrop without triggering Popup recomposition.
+                            @Suppress("UNUSED_EXPRESSION")
+                            captureRetryTick
+                        }
+                        .padding(outerPad),
                 ) {
-                    if (activeTitle != null) {
-                        DesktopContextMenuRow(
-                            icon = MiuixIcons.ChevronBackward,
-                            label = activeTitle.trimEnd('…', '.').ifBlank { "返回" },
-                            textColor = liuli.onGlassSecondary,
-                            hoverBg = liuli.hoverOverlay,
-                            reserveIconSlot = true,
-                            onClick = { submenuStack = submenuStack.dropLast(1) },
-                        )
-                        DesktopContextMenuDivider(liuli.hairline)
-                    }
-                    activeItems.forEachIndexed { index, item ->
-                        val styled = item as? LiuliContextMenuItem
-                        if (index > 0 && styled?.dividerBefore == true) {
-                            DesktopContextMenuDivider(liuli.hairline)
-                        }
-                        val icon = styled?.icon ?: resolveDefaultContextMenuIcon(item.label)
-                        val textColor = if (styled?.isDanger == true) dangerColor else liuli.onGlass
-                        val children = styled?.children.orEmpty()
-                        val hasChildren = children.isNotEmpty()
-                        val trailingIcon = when {
-                            hasChildren -> MiuixIcons.ChevronForward
-                            styled?.isSelected == true -> MiuixIcons.Ok
-                            else -> null
-                        }
-                        DesktopContextMenuRow(
-                            icon = icon,
-                            label = item.label,
-                            textColor = textColor,
-                            hoverBg = liuli.hoverOverlay,
-                            reserveIconSlot = hasAnyIcon,
-                            leadingContent = styled?.leadingContent,
-                            trailingIcon = trailingIcon,
-                            trailingIconTint = if (hasChildren) liuli.onGlassSecondary else liuli.brand,
-                            onClick = {
-                                if (hasChildren) {
-                                    submenuStack = submenuStack + (item.label to children)
-                                } else {
-                                    state.status = ContextMenuState.Status.Closed
-                                    item.onClick()
+                    DropletAdhesionPanelHost(
+                        state = dropletState,
+                        direction = if (flippedUp) DropletExpandDirection.UP else DropletExpandDirection.DOWN,
+                        anchorPivotX = if (flippedLeft) 0.88f else 0.12f,
+                        panelCornerRadius = 14.dp,
+                        anchorBelowGap = 0.dp,
+                        shadowBleed = 0.dp,
+                        includeButtonCap = false,
+                        enableBridge = false,
+                    ) {
+                        GlassPanel(
+                            role = GlassPanelRole.POPOVER,
+                            elevated = true,
+                            shape = DESKTOP_CONTEXT_MENU_SHAPE,
+                        ) {
+                            Box {
+                                Column(
+                                    modifier = Modifier
+                                        .width(IntrinsicSize.Max)
+                                        .widthIn(min = 188.dp, max = 264.dp)
+                                        .verticalScroll(menuScrollState)
+                                        .padding(vertical = 4.dp),
+                                ) {
+                                    if (activeTitle != null) {
+                                        DesktopContextMenuRow(
+                                            icon = MiuixIcons.ChevronBackward,
+                                            label = activeTitle.trimEnd('…', '.').ifBlank { "返回" },
+                                            textColor = liuli.onGlassSecondary,
+                                            hoverBg = liuli.hoverOverlay,
+                                            reserveIconSlot = true,
+                                            onClick = { submenuStack = submenuStack.dropLast(1) },
+                                        )
+                                        DesktopContextMenuDivider(liuli.hairline)
+                                    }
+                                    activeItems.forEachIndexed { index, item ->
+                                        val styled = item as? LiuliContextMenuItem
+                                        if (index > 0 && styled?.dividerBefore == true) {
+                                            DesktopContextMenuDivider(liuli.hairline)
+                                        }
+                                        val icon = styled?.icon ?: resolveDefaultContextMenuIcon(item.label)
+                                        val textColor = if (styled?.isDanger == true) dangerColor else liuli.onGlass
+                                        val children = styled?.children.orEmpty()
+                                        val hasChildren = children.isNotEmpty()
+                                        val trailingIcon = when {
+                                            hasChildren -> MiuixIcons.ChevronForward
+                                            styled?.isSelected == true -> MiuixIcons.Ok
+                                            else -> null
+                                        }
+                                        DesktopContextMenuRow(
+                                            icon = icon,
+                                            label = item.label,
+                                            textColor = textColor,
+                                            hoverBg = liuli.hoverOverlay,
+                                            reserveIconSlot = hasAnyIcon,
+                                            leadingContent = styled?.leadingContent,
+                                            trailingIcon = trailingIcon,
+                                            trailingIconTint = if (hasChildren) liuli.onGlassSecondary else liuli.brand,
+                                            onClick = {
+                                                if (hasChildren) {
+                                                    submenuStack = submenuStack + (item.label to children)
+                                                } else {
+                                                    openCache.clickedAction = true
+                                                    state.status = ContextMenuState.Status.Closed
+                                                    item.onClick()
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
-                            },
-                        )
+                                DesktopVerticalScrollbarOverlay(scrollState = menuScrollState, compact = true)
+                            }
+                        }
                     }
                 }
-                DesktopVerticalScrollbarOverlay(scrollState = menuScrollState, compact = true)
             }
         }
-    }
 }

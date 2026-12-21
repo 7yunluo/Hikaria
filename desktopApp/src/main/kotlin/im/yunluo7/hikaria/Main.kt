@@ -195,7 +195,10 @@ import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalPreBlurredPanelSnapshot
 import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalWindowLiveResizing
+import im.yunluo7.hikaria.ui.liquid.LocalWindowSceneBackdrop
+import im.yunluo7.hikaria.ui.liquid.WindowSceneBackdropController
 import im.yunluo7.hikaria.ui.liquid.rememberSinglePassLayerBackdrop
+import im.yunluo7.hikaria.ui.liquid.singlePassLayerBackdrop
 import im.yunluo7.hikaria.ui.media.DesktopImageLoaderHolder
 import im.yunluo7.hikaria.ui.media.LocalDesktopImageLoader
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
@@ -309,6 +312,7 @@ private data class MainWindowChromePrefs(
     val colorSource: ColorSource,
     val seedColor: Int,
     val liquidGlassEnabled: Boolean,
+    val dropletAnimationEnabled: Boolean,
     val followSystemUiScale: Boolean,
     val uiScale: Float,
     val chatFontSizeSp: Float,
@@ -334,6 +338,7 @@ private data class MainWindowChromePrefs(
             colorSource = prefs.colorSource,
             seedColor = prefs.seedColor,
             liquidGlassEnabled = prefs.liquidGlassEnabled,
+            dropletAnimationEnabled = prefs.dropletAnimationEnabled,
             followSystemUiScale = prefs.followSystemUiScale,
             uiScale = prefs.uiScale,
             chatFontSizeSp = prefs.chatFontSizeSp,
@@ -1641,6 +1646,7 @@ fun main() {
                 colorSource = chromePrefs.colorSource,
                 seedColor = chromePrefs.seedColor,
                 liquidGlassEnabled = chromePrefs.liquidGlassEnabled,
+                dropletAnimationEnabled = chromePrefs.dropletAnimationEnabled,
                 uiScale = effectiveUiScale,
                 chatFontSizeSp = chromePrefs.chatFontSizeSp,
                 showMessageSeconds = chromePrefs.showMessageSeconds,
@@ -1656,6 +1662,14 @@ fun main() {
                     rememberSinglePassLayerBackdrop()
                 } else {
                     null
+                }
+                val windowSceneBackdrop = if (chromePrefs.liquidGlassEnabled) {
+                    rememberSinglePassLayerBackdrop()
+                } else {
+                    null
+                }
+                val windowSceneBackdropController = remember(windowSceneBackdrop) {
+                    windowSceneBackdrop?.let { WindowSceneBackdropController(it) }
                 }
                 val rootBackdrop = if (!isLiquidMaterial) sharedRootBackdrop else null
                 val liquidRootBackdrop = if (isLiquidMaterial) sharedRootBackdrop else null
@@ -1739,6 +1753,7 @@ fun main() {
                     LocalPlatformPrefetchScheduler provides desktopPrefetchScheduler,
                     LocalRootBackdrop provides rootBackdrop,
                     LocalLiquidRootBackdrop provides liquidRootBackdrop,
+                    LocalWindowSceneBackdrop provides windowSceneBackdropController,
                     LocalPreBlurredPanelSnapshot provides staticPanelSnapshot,
                     LocalWindowLiveResizing provides isWindowLiveResizing,
                     LocalMediaCache provides store.mediaCache,
@@ -1841,6 +1856,16 @@ fun main() {
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(windowShape)
+                            .then(
+                                if (windowSceneBackdropController != null) {
+                                    Modifier.singlePassLayerBackdrop(
+                                        backdrop = windowSceneBackdropController.backdrop,
+                                        enabledProvider = { windowSceneBackdropController.hasActivePopup },
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .let { base ->
                                 if (applyWindowRounding) base.border(1.dp, windowOutlineColor, windowShape) else base
                             }

@@ -32,7 +32,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,8 +63,10 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
@@ -87,11 +91,18 @@ import im.yunluo7.hikaria.protocol.ReactionChoice
 import im.yunluo7.hikaria.protocol.ReactionPickerCategory
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import im.yunluo7.hikaria.protocol.StandaloneFaceContent
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionConfig
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
+import im.yunluo7.hikaria.ui.animation.DropletExpandDirection
+import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
 import im.yunluo7.hikaria.ui.components.DESKTOP_CONTEXT_MENU_SHAPE
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuCustomRow
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuDivider
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuRow
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
+import im.yunluo7.hikaria.ui.liquid.WithCachedRegionBackdrop
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
@@ -131,6 +142,28 @@ data class DesktopMessageMenuAnchor(
     val onSelectAllText: (() -> Unit)? = null,
     val targetAttachmentFile: MessageFile? = null,
 )
+
+/**
+ * Tracks live root-space hit rects of the active message context menu surfaces so the parent
+ * chat container can pass rapid right-clicks directly through to message bubbles behind it while
+ * consuming outside left-clicks to dismiss.
+ */
+internal class DesktopMessageMenuHitBounds {
+    var quickReactionRect: Rect? = null
+    var expandedReactionRect: Rect? = null
+    var actionMenuRect: Rect? = null
+
+    fun contains(pointInRoot: Offset): Boolean =
+        quickReactionRect?.contains(pointInRoot) == true ||
+            expandedReactionRect?.contains(pointInRoot) == true ||
+            actionMenuRect?.contains(pointInRoot) == true
+
+    fun clear() {
+        quickReactionRect = null
+        expandedReactionRect = null
+        actionMenuRect = null
+    }
+}
 
 internal enum class DesktopMessageMenuMode {
     SELECTED_TEXT,
@@ -461,85 +494,117 @@ internal fun DesktopMessageContextMenu(
     selfRole: GroupRoleRank = GroupRoleRank.MEMBER,
     groupMembersById: Map<Long, GroupMember> = emptyMap(),
     resolveEssenceState: (Message) -> MessageEssenceState = { MessageEssenceState.UNKNOWN },
+    hitBounds: DesktopMessageMenuHitBounds? = null,
 ) {
-    var displayedAnchor by remember { mutableStateOf<DesktopMessageMenuAnchor?>(null) }
-    var reactionExpanded by remember { mutableStateOf(false) }
-    var selectedCategory by remember { mutableStateOf(ReactionPickerCategory.ALL) }
-    val scrimAlpha = remember { Animatable(0f) }
-    val reactionProgress = remember { Animatable(0f) }
-    val menuProgress = remember { Animatable(0f) }
-    val expandedProgress = remember { Animatable(0f) }
-    val emojiScales = remember { List(QqReactionCatalog.QUICK_BAR_LIMIT) { Animatable(0f) } }
+    var overlayBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
+    val anchorCache = remember { object { var displayed: DesktopMessageMenuAnchor? = null } }
+    if (anchor != null) {
+        anchorCache.displayed = anchor
+    }
 
-    LaunchedEffect(anchor) {
-        if (anchor != null) {
-            val shouldReset = displayedAnchor == null ||
-                displayedAnchor?.message?.id != anchor.message.id ||
-                displayedAnchor?.selectedText != anchor.selectedText ||
-                displayedAnchor?.targetAttachmentFile != anchor.targetAttachmentFile
-            displayedAnchor = anchor
-            if (shouldReset) {
-                reactionExpanded = false
-                selectedCategory = ReactionPickerCategory.ALL
-                expandedProgress.snapTo(0f)
-                scrimAlpha.snapTo(0f)
-                reactionProgress.snapTo(0f)
-                menuProgress.snapTo(0f)
-                emojiScales.forEach { it.snapTo(0.35f) }
-            }
+    val currentAnchor = anchor ?: anchorCache.displayed
+    val anchorKey = remember(
+        currentAnchor?.message?.id,
+        currentAnchor?.selectedText,
+        currentAnchor?.targetAttachmentFile,
+        currentAnchor?.pointerInRoot,
+    ) {
+        currentAnchor?.let {
+            val att = it.targetAttachmentFile
+            val attKey = if (att != null) "${att.fid}|${att.name}|${att.size}|${att.url}" else ""
+            "${it.message.id}|${it.selectedText}|$attKey|${it.pointerInRoot.x.toInt()},${it.pointerInRoot.y.toInt()}"
+        }
+    }
+    var reactionExpanded by remember(anchorKey) { mutableStateOf(false) }
+    var selectedCategory by remember(anchorKey) { mutableStateOf(ReactionPickerCategory.ALL) }
+    val emojiScales = remember { List(QqReactionCatalog.QUICK_BAR_LIMIT) { Animatable(0f) } }
+    val measuredHitRects = remember(anchorKey) {
+        object {
+            var quick: Rect? = null
+            var expanded: Rect? = null
+            var menu: Rect? = null
+        }
+    }
+    val canReactNow = currentAnchor != null &&
+        resolveDesktopMessageMenuMode(currentAnchor.selectedText) == DesktopMessageMenuMode.MESSAGE &&
+        !readOnlyMode &&
+        canShowDesktopMessageReactions(isGroup, currentAnchor.message, canSetMessageReaction)
+
+    val reactionDropletState = rememberDropletAdhesionState(
+        targetOpen = anchor != null && canReactNow && !reactionExpanded,
+        resetKey = anchorKey,
+        config = DropletAdhesionConfig.ContextMenu,
+        buttonRadiusDp = 15f,
+        initialOpen = false,
+    )
+    val expandedDropletState = rememberDropletAdhesionState(
+        targetOpen = anchor != null && canReactNow && reactionExpanded,
+        resetKey = anchorKey,
+        config = DropletAdhesionConfig.ContextMenu,
+        buttonRadiusDp = 16f,
+        initialOpen = false,
+    )
+    val menuDropletState = rememberDropletAdhesionState(
+        targetOpen = anchor != null && !reactionExpanded,
+        resetKey = anchorKey,
+        config = DropletAdhesionConfig.ContextMenu,
+        buttonRadiusDp = 15f,
+        initialOpen = false,
+    )
+
+    // Read granular boolean isVisible (NOT *.frame.isVisible) so this 1700-line composable
+    // NEVER recomposes at 60-120Hz while droplet springs animate!
+    val anyVisible = reactionDropletState.isVisible ||
+        expandedDropletState.isVisible ||
+        menuDropletState.isVisible
+
+    SideEffect {
+        if (anchor == null) {
+            hitBounds?.clear()
+        } else if (hitBounds != null) {
+            hitBounds.quickReactionRect = if (canReactNow && !reactionExpanded) measuredHitRects.quick else null
+            hitBounds.expandedReactionRect = if (canReactNow && reactionExpanded) measuredHitRects.expanded else null
+            hitBounds.actionMenuRect = if (!reactionExpanded) measuredHitRects.menu else null
+        }
+        if (anchor == null && !anyVisible && anchorCache.displayed != null) {
+            reactionExpanded = false
+            anchorCache.displayed = null
+        }
+    }
+
+    LaunchedEffect(anchor != null && canReactNow && !reactionExpanded, anchorKey) {
+        if (anchor != null && canReactNow && !reactionExpanded) {
+            emojiScales.forEach { it.snapTo(0.38f) }
             coroutineScope {
-                launch { scrimAlpha.animateTo(1f, tween(150)) }
-                launch {
-                    reactionProgress.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(dampingRatio = 0.64f, stiffness = 480f),
-                    )
-                }
-                launch {
-                    delay(24L)
-                    menuProgress.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(dampingRatio = 0.74f, stiffness = 500f),
-                    )
-                }
                 emojiScales.forEachIndexed { idx, anim ->
                     launch {
-                        delay(idx * 20L)
+                        delay(idx * 18L)
                         anim.animateTo(
                             targetValue = 1f,
-                            animationSpec = spring(dampingRatio = 0.54f, stiffness = 520f),
+                            animationSpec = spring(dampingRatio = 0.56f, stiffness = 520f),
                         )
                     }
                 }
             }
-        } else if (displayedAnchor != null) {
-            coroutineScope {
-                launch { scrimAlpha.animateTo(0f, tween(120)) }
-                launch { reactionProgress.animateTo(0f, tween(110)) }
-                launch { menuProgress.animateTo(0f, tween(110)) }
-                launch { expandedProgress.animateTo(0f, tween(110)) }
-                emojiScales.forEach { anim ->
-                    launch { anim.animateTo(0f, tween(90)) }
-                }
-            }
-            reactionExpanded = false
-            displayedAnchor = null
         }
     }
 
-    LaunchedEffect(reactionExpanded) {
-        if (reactionExpanded) {
-            expandedProgress.snapTo(0f)
-            expandedProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.76f, stiffness = 500f),
-            )
-        } else {
-            expandedProgress.snapTo(0f)
-        }
+    // 始终保持轻量根坐标系锚点追踪，确保首次右键当帧即精确对齐鼠标位置；关闭时无任何拦截开销
+    if (currentAnchor == null || !anyVisible) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        val nextBounds = coords.boundsInRoot()
+                        if (overlayBoundsInRoot != nextBounds) {
+                            overlayBoundsInRoot = nextBounds
+                        }
+                    }
+                },
+        )
+        return
     }
-
-    val currentAnchor = displayedAnchor ?: return
     val msg = currentAnchor.message
     val liuli = LocalLiuliPalette.current
     val density = LocalDensity.current
@@ -609,14 +674,17 @@ internal fun DesktopMessageContextMenu(
         }
     }
     val reactionPivotX = if (isSelf) 0.88f else 0.12f
+    val expandedPivotX = if (isSelf) 0.88f else 0.65f
 
-    val dir = remember(msg.id) {
+    var reactionAbove by remember(anchorKey) { mutableStateOf(true) }
+    var menuAbove by remember(anchorKey) { mutableStateOf(false) }
+    var menuPivotX by remember(anchorKey) { mutableFloatStateOf(0.15f) }
+    val sizeCache = remember(anchorKey) {
         object {
-            var reactionAbove = true
-            var menuAbove = false
+            var collapsedReactionSize: IntSize = IntSize.Zero
+            var menuSize: IntSize = IntSize.Zero
         }
     }
-    var lastCollapsedReactionSize by remember(msg.id) { mutableStateOf(IntSize.Zero) }
     val quickChoices = remember(recentReactionKeys) {
         QqReactionCatalog.quickChoices(recentReactionKeys)
     }
@@ -638,18 +706,19 @@ internal fun DesktopMessageContextMenu(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .drawBehind {
-                val a = (0.10f * scrimAlpha.value).coerceIn(0f, 0.10f)
-                if (a > 0f) {
-                    drawRect(Color.Black.copy(alpha = a))
-                }
-            }
-            .onPointerEvent(PointerEventType.Press) { ev ->
-                if (shouldDismissMenuOnBackdropPress(anchor != null, ev.changes.any { !it.isConsumed })) {
-                    ev.changes.forEach { it.consume() }
-                    onDismiss()
-                }
-            }
+            .then(
+                // Standalone fallback backdrop when no parent hitBounds coordinator is wired
+                if (hitBounds == null && anchor != null) {
+                    Modifier.onPointerEvent(PointerEventType.Press) { ev ->
+                        if (shouldDismissMenuOnBackdropPress(anchor != null, ev.changes.any { !it.isConsumed })) {
+                            ev.changes.forEach { it.consume() }
+                            onDismiss()
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .onPreviewKeyEvent { ev ->
                 if (ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
                     if (reactionExpanded) {
@@ -663,217 +732,302 @@ internal fun DesktopMessageContextMenu(
                 }
             },
     ) {
-        var overlayBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
-
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
-                    val nextBounds = coords.boundsInRoot()
-                    if (overlayBoundsInRoot != nextBounds) {
-                        overlayBoundsInRoot = nextBounds
+                    if (coords.isAttached) {
+                        val nextBounds = coords.boundsInRoot()
+                        if (overlayBoundsInRoot != nextBounds) {
+                            overlayBoundsInRoot = nextBounds
+                        }
                     }
                 },
         ) {
+            val overlayMaxWidth = maxWidth
+            val overlayMaxHeight = maxHeight
             val marginPx = with(density) { 8.dp.roundToPx() }
             val sidePadPx = with(density) { 10.dp.roundToPx() }
             val gapPx = with(density) { 8.dp.roundToPx() }
-            val reactionTravelPx = with(density) { 12.dp.toPx() }
-            val menuTravelPx = with(density) { 10.dp.toPx() }
 
             Layout(
                 modifier = Modifier.fillMaxSize(),
                 content = {
-                    if (!canReact) {
-                        Box(modifier = Modifier.size(0.dp))
-                    } else if (reactionExpanded) {
-                        val expandedShape = RoundedCornerShape(18.dp)
-                        val maxGridW = (maxWidth - 20.dp).coerceAtLeast(220.dp)
-                        val panelWidth = minOf(340.dp, maxGridW)
-                        val maxGridH = (maxHeight - 16.dp).coerceAtLeast(180.dp)
-                        val panelHeight = minOf(316.dp, maxGridH)
-                        Column(
-                            modifier = Modifier
-                                .width(panelWidth)
-                                .height(panelHeight)
-                                .graphicsLayer {
-                                    val p = expandedProgress.value.coerceIn(0f, 1f)
-                                    val scale = 0.86f + 0.14f * p
-                                    scaleX = scale
-                                    scaleY = scale
-                                    alpha = (p * 1.35f).coerceIn(0f, 1f)
-                                    transformOrigin = TransformOrigin(reactionPivotX, 0f)
-                                }
-                                .shadow(16.dp, expandedShape, clip = false)
-                                .clip(expandedShape)
-                                .background(liuli.dialogSurface)
-                                .border(0.6.dp, liuli.hairline, expandedShape)
-                                .onPointerEvent(PointerEventType.Press) { ev ->
-                                    ev.changes.forEach { it.consume() }
-                                }
-                                .clickable(
-                                    indication = null,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    onClick = {},
-                                )
-                                .padding(top = 8.dp, bottom = 6.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                    // Slot 0: Quick reaction capsule bar (glass water-droplet morph)
+                    Box {
+                        if (canReact) {
+                            val capsuleShape = RoundedCornerShape(22.dp)
+                            val quickCoordsRef = remember(anchorKey) { arrayOf<LayoutCoordinates?>(null) }
+                            val quickCoordsProvider = remember(quickCoordsRef) { { quickCoordsRef[0] } }
+                            WithCachedRegionBackdrop(
+                                resetKey = anchorKey,
+                                anchorRegionCoordsProvider = quickCoordsProvider,
                             ) {
-                                ReactionPickerCategory.entries.forEach { cat ->
-                                    val active = selectedCategory == cat
-                                    var tabHover by remember(cat) { mutableStateOf(false) }
-                                    Box(
+                                DropletAdhesionPanelHost(
+                                    state = reactionDropletState,
+                                    direction = if (reactionAbove) DropletExpandDirection.UP else DropletExpandDirection.DOWN,
+                                    anchorPivotX = reactionPivotX,
+                                    panelCornerRadius = 22.dp,
+                                    anchorBelowGap = 0.dp,
+                                    shadowBleed = 18.dp,
+                                    includeButtonCap = false,
+                                    enableBridge = false,
+                                ) {
+                                    GlassPanel(
+                                        role = GlassPanelRole.CAPSULE,
+                                        elevated = true,
+                                        shape = capsuleShape,
                                         modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                when {
-                                                    active -> liuli.brand.copy(alpha = 0.22f)
-                                                    tabHover -> liuli.hoverOverlay
-                                                    else -> Color.Transparent
+                                            .onPlaced { coords ->
+                                                if (coords.isAttached) {
+                                                    quickCoordsRef[0] = coords
+                                                }
+                                            }
+                                            .onGloballyPositioned { coords ->
+                                                if (coords.isAttached) {
+                                                    val rect = coords.boundsInRoot()
+                                                    measuredHitRects.quick = rect
+                                                    if (hitBounds != null && anchor != null && !reactionExpanded) {
+                                                        hitBounds.quickReactionRect = rect
+                                                    }
+                                                }
+                                            },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .onPointerEvent(PointerEventType.Press) { ev ->
+                                                    ev.changes.forEach { it.consume() }
+                                                }
+                                                .clickable(
+                                                    indication = null,
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    onClick = {},
+                                                )
+                                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            quickChoices.forEachIndexed { idx, choice ->
+                                                val isActive = "${choice.type}_${choice.id}" in activeReactionKeySet
+                                                QuickReactionButton(
+                                                    choice = choice,
+                                                    isActive = isActive,
+                                                    scaleAnim = emojiScales.getOrNull(idx),
+                                                    onClick = { if (anchor != null) onReact(msg, choice) },
+                                                )
+                                            }
+                                            QuickReactionExpandButton(
+                                                scaleAnim = emojiScales.lastOrNull(),
+                                                onClick = {
+                                                    if (anchor != null) {
+                                                        selectedCategory = ReactionPickerCategory.ALL
+                                                        reactionExpanded = true
+                                                    }
                                                 },
                                             )
-                                            .onPointerEvent(PointerEventType.Enter) { tabHover = true }
-                                            .onPointerEvent(PointerEventType.Exit) { tabHover = false }
-                                            .clickable { selectedCategory = cat }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(
-                                            text = cat.label,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (active) liuli.brand else liuli.onGlassSecondary,
-                                        )
+                                        }
                                     }
                                 }
-                                Spacer(modifier = Modifier.weight(1f))
-                                var collapseHover by remember { mutableStateOf(false) }
-                                Box(
-                                    modifier = Modifier
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(if (collapseHover) liuli.hoverOverlay else liuli.onGlass.copy(alpha = 0.08f))
-                                        .onPointerEvent(PointerEventType.Enter) { collapseHover = true }
-                                        .onPointerEvent(PointerEventType.Exit) { collapseHover = false }
-                                        .clickable { reactionExpanded = false },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    DesktopChevronIcon(
-                                        pointUp = true,
-                                        tint = liuli.onGlassSecondary,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                }
                             }
-                            val reactionGridState = rememberLazyGridState()
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f),
-                            ) {
-                                LazyVerticalGrid(
-                                    state = reactionGridState,
-                                    columns = GridCells.Fixed(8),
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    items(
-                                        items = expandedChoices,
-                                        key = { it.key },
-                                        contentType = { "reaction_cell" },
-                                    ) { choice ->
-                                        val isActive = "${choice.type}_${choice.id}" in activeReactionKeySet
-                                        ReactionGridCell(
-                                            choice = choice,
-                                            isActive = isActive,
-                                            onClick = { if (anchor != null) onReact(msg, choice) },
-                                        )
-                                    }
-                                }
-                                DesktopVerticalScrollbarOverlay(gridState = reactionGridState, compact = true)
-                            }
-                        }
-                    } else {
-                        val capsuleShape = RoundedCornerShape(22.dp)
-                        Row(
-                            modifier = Modifier
-                                .graphicsLayer {
-                                    val p = reactionProgress.value.coerceAtLeast(0f)
-                                    val scale = 0.58f + 0.42f * p
-                                    val sign = if (dir.reactionAbove) 1f else -1f
-                                    scaleX = scale
-                                    scaleY = scale
-                                    translationY = (1f - p) * reactionTravelPx * sign
-                                    alpha = (p * 1.4f).coerceIn(0f, 1f)
-                                    transformOrigin = TransformOrigin(reactionPivotX, if (dir.reactionAbove) 1f else 0f)
-                                }
-                                .shadow(12.dp, capsuleShape, clip = false)
-                                .clip(capsuleShape)
-                                .background(liuli.dialogSurface)
-                                .border(0.6.dp, liuli.hairline, capsuleShape)
-                                .onPointerEvent(PointerEventType.Press) { ev ->
-                                    ev.changes.forEach { it.consume() }
-                                }
-                                .clickable(
-                                    indication = null,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    onClick = {},
-                                )
-                                .padding(horizontal = 7.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            quickChoices.forEachIndexed { idx, choice ->
-                                val isActive = "${choice.type}_${choice.id}" in activeReactionKeySet
-                                QuickReactionButton(
-                                    choice = choice,
-                                    isActive = isActive,
-                                    scaleAnim = emojiScales.getOrNull(idx),
-                                    onClick = { if (anchor != null) onReact(msg, choice) },
-                                )
-                            }
-                            QuickReactionExpandButton(
-                                scaleAnim = emojiScales.lastOrNull(),
-                                onClick = {
-                                    if (anchor != null) {
-                                        selectedCategory = ReactionPickerCategory.ALL
-                                        reactionExpanded = true
-                                    }
-                                },
-                            )
                         }
                     }
 
-                    val menuShape = DESKTOP_CONTEXT_MENU_SHAPE
-                    val dangerColor = MiuixTheme.colorScheme.error
-                    Column(
-                        modifier = Modifier
-                            .width(204.dp)
-                            .graphicsLayer {
-                                val p = menuProgress.value.coerceAtLeast(0f)
-                                val sign = if (dir.menuAbove) 1f else -1f
-                                scaleX = 0.84f + 0.16f * p
-                                scaleY = 0.68f + 0.32f * p
-                                translationY = (1f - p) * menuTravelPx * sign
-                                alpha = (p * 1.4f).coerceIn(0f, 1f)
-                                transformOrigin = TransformOrigin(0.15f, if (dir.menuAbove) 1f else 0f)
+                    // Slot 1: Expanded reaction emoji picker (glass water-droplet morph)
+                    Box {
+                        if (canReact) {
+                            val expandedShape = RoundedCornerShape(18.dp)
+                            val maxGridW = (overlayMaxWidth - 20.dp).coerceAtLeast(220.dp)
+                            val panelWidth = minOf(340.dp, maxGridW)
+                            val maxGridH = (overlayMaxHeight - 16.dp).coerceAtLeast(180.dp)
+                            val panelHeight = minOf(316.dp, maxGridH)
+                            val expandedCoordsRef = remember(anchorKey) { arrayOf<LayoutCoordinates?>(null) }
+                            val expandedCoordsProvider = remember(expandedCoordsRef) { { expandedCoordsRef[0] } }
+                            WithCachedRegionBackdrop(
+                                resetKey = anchorKey,
+                                anchorRegionCoordsProvider = expandedCoordsProvider,
+                            ) {
+                                DropletAdhesionPanelHost(
+                                    state = expandedDropletState,
+                                    direction = if (reactionAbove) DropletExpandDirection.UP else DropletExpandDirection.DOWN,
+                                    anchorPivotX = expandedPivotX,
+                                    panelCornerRadius = 18.dp,
+                                    anchorBelowGap = 0.dp,
+                                    shadowBleed = 20.dp,
+                                    includeButtonCap = false,
+                                    enableBridge = false,
+                                ) {
+                                    GlassPanel(
+                                        role = GlassPanelRole.POPOVER,
+                                        elevated = true,
+                                        shape = expandedShape,
+                                        modifier = Modifier
+                                            .width(panelWidth)
+                                            .height(panelHeight)
+                                            .onPlaced { coords ->
+                                                if (coords.isAttached) {
+                                                    expandedCoordsRef[0] = coords
+                                                }
+                                            }
+                                            .onGloballyPositioned { coords ->
+                                                if (coords.isAttached) {
+                                                    val rect = coords.boundsInRoot()
+                                                    measuredHitRects.expanded = rect
+                                                    if (hitBounds != null && anchor != null && reactionExpanded) {
+                                                        hitBounds.expandedReactionRect = rect
+                                                    }
+                                                }
+                                            },
+                                    ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .onPointerEvent(PointerEventType.Press) { ev ->
+                                                ev.changes.forEach { it.consume() }
+                                            }
+                                            .clickable(
+                                                indication = null,
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                onClick = {},
+                                            )
+                                            .padding(top = 8.dp, bottom = 6.dp),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            ReactionPickerCategory.entries.forEach { cat ->
+                                                val active = selectedCategory == cat
+                                                var tabHover by remember(cat) { mutableStateOf(false) }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(
+                                                            when {
+                                                                active -> liuli.brand.copy(alpha = 0.22f)
+                                                                tabHover -> liuli.hoverOverlay
+                                                                else -> Color.Transparent
+                                                            },
+                                                        )
+                                                        .onPointerEvent(PointerEventType.Enter) { tabHover = true }
+                                                        .onPointerEvent(PointerEventType.Exit) { tabHover = false }
+                                                        .clickable { selectedCategory = cat }
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text(
+                                                        text = cat.label,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                                        color = if (active) liuli.brand else liuli.onGlassSecondary,
+                                                    )
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.weight(1f))
+                                            var collapseHover by remember { mutableStateOf(false) }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (collapseHover) liuli.hoverOverlay else liuli.onGlass.copy(alpha = 0.08f))
+                                                    .onPointerEvent(PointerEventType.Enter) { collapseHover = true }
+                                                    .onPointerEvent(PointerEventType.Exit) { collapseHover = false }
+                                                    .clickable { reactionExpanded = false },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                DesktopChevronIcon(
+                                                    pointUp = true,
+                                                    tint = liuli.onGlassSecondary,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
+                                        }
+                                        val reactionGridState = rememberLazyGridState()
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f),
+                                        ) {
+                                            LazyVerticalGrid(
+                                                state = reactionGridState,
+                                                columns = GridCells.Fixed(8),
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                items(
+                                                    items = expandedChoices,
+                                                    key = { it.key },
+                                                    contentType = { "reaction_cell" },
+                                                ) { choice ->
+                                                    val isActive = "${choice.type}_${choice.id}" in activeReactionKeySet
+                                                    ReactionGridCell(
+                                                        choice = choice,
+                                                        isActive = isActive,
+                                                        onClick = { if (anchor != null) onReact(msg, choice) },
+                                                    )
+                                                }
+                                            }
+                                            DesktopVerticalScrollbarOverlay(gridState = reactionGridState, compact = true)
+                                        }
+                                    }
+                                }
                             }
-                            .shadow(16.dp, menuShape, clip = false)
-                            .clip(menuShape)
-                            .background(liuli.dialogSurface)
-                            .border(0.6.dp, liuli.hairline, menuShape)
-                            .onPointerEvent(PointerEventType.Press) { ev ->
-                                ev.changes.forEach { it.consume() }
                             }
-                            .padding(vertical = 4.dp),
-                    ) {
+                        }
+                    }
+
+                    // Slot 2: Action menu (glass water-droplet morph)
+                    Box {
+                        val menuShape = DESKTOP_CONTEXT_MENU_SHAPE
+                        val dangerColor = MiuixTheme.colorScheme.error
+                        val menuCoordsRef = remember(anchorKey) { arrayOf<LayoutCoordinates?>(null) }
+                        val menuCoordsProvider = remember(menuCoordsRef) { { menuCoordsRef[0] } }
+                        WithCachedRegionBackdrop(
+                            resetKey = anchorKey,
+                            anchorRegionCoordsProvider = menuCoordsProvider,
+                        ) {
+                        DropletAdhesionPanelHost(
+                            state = menuDropletState,
+                            direction = if (menuAbove) DropletExpandDirection.UP else DropletExpandDirection.DOWN,
+                            anchorPivotX = menuPivotX,
+                            panelCornerRadius = 14.dp,
+                            anchorBelowGap = 0.dp,
+                            shadowBleed = 20.dp,
+                            includeButtonCap = false,
+                            enableBridge = false,
+                        ) {
+                            GlassPanel(
+                                role = GlassPanelRole.POPOVER,
+                                elevated = true,
+                                shape = menuShape,
+                                modifier = Modifier
+                                    .width(204.dp)
+                                    .onPlaced { coords ->
+                                        if (coords.isAttached) {
+                                            menuCoordsRef[0] = coords
+                                        }
+                                    }
+                                    .onGloballyPositioned { coords ->
+                                        if (coords.isAttached) {
+                                            val rect = coords.boundsInRoot()
+                                            measuredHitRects.menu = rect
+                                            if (hitBounds != null && anchor != null && !reactionExpanded) {
+                                                hitBounds.actionMenuRect = rect
+                                            }
+                                        }
+                                    },
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onPointerEvent(PointerEventType.Press) { ev ->
+                                            ev.changes.forEach { it.consume() }
+                                        }
+                                        .padding(vertical = 4.dp),
+                                ) {
                         if (menuMode == DesktopMessageMenuMode.SELECTED_TEXT) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Copy,
@@ -1237,6 +1391,10 @@ internal fun DesktopMessageContextMenu(
                             )
                         }
                         }
+                        }
+                        }
+                        }
+                        }
                     }
                 },
             ) { measurables, constraints ->
@@ -1246,8 +1404,9 @@ internal fun DesktopMessageContextMenu(
                     minHeight = 0,
                     maxHeight = constraints.maxHeight,
                 )
-                val reactionPlaceable = measurables[0].measure(loose)
-                val menuPlaceable = measurables[1].measure(loose)
+                val quickReactionPlaceable = measurables[0].measure(loose)
+                val expandedReactionPlaceable = measurables[1].measure(loose)
+                val menuPlaceable = measurables[2].measure(loose)
 
                 val hasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
                 val originLeft = if (hasOverlayBounds) overlayBoundsInRoot.left else 0f
@@ -1260,11 +1419,16 @@ internal fun DesktopMessageContextMenu(
                 val cursorX = (currentAnchor.pointerInRoot.x - originLeft).roundToInt()
                 val cursorY = (currentAnchor.pointerInRoot.y - originTop).roundToInt()
 
-                val collapsedW = if (!reactionExpanded) reactionPlaceable.width else lastCollapsedReactionSize.width
-                val collapsedH = if (!reactionExpanded) reactionPlaceable.height else lastCollapsedReactionSize.height
-                if (!reactionExpanded && reactionPlaceable.width > 0 && reactionPlaceable.height > 0) {
-                    lastCollapsedReactionSize = IntSize(reactionPlaceable.width, reactionPlaceable.height)
+                if (quickReactionPlaceable.width > 0 && quickReactionPlaceable.height > 0) {
+                    sizeCache.collapsedReactionSize = IntSize(quickReactionPlaceable.width, quickReactionPlaceable.height)
                 }
+                if (menuPlaceable.width > 0 && menuPlaceable.height > 0) {
+                    sizeCache.menuSize = IntSize(menuPlaceable.width, menuPlaceable.height)
+                }
+                val collapsedW = if (quickReactionPlaceable.width > 0) quickReactionPlaceable.width else sizeCache.collapsedReactionSize.width
+                val collapsedH = if (quickReactionPlaceable.height > 0) quickReactionPlaceable.height else sizeCache.collapsedReactionSize.height
+                val effectiveMenuW = if (menuPlaceable.width > 0) menuPlaceable.width else sizeCache.menuSize.width
+                val effectiveMenuH = if (menuPlaceable.height > 0) menuPlaceable.height else sizeCache.menuSize.height
 
                 val placement = computeDesktopMenuPlacement(
                     overlayWidth = constraints.maxWidth,
@@ -1276,40 +1440,50 @@ internal fun DesktopMessageContextMenu(
                     cursorY = cursorY,
                     reactionW = collapsedW,
                     reactionH = collapsedH,
-                    menuW = menuPlaceable.width,
-                    menuH = menuPlaceable.height,
+                    menuW = effectiveMenuW,
+                    menuH = effectiveMenuH,
                     isSelf = isSelf,
                     sidePadPx = sidePadPx,
                     marginPx = marginPx,
                     gapPx = gapPx,
                 )
 
-                dir.reactionAbove = placement.reactionAbove
-                dir.menuAbove = placement.menuAbove
+                if (reactionAbove != placement.reactionAbove) {
+                    reactionAbove = placement.reactionAbove
+                }
+                if (menuAbove != placement.menuAbove) {
+                    menuAbove = placement.menuAbove
+                }
+                if (menuPlaceable.width > 0) {
+                    val computedPivot = ((cursorX - placement.menuX).toFloat() / menuPlaceable.width.toFloat())
+                        .coerceIn(0.06f, 0.94f)
+                    if (kotlin.math.abs(menuPivotX - computedPivot) > 0.02f) {
+                        menuPivotX = computedPivot
+                    }
+                }
 
                 layout(constraints.maxWidth, constraints.maxHeight) {
-                    if (reactionPlaceable.width > 0 && reactionPlaceable.height > 0) {
-                        if (reactionExpanded) {
-                            val expandedBounds = computeDesktopExpandedReactionBounds(
-                                overlayWidth = constraints.maxWidth,
-                                overlayHeight = constraints.maxHeight,
-                                anchorReactionX = placement.reactionX,
-                                anchorReactionY = placement.reactionY,
-                                anchorReactionW = collapsedW,
-                                anchorReactionH = collapsedH,
-                                expandedW = reactionPlaceable.width,
-                                expandedH = reactionPlaceable.height,
-                                isSelf = isSelf,
-                                sidePadPx = sidePadPx,
-                                marginPx = marginPx,
-                            )
-                            reactionPlaceable.placeRelative(expandedBounds.x, expandedBounds.y)
-                        } else {
-                            reactionPlaceable.placeRelative(placement.reactionX, placement.reactionY)
-                        }
+                    if (quickReactionPlaceable.width > 0 && quickReactionPlaceable.height > 0) {
+                        quickReactionPlaceable.placeRelative(placement.reactionX, placement.reactionY)
                     }
-                    if (!reactionExpanded) {
+                    if (menuPlaceable.width > 0 && menuPlaceable.height > 0) {
                         menuPlaceable.placeRelative(placement.menuX, placement.menuY)
+                    }
+                    if (expandedReactionPlaceable.width > 0 && expandedReactionPlaceable.height > 0) {
+                        val expandedBounds = computeDesktopExpandedReactionBounds(
+                            overlayWidth = constraints.maxWidth,
+                            overlayHeight = constraints.maxHeight,
+                            anchorReactionX = placement.reactionX,
+                            anchorReactionY = placement.reactionY,
+                            anchorReactionW = collapsedW,
+                            anchorReactionH = collapsedH,
+                            expandedW = expandedReactionPlaceable.width,
+                            expandedH = expandedReactionPlaceable.height,
+                            isSelf = isSelf,
+                            sidePadPx = sidePadPx,
+                            marginPx = marginPx,
+                        )
+                        expandedReactionPlaceable.placeRelative(expandedBounds.x, expandedBounds.y)
                     }
                 }
             }
@@ -1323,9 +1497,14 @@ private fun DesktopReactionChoiceContent(
     faceSizeDp: Int,
     emojiSizeSp: Int,
     animated: Boolean,
+    preferAnimatedStaticFrame: Boolean = false,
 ) {
     val faceId = choice.faceId
-    val animatedCodepoint = if (faceId == null && animated && LocalAnimatedEmojiEnabled.current) {
+    val animatedCodepoint = if (
+        faceId == null &&
+        (animated || preferAnimatedStaticFrame) &&
+        LocalAnimatedEmojiEnabled.current
+    ) {
         choice.unicodeEmoji?.let { AnimatedEmojiCatalog.resolveCodepoint(it) }
     } else {
         null
@@ -1345,6 +1524,7 @@ private fun DesktopReactionChoiceContent(
                 codepoint = animatedCodepoint,
                 fallbackEmoji = choice.unicodeEmoji ?: choice.displayText,
                 fallbackFontSizeSp = emojiSizeSp.toFloat(),
+                playing = animated,
                 modifier = Modifier.size(faceSizeDp.dp),
             )
         }
@@ -1392,7 +1572,7 @@ private fun ReactionGridCell(
             choice = choice,
             faceSizeDp = 24,
             emojiSizeSp = 19,
-            animated = false,
+            animated = hovered,
         )
     }
 }
@@ -1434,6 +1614,7 @@ private fun QuickReactionButton(
             faceSizeDp = 22,
             emojiSizeSp = 18,
             animated = hovered,
+            preferAnimatedStaticFrame = true,
         )
     }
 }

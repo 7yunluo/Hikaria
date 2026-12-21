@@ -46,6 +46,7 @@ data class AppPreferencesState(
     val colorSource: ColorSource = ColorSource.SYSTEM,
     val seedColor: Int = PaletteSeeds.DEFAULT,
     val liquidGlassEnabled: Boolean = true,
+    val dropletAnimationEnabled: Boolean = true,
     val notificationMode: NotificationMode? = null,
     val notifyPriority: Int = 3,
     val disableAtAll: Boolean = false,
@@ -133,6 +134,7 @@ class AppPreferences(
         colorSource = ColorSource.fromId(globalPrefs.getString(KEY_COLOR_SOURCE, ColorSource.SYSTEM.id)),
         seedColor = globalPrefs.getInt(KEY_SEED_COLOR, PaletteSeeds.DEFAULT),
         liquidGlassEnabled = globalPrefs.getBoolean(KEY_LIQUID_GLASS, true),
+        dropletAnimationEnabled = globalPrefs.getBoolean(KEY_DROPLET_ANIMATION, true),
         notificationMode = NotificationMode.fromId(accountPrefs.getString(KEY_NOTIFICATION_MODE, null)),
         notifyPriority = accountPrefs.getInt(KEY_NOTIFY_PRIORITY, 3).coerceIn(1, 5),
         disableAtAll = accountPrefs.getBoolean(KEY_DISABLE_AT_ALL, false),
@@ -213,6 +215,7 @@ class AppPreferences(
         if (prev == null || prev.colorSource != state.colorSource) gEdit().putString(KEY_COLOR_SOURCE, state.colorSource.id)
         if (prev == null || prev.seedColor != state.seedColor) gEdit().putInt(KEY_SEED_COLOR, state.seedColor)
         if (prev == null || prev.liquidGlassEnabled != state.liquidGlassEnabled) gEdit().putBoolean(KEY_LIQUID_GLASS, state.liquidGlassEnabled)
+        if (prev == null || prev.dropletAnimationEnabled != state.dropletAnimationEnabled) gEdit().putBoolean(KEY_DROPLET_ANIMATION, state.dropletAnimationEnabled)
         if (prev == null || prev.backgroundKeepAlive != state.backgroundKeepAlive) gEdit().putBoolean(KEY_BACKGROUND_KEEP_ALIVE, state.backgroundKeepAlive)
         if (prev == null || prev.notificationsEnabled != state.notificationsEnabled) gEdit().putBoolean(KEY_NOTIFICATIONS_ENABLED, state.notificationsEnabled)
         if (prev == null || prev.notifyWhenAppForegroundOtherRoom != state.notifyWhenAppForegroundOtherRoom) gEdit().putBoolean(KEY_NOTIFY_FOREGROUND_OTHER_ROOM, state.notifyWhenAppForegroundOtherRoom)
@@ -394,6 +397,7 @@ class AppPreferences(
         private const val KEY_COLOR_SOURCE = "color_source"
         private const val KEY_SEED_COLOR = "seed_color"
         private const val KEY_LIQUID_GLASS = "liquid_glass"
+        private const val KEY_DROPLET_ANIMATION = "droplet_animation_enabled"
         private const val KEY_NOTIFICATION_MODE = "notification_mode"
         private const val KEY_NOTIFY_PRIORITY = "notify_priority"
         private const val KEY_DISABLE_AT_ALL = "disable_at_all"

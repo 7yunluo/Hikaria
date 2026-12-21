@@ -6,8 +6,16 @@ package im.yunluo7.hikaria.ui.chat
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
 import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionState
+import im.yunluo7.hikaria.ui.animation.DropletAnchorBarController
+import im.yunluo7.hikaria.ui.animation.dropletAnchorBar
+import im.yunluo7.hikaria.ui.animation.dropletAnchorButton
+import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
+import im.yunluo7.hikaria.ui.animation.rememberDropletAnchorBarController
 import im.yunluo7.hikaria.ui.animation.ReplyTransitionSnapshot
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
@@ -415,6 +423,7 @@ fun ChatComposer(
     pendingAttachments: MutableList<PendingAttachmentItem>,
     showStickerPanel: Boolean,
     onToggleStickerPanel: () -> Unit,
+    stickerDropletState: DropletAdhesionState? = null,
     externalInsertRequest: Pair<Long, String>? = null,
     onConsumeExternalInsert: (Long) -> Unit = {},
     externalBackspaceRequest: Long = 0L,
@@ -1209,72 +1218,45 @@ fun ChatComposer(
     val density = LocalDensity.current
     val pillShape = ComposerPillShape
     val recMode = voiceRecorder.mode
+    val inputBarDropletController = rememberDropletAnchorBarController(resetKey = room.roomId)
+    LaunchedEffect(showStickerPanel) {
+        if (showStickerPanel && showAttachPanel) {
+            showAttachPanel = false
+        }
+    }
+
+    val attachDropletState = rememberDropletAdhesionState(
+        targetOpen = showAttachPanel && recMode == VoiceRecordingMode.IDLE,
+        resetKey = room.roomId,
+        isPlusButton = true,
+        dismissImmediately = recMode != VoiceRecordingMode.IDLE,
+    )
 
     Column(
         modifier = modifier.fillMaxWidth(),
     ) {
-        // 紧凑二级菜单浮层：独立于核心输入区高度测量之外，且预留完整阴影留白避免动画阶段被 saveLayer 裁切后闪一下
-        val shadowBleedPx = with(density) { DESKTOP_ATTACH_POPOVER_SHADOW_BLEED.roundToPx() }
+        // 紧凑二级菜单浮层：采用水滴吸附展开/收回物理引擎与连续液桥（zIndex 置于输入栏后一层，
+        // 使向下延伸的液桥与按钮帽自然隐藏在真实 + 按钮下方，避免玻璃圆帽遮挡 + 图标）
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .layout { measurable, constraints ->
-                    val expandedWidth = if (constraints.hasBoundedWidth) {
-                        constraints.maxWidth + shadowBleedPx * 2
-                    } else {
-                        constraints.maxWidth
-                    }
-                    val looseConstraints = constraints.copy(
-                        minWidth = if (constraints.hasBoundedWidth) expandedWidth else 0,
-                        minHeight = 0,
-                        maxWidth = expandedWidth,
-                        maxHeight = if (constraints.hasBoundedHeight) {
-                            constraints.maxHeight + shadowBleedPx * 2
-                        } else {
-                            constraints.maxHeight
-                        },
-                    )
-                    val placeable = measurable.measure(looseConstraints)
-                    val trimmedW = (placeable.width - shadowBleedPx * 2).coerceAtLeast(0)
-                    val trimmedH = (placeable.height - shadowBleedPx * 2).coerceAtLeast(0)
-                    if (trimmedH == 0) {
-                        layout(0, 0) {}
-                    } else {
-                        layout(trimmedW, trimmedH) {
-                            placeable.placeRelative(-shadowBleedPx, -shadowBleedPx)
-                        }
-                    }
-                },
+                .zIndex(0f),
             contentAlignment = Alignment.BottomEnd,
         ) {
-            val availableWidthDp = (maxWidth - DESKTOP_ATTACH_POPOVER_SHADOW_BLEED * 2).value.coerceAtLeast(0f)
+            val availableWidthDp = maxWidth.value.coerceAtLeast(0f)
             val endPadding = resolveAttachPopoverEndPaddingDp(
                 availableWidthDp = availableWidthDp,
                 popoverWidthDp = DESKTOP_ATTACH_POPOVER_WIDTH_DP,
                 preferredEndPaddingDp = DESKTOP_ATTACH_POPOVER_END_PADDING_DP,
             ).dp
-            androidx.compose.animation.AnimatedVisibility(
-                visible = showAttachPanel && recMode == VoiceRecordingMode.IDLE,
-                enter = fadeIn(animationSpec = tween(150)) +
-                    scaleIn(
-                        initialScale = 0.92f,
-                        transformOrigin = TransformOrigin(0.84f, 0.90f),
-                        animationSpec = spring(dampingRatio = 0.78f, stiffness = 540f),
-                    ) +
-                    slideInVertically(
-                        initialOffsetY = { (it * 0.06f).toInt() },
-                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f),
-                    ),
-                exit = fadeOut(animationSpec = tween(105)) +
-                    scaleOut(
-                        targetScale = 0.94f,
-                        transformOrigin = TransformOrigin(0.84f, 0.90f),
-                        animationSpec = tween(105),
-                    ) +
-                    slideOutVertically(
-                        targetOffsetY = { (it * 0.05f).toInt() },
-                        animationSpec = tween(105),
-                    ),
+            DropletAdhesionPanelHost(
+                state = attachDropletState,
+                anchorPivotX = 0.84f,
+                panelCornerRadius = 20.dp,
+                anchorBelowGap = 8.dp,
+                shadowBleed = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED,
+                dismissImmediately = recMode != VoiceRecordingMode.IDLE,
+                modifier = Modifier.padding(end = endPadding, bottom = 2.dp),
             ) {
                 val attachActions = remember(room.roomId, room.isGroup) {
                     buildList {
@@ -1288,35 +1270,25 @@ fun ChatComposer(
                         add(ComposerAttachAction(ComposerAttachActionKind.VOICE, "语音") { enterVoiceStandby() })
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .padding(
-                            start = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED,
-                            top = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED + 4.dp,
-                            end = endPadding + DESKTOP_ATTACH_POPOVER_SHADOW_BLEED,
-                            bottom = DESKTOP_ATTACH_POPOVER_SHADOW_BLEED + 2.dp,
-                        ),
+                GlassPanel(
+                    role = GlassPanelRole.POPOVER,
+                    shape = ComposerAttachPopoverShape,
                 ) {
-                    GlassPanel(
-                        role = GlassPanelRole.POPOVER,
-                        shape = ComposerAttachPopoverShape,
-                    ) {
-                        ComposerAttachActionGrid(
-                            actions = attachActions,
-                            labelColor = liuli.onGlass,
-                            hoverTileColor = liuli.onGlass.copy(alpha = 0.09f),
-                            columns = 3,
-                            circleSize = 44.dp,
-                            iconSize = 21.dp,
-                            labelFontSizeSp = 11.5f,
-                            fontFamily = fontFamily,
-                            horizontalSpacing = 6.dp,
-                            verticalSpacing = 4.dp,
-                            tileWidth = 72.dp,
-                            enableHoverHighlight = true,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
-                        )
-                    }
+                    ComposerAttachActionGrid(
+                        actions = attachActions,
+                        labelColor = liuli.onGlass,
+                        hoverTileColor = liuli.onGlass.copy(alpha = 0.09f),
+                        columns = 3,
+                        circleSize = 44.dp,
+                        iconSize = 21.dp,
+                        labelFontSizeSp = 11.5f,
+                        fontFamily = fontFamily,
+                        horizontalSpacing = 6.dp,
+                        verticalSpacing = 4.dp,
+                        tileWidth = 72.dp,
+                        enableHoverHighlight = true,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    )
                 }
             }
         }
@@ -1324,6 +1296,7 @@ fun ChatComposer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .zIndex(2f)
                 .onSizeChanged { size ->
                     val h = with(density) { size.height.toDp() }
                     if (h > 0.dp) onCoreHeightChanged(h)
@@ -1347,13 +1320,14 @@ fun ChatComposer(
                     store = store,
                     roomId = room.roomId,
                     textState = textState,
+                    inputBarDropletController = inputBarDropletController,
                     onPickMention = { userId, displayText, isAll, atStartIndex ->
                         insertMentionFromPicker(userId, displayText, isAll, atStartIndex)
                     },
                 )
             }
 
-            // 上方浮层卡片（编辑重发 / 回复预览 / 待发送附件 / 文件上传进度）独立隔离
+            // 上方浮层卡片（编辑重发 / 回复预览 / 待发送附件 / 文件上传进度）从输入框正中心水滴弹出并带动输入框弹性回弹
             ComposerAboveOverlayHost(
                 store = store,
                 roomId = room.roomId,
@@ -1365,6 +1339,7 @@ fun ChatComposer(
                 onToggleSendOriginalVideos = { sendOriginalVideos = !sendOriginalVideos },
                 ffmpegAvailable = ffmpegAvailable,
                 transitionController = transitionController,
+                inputBarDropletController = inputBarDropletController,
                 onJumpToReply = onJumpToReply,
                 onCancelEditAndResend = { cancelEditAndResend() },
                 onRequestFocus = { requestComposerFocus() },
@@ -1391,6 +1366,7 @@ fun ChatComposer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .zIndex(2f)
                 .then(
                     if (recMode != VoiceRecordingMode.IDLE) {
                         Modifier
@@ -1635,6 +1611,7 @@ fun ChatComposer(
                             .weight(1f)
                             .defaultMinSize(minHeight = 46.dp)
                             .onGloballyPositioned { transitionController?.updateInputPillRect(it) }
+                        .dropletAnchorBar(inputBarDropletController)
                             .then(capsuleBorderModifier),
                     ) {
                         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
@@ -1682,22 +1659,40 @@ fun ChatComposer(
                                 ) {
                                 ComposerToggleButton(
                                     active = showStickerPanel,
+                                    modifier = if (stickerDropletState != null) {
+                                        Modifier.dropletAnchorButton(stickerDropletState)
+                                    } else {
+                                        Modifier
+                                    },
                                     onClick = {
                                         if (showStickerPanel) {
                                             requestComposerFocus()
+                                        } else if (showAttachPanel) {
+                                            showAttachPanel = false
                                         }
                                         onToggleStickerPanel()
                                     },
                                 ) {
+                                    val iconModifier = Modifier
+                                        .size(21.dp)
+                                        .graphicsLayer {
+                                            if (stickerDropletState != null) {
+                                                val snap = stickerDropletState.frame
+                                                val sc = 1f + snap.p.coerceIn(0f, 1f) * 0.05f
+                                                scaleX = sc
+                                                scaleY = sc
+                                                rotationZ = snap.iconAnim.coerceIn(-14f, 14f)
+                                            }
+                                        }
                                     if (showStickerPanel) {
                                         ComposerKeyboardIcon(
                                             tint = liuli.brand,
-                                            modifier = Modifier.size(21.dp),
+                                            modifier = iconModifier,
                                         )
                                     } else {
                                         ComposerSmileyIcon(
                                             tint = liuli.onGlass,
-                                            modifier = Modifier.size(21.dp),
+                                            modifier = iconModifier,
                                         )
                                     }
                                 }
@@ -1881,11 +1876,6 @@ fun ChatComposer(
                                     )
                                 }
 
-                                val attachIconRotation by animateFloatAsState(
-                                    targetValue = if (showAttachPanel) 45f else 0f,
-                                    animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
-                                    label = "desktop_attach_plus_rotation",
-                                )
                                 val attachIconTint by animateColorAsState(
                                     targetValue = if (showAttachPanel) liuli.brand else liuli.onGlass,
                                     animationSpec = tween(160),
@@ -1893,6 +1883,7 @@ fun ChatComposer(
                                 )
                                 ComposerToggleButton(
                                     active = showAttachPanel,
+                                    modifier = Modifier.dropletAnchorButton(attachDropletState),
                                     onClick = {
                                         val opening = !showAttachPanel
                                         showAttachPanel = opening
@@ -1909,7 +1900,7 @@ fun ChatComposer(
                                         tint = attachIconTint,
                                         modifier = Modifier
                                             .size(21.dp)
-                                            .graphicsLayer { rotationZ = attachIconRotation },
+                                            .graphicsLayer { rotationZ = attachDropletState.iconRotationDeg },
                                     )
                                 }
                             }
@@ -2263,6 +2254,7 @@ private fun ComposerMentionAutocompletePopup(
     store: AppStore,
     roomId: Long,
     textState: TextFieldState,
+    inputBarDropletController: DropletAnchorBarController,
     onPickMention: (userId: Long?, displayText: String, isAll: Boolean, atStartIndex: Int) -> Unit,
 ) {
     val mentionToken by remember(textState) {
@@ -2323,6 +2315,11 @@ private fun ComposerMentionAutocompletePopup(
         pivotX = 0.14f,
         pivotY = 1f,
         shadowBleed = DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED,
+        anchorBarController = inputBarDropletController,
+        includeButtonCap = false,
+        useExternalAnchorX = false,
+        panelCornerRadius = 20.dp,
+        modifier = Modifier,
     ) { snapshot ->
         val liuli = LocalLiuliPalette.current
         GlassPanel(
@@ -2437,6 +2434,7 @@ private fun ComposerAboveOverlayHost(
     onToggleSendOriginalVideos: () -> Unit,
     ffmpegAvailable: Boolean,
     transitionController: MessageEnterTransitionController?,
+    inputBarDropletController: DropletAnchorBarController,
     onJumpToReply: (String) -> Unit,
     onCancelEditAndResend: () -> Unit,
     onRequestFocus: () -> Unit,
@@ -2460,6 +2458,9 @@ private fun ComposerAboveOverlayHost(
         pivotX = 0.5f,
         pivotY = 1f,
         shadowBleed = DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED,
+        anchorBarController = inputBarDropletController,
+        includeButtonCap = false,
+        panelCornerRadius = 20.dp,
         modifier = Modifier.fillMaxWidth(),
     ) { up ->
         GlassPanel(
@@ -2519,6 +2520,9 @@ private fun ComposerAboveOverlayHost(
         pivotX = 0.5f,
         pivotY = 1f,
         shadowBleed = DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED,
+        anchorBarController = inputBarDropletController,
+        includeButtonCap = false,
+        panelCornerRadius = 20.dp,
         modifier = Modifier.fillMaxWidth(),
     ) { target ->
         val previewText = remember(target.id, target.content, target.files, target.code, textOptions) {
@@ -2609,6 +2613,9 @@ private fun ComposerAboveOverlayHost(
         pivotY = 1f,
         shadowBleed = DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED,
         dismissImmediately = transitionController?.hasActiveReplyTransition == true,
+        anchorBarController = inputBarDropletController,
+        includeButtonCap = false,
+        panelCornerRadius = 20.dp,
         modifier = Modifier.fillMaxWidth(),
     ) { replyMsg ->
         val replyInfo = remember(replyMsg) {
@@ -2694,6 +2701,9 @@ private fun ComposerAboveOverlayHost(
         pivotX = 0.5f,
         pivotY = 1f,
         shadowBleed = DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED,
+        anchorBarController = inputBarDropletController,
+        includeButtonCap = false,
+        panelCornerRadius = 20.dp,
         modifier = Modifier.fillMaxWidth(),
     ) { items ->
         GlassPanel(
@@ -3044,11 +3054,12 @@ private fun PendingAttachmentChip(
 private fun ComposerToggleButton(
     active: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(38.dp)
             .clip(CircleShape)
             .background(if (active) liuli.brand.copy(alpha = 0.14f) else Color.Transparent)

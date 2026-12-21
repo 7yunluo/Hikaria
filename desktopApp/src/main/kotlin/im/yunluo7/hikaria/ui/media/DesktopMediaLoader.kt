@@ -93,6 +93,7 @@ import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -143,11 +144,24 @@ internal fun quantizeDecodeDimensionPx(
     return safeMax
 }
 
-internal fun computeAlignedFrameDelayMs(durationMs: Long, nowMs: Long): Long {
+internal object DesktopMediaDecodeClock {
+    private val counter = AtomicLong(0L)
+    val version: Long get() = counter.get()
+    fun bump() {
+        counter.incrementAndGet()
+    }
+}
+
+internal fun computeAlignedFrameDelayMs(
+    durationMs: Long,
+    nowMs: Long,
+    gridMs: Long = ANIM_FRAME_GRID_MS,
+): Long {
+    val safeGrid = gridMs.coerceAtLeast(ANIM_FRAME_GRID_MS)
     val safeDur = durationMs.coerceAtLeast(20L)
     val targetMs = nowMs + safeDur
-    val snappedMs = ((targetMs + ANIM_FRAME_GRID_MS / 2L) / ANIM_FRAME_GRID_MS) * ANIM_FRAME_GRID_MS
-    return (snappedMs - nowMs).coerceAtLeast(ANIM_FRAME_GRID_MS)
+    val snappedMs = ((targetMs + safeGrid / 2L) / safeGrid) * safeGrid
+    return (snappedMs - nowMs).coerceAtLeast(safeGrid)
 }
 
 internal class ByteBudgetLruCache<K, V>(
@@ -470,6 +484,7 @@ fun loadBundledQqFaceBitmap(faceId: Int): ImageBitmap? {
         SkiaImage.makeFromEncoded(bytes).use { it.toComposeImageBitmap() }
     }.getOrNull() ?: return null
     bundledFaceCache.put(faceId, bmp)
+    DesktopMediaDecodeClock.bump()
     return bmp
 }
 
@@ -1268,6 +1283,7 @@ fun CachedMediaImage(
     maxDimensionPx: Int = DEFAULT_STATIC_MAX_DIMENSION_PX,
     maxAnimatedFrames: Int = DEFAULT_ANIMATED_MAX_FRAMES,
     maxAnimatedTotalBytes: Long = DEFAULT_ANIMATED_MAX_TOTAL_BYTES,
+    animationTickGridMs: Long = ANIM_FRAME_GRID_MS,
     showLoadingSpinner: Boolean = true,
     spinnerSize: Dp = 40.dp,
     onDecoded: ((width: Int, height: Int, isAnimated: Boolean) -> Unit)? = null,
@@ -1500,11 +1516,15 @@ fun CachedMediaImage(
                     )
                     if (anim != null) {
                         animatedFramesCache.put(aKey, anim)
+                        DesktopMediaDecodeClock.bump()
                         anim to null
                     } else {
                         staticOnlyFileCache.put(stampKey, true)
                         val st = staticBitmapCache.get(sKey)
-                            ?: decodeStaticOrFirstFrame(bytes, maxDimensionPx)?.also { staticBitmapCache.put(sKey, it) }
+                            ?: decodeStaticOrFirstFrame(bytes, maxDimensionPx)?.also {
+                                staticBitmapCache.put(sKey, it)
+                                DesktopMediaDecodeClock.bump()
+                            }
                         null to st
                     }
                 }
@@ -1535,6 +1555,7 @@ fun CachedMediaImage(
                 val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@execute null
                 decodeStaticOrFirstFrame(bytes, maxDimensionPx)?.also { decodedStatic ->
                     staticBitmapCache.put(sKey, decodedStatic)
+                    DesktopMediaDecodeClock.bump()
                     if (!decodedStatic.isAnimated) {
                         staticOnlyFileCache.put(stampKey, true)
                     }
@@ -1582,19 +1603,39 @@ fun CachedMediaImage(
         val painter = remember(activeAnim) { AnimatedFramesPainter(activeAnim.frames, frameIdxState) }
         var isVisibleOnScreen by remember { mutableStateOf(true) }
         val shouldPlay = animated && windowFocused && isVisibleOnScreen && activeAnim.frames.size > 1
-        LaunchedEffect(activeAnim, shouldPlay, scrollMotion) {
+        LaunchedEffect(activeAnim, shouldPlay, scrollMotion, animationTickGridMs) {
             if (!shouldPlay) return@LaunchedEffect
+            val gridMs = animationTickGridMs.coerceAtLeast(ANIM_FRAME_GRID_MS)
             while (isActive) {
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
                 }
-                val dur = activeAnim.durationsMs.getOrElse(frameIdxState.intValue) { 100L }
+                val dur = activeAnim.durationsMs.getOrElse(frameIdxState.intValue) { 100L }.coerceAtLeast(20L)
                 val nowMs = System.nanoTime() / 1_000_000L
-                delay(computeAlignedFrameDelayMs(dur, nowMs))
+                val sleepMs = computeAlignedFrameDelayMs(dur, nowMs, gridMs)
+                val beforeNs = System.nanoTime()
+                delay(sleepMs)
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
                 }
-                frameIdxState.intValue = (frameIdxState.intValue + 1) % activeAnim.frames.size
+                if (gridMs <= ANIM_FRAME_GRID_MS) {
+                    frameIdxState.intValue = (frameIdxState.intValue + 1) % activeAnim.frames.size
+                } else {
+                    val elapsedMs = ((System.nanoTime() - beforeNs) / 1_000_000L).coerceAtLeast(dur)
+                    var rem = elapsedMs
+                    var idx = frameIdxState.intValue
+                    var steps = 0
+                    val maxSteps = activeAnim.frames.size.coerceAtMost(8)
+                    while (steps < maxSteps) {
+                        val curDur = activeAnim.durationsMs.getOrElse(idx) { 100L }.coerceAtLeast(20L)
+                        if (steps > 0 && rem < curDur) break
+                        rem -= curDur
+                        idx = (idx + 1) % activeAnim.frames.size
+                        steps += 1
+                        if (rem <= 0L) break
+                    }
+                    frameIdxState.intValue = idx
+                }
             }
         }
         Image(

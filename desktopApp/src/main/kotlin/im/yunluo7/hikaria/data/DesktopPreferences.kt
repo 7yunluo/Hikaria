@@ -75,6 +75,7 @@ data class AppPreferencesState(
     val colorSource: ColorSource = ColorSource.SYSTEM,
     val seedColor: Int = LIULI_DEFAULT_SEED,
     val liquidGlassEnabled: Boolean = true,
+    val dropletAnimationEnabled: Boolean = true,
     val notificationMode: NotificationMode? = null,
     val notifyPriority: Int = 3,
     val disableAtAll: Boolean = false,
@@ -200,6 +201,7 @@ class DesktopPreferences(
                 colorSource = ColorSource.fromId(obj.optString(KEY_COLOR_SOURCE, ColorSource.SYSTEM.id)),
                 seedColor = obj.optInt(KEY_SEED_COLOR, LIULI_DEFAULT_SEED),
                 liquidGlassEnabled = obj.optBoolean(KEY_LIQUID_GLASS, true),
+                dropletAnimationEnabled = obj.optBoolean(KEY_DROPLET_ANIMATION, true),
                 notificationMode = NotificationMode.fromId(obj.optString(KEY_NOTIFICATION_MODE, "")),
                 notifyPriority = obj.optInt(KEY_NOTIFY_PRIORITY, 3).coerceIn(1, 5),
                 disableAtAll = obj.optBoolean(KEY_DISABLE_AT_ALL, false),
@@ -378,6 +380,7 @@ class DesktopPreferences(
         put(KEY_COLOR_SOURCE, state.colorSource.id)
         put(KEY_SEED_COLOR, state.seedColor)
         put(KEY_LIQUID_GLASS, state.liquidGlassEnabled)
+        put(KEY_DROPLET_ANIMATION, state.dropletAnimationEnabled)
         state.notificationMode?.let { put(KEY_NOTIFICATION_MODE, it.id) }
         put(KEY_NOTIFY_PRIORITY, state.notifyPriority.coerceIn(1, 5))
         put(KEY_DISABLE_AT_ALL, state.disableAtAll)
@@ -542,6 +545,7 @@ class DesktopPreferences(
         private const val KEY_COLOR_SOURCE = "color_source"
         private const val KEY_SEED_COLOR = "seed_color"
         private const val KEY_LIQUID_GLASS = "liquid_glass"
+        private const val KEY_DROPLET_ANIMATION = "droplet_animation_enabled"
         private const val KEY_NOTIFICATION_MODE = "notification_mode"
         private const val KEY_NOTIFY_PRIORITY = "notify_priority"
         private const val KEY_DISABLE_AT_ALL = "disable_at_all"

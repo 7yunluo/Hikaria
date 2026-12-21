@@ -4,12 +4,21 @@
 package im.yunluo7.hikaria.ui.chat
 
 import top.yukonga.miuix.kmp.icon.extended.Send
+import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
+import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionState
+import im.yunluo7.hikaria.ui.animation.DropletExpandDirection
+import im.yunluo7.hikaria.ui.animation.WarmDropletAdhesionPanelHost
+import im.yunluo7.hikaria.ui.animation.dropletAnchorButton
+import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
 import im.yunluo7.hikaria.ui.animation.MessageDissolveController
 import im.yunluo7.hikaria.ui.animation.MessageDissolveOverlay
 import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -78,10 +87,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -92,6 +103,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.data.EMOJI_PANEL_TAB_ROAMING
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MentionJumpDirection
@@ -131,16 +143,21 @@ import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
 import com.kyant.backdrop.Backdrop as KyantBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop as rememberKyantCombinedBackdrop
 import im.yunluo7.hikaria.ui.liquid.CombinedBackdrop
+import im.yunluo7.hikaria.ui.liquid.GlassBackdropRegionSources
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalGlassBackdropRegionSources
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.SinglePassLayerBackdrop
+import im.yunluo7.hikaria.ui.liquid.WithCachedRegionBackdrop
 import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeFadeAndBackdrop
 import im.yunluo7.hikaria.ui.liquid.liquidChatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.liquid.rememberSinglePassLayerBackdrop
+import im.yunluo7.hikaria.ui.media.DesktopMediaDecodeClock
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
@@ -360,7 +377,7 @@ internal fun buildRoomGalleryUrls(
 
 private val desktopQqFacesPrewarmed = AtomicBoolean(false)
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 fun WindowScope.ChatPane(
     store: AppStore,
@@ -411,8 +428,14 @@ fun WindowScope.ChatPane(
         if (desktopQqFacesPrewarmed.compareAndSet(false, true)) {
             delay(300L)
             prewarmBundledQqFaceBitmaps(
-                QqFaceCatalog.prewarmPickerFaceIds(store.localStickerIndex.recentFaceIds),
+                QqFaceCatalog.prewarmPickerFaceIds(store.localStickerIndex.recentFaceIds, limit = 96),
             )
+            if (store.localStickerIndex.lastPanelTabKey == EMOJI_PANEL_TAB_ROAMING &&
+                store.roamingStamps.isEmpty() &&
+                !store.isLoadingStamps
+            ) {
+                store.loadRoamingStamps()
+            }
         }
     }
 
@@ -1094,6 +1117,49 @@ fun WindowScope.ChatPane(
     val useFrostedGlass = LocalLiquidGlass.current && !isLiquidMaterial && rootBackdrop != null
     val useLiquidGlass = LocalLiquidGlass.current && isLiquidMaterial && liquidRootBackdrop != null
     val chatContentBackdrop = if (useFrostedGlass || useLiquidGlass) rememberSinglePassLayerBackdrop() else null
+    val rootSinglePassBackdrop = (rootBackdrop as? SinglePassLayerBackdrop)
+        ?: (liquidRootBackdrop as? SinglePassLayerBackdrop)
+    val currentRoomIdForBackdropState = rememberUpdatedState(room.roomId)
+    val chatBackdropRegionSources = remember(
+        rootSinglePassBackdrop,
+        chatContentBackdrop,
+        listState,
+        messagesState,
+        selectionModeState,
+        selectedIdsState,
+        highlightedMessageIdState,
+    ) {
+        if (rootSinglePassBackdrop != null || chatContentBackdrop != null) {
+            GlassBackdropRegionSources(
+                first = rootSinglePassBackdrop,
+                second = chatContentBackdrop,
+                contentKeyProvider = {
+                    val list = messagesState.value
+                    val last = list.lastOrNull()
+                    ChatBackdropRegionSnapshotKey(
+                        roomId = currentRoomIdForBackdropState.value,
+                        rootVersion = rootSinglePassBackdrop?.recordVersion ?: 0L,
+                        chatWidth = chatContentBackdrop?.lastRecordedSize?.width ?: 0,
+                        chatHeight = chatContentBackdrop?.lastRecordedSize?.height ?: 0,
+                        firstVisibleIndex = listState.firstVisibleItemIndex,
+                        firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+                        messageCount = list.size,
+                        lastMessageId = last?.id,
+                        lastMessageReactions = last?.reactions,
+                        lastMessageContentHash = last?.content?.hashCode() ?: 0,
+                        lastMessageDeleted = last?.deleted == true,
+                        mediaDecodeVersion = DesktopMediaDecodeClock.version,
+                        selectionMode = selectionModeState.value,
+                        selectedCount = selectedIdsState.value.size,
+                        highlightedMessageId = highlightedMessageIdState.value,
+                    )
+                },
+                bypassCacheProvider = { listState.isScrollInProgress },
+            )
+        } else {
+            null
+        }
+    }
     val chatOverlayBackdrop: Backdrop? = remember(rootBackdrop, chatContentBackdrop, useFrostedGlass) {
         if (useFrostedGlass && chatContentBackdrop != null) {
             CombinedBackdrop(rootBackdrop, chatContentBackdrop)
@@ -1109,12 +1175,29 @@ fun WindowScope.ChatPane(
         liquidRootBackdrop
     }
 
+    val menuHitBounds = remember(room.roomId) { DesktopMessageMenuHitBounds() }
+
     Box(
         modifier = modifier
             .fillMaxHeight()
             .onPlaced {
                 transitionController.containerCoords = it
                 dissolveController.updateContainerCoords(it)
+            }
+            .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { ev ->
+                if (menuAnchorState.value == null) return@onPointerEvent
+                val change = ev.changes.firstOrNull() ?: return@onPointerEvent
+                val coords = transitionController.containerCoords?.takeIf { it.isAttached }
+                val pointerInRoot = coords?.localToRoot(change.position) ?: change.position
+                if (menuHitBounds.contains(pointerInRoot)) {
+                    return@onPointerEvent
+                }
+                // 右键点击菜单外部时不消费事件：若点中另一条消息气泡可当帧直接弹出新菜单（零延迟），点中空白则收起旧菜单；
+                // 左键点击菜单外部时消费事件并收起菜单，避免误触背后的消息链接或图片。
+                menuAnchorState.value = null
+                if (!ev.buttons.isSecondaryPressed) {
+                    ev.changes.forEach { it.consume() }
+                }
             },
     ) {
         DisposableEffect(room.roomId, messagesState) {
@@ -1440,6 +1523,7 @@ fun WindowScope.ChatPane(
             } // 结束消息列表 .layerBackdrop(chatContentBackdrop) 容器
 
             // 第二层：仅对消息内容本身在顶/底边缘叠加模糊过渡（空白壁纸透明，无矩形边界）
+            // 列表静止时复用降采样预烘边缘模糊贴图，彻底消除表情面板动图/悬停重绘时的双倍边缘模糊 FBO 开销。
             if (useFrostedGlass && chatContentBackdrop != null) {
                 Box(
                     modifier = Modifier
@@ -1449,6 +1533,8 @@ fun WindowScope.ChatPane(
                         .chatMessageEdgeBlurOverlay(
                             contentBackdrop = chatContentBackdrop,
                             fromTop = true,
+                            contentKeyProvider = chatBackdropRegionSources?.contentKeyProvider,
+                            bypassCacheProvider = chatBackdropRegionSources?.bypassCacheProvider,
                         ),
                 )
                 Box(
@@ -1459,6 +1545,8 @@ fun WindowScope.ChatPane(
                         .chatMessageEdgeBlurOverlay(
                             contentBackdrop = chatContentBackdrop,
                             fromTop = false,
+                            contentKeyProvider = chatBackdropRegionSources?.contentKeyProvider,
+                            bypassCacheProvider = chatBackdropRegionSources?.bypassCacheProvider,
                         ),
                 )
             } else if (useLiquidGlass && chatContentBackdrop != null) {
@@ -1470,6 +1558,8 @@ fun WindowScope.ChatPane(
                         .liquidChatMessageEdgeBlurOverlay(
                             contentBackdrop = chatContentBackdrop,
                             fromTop = true,
+                            contentKeyProvider = chatBackdropRegionSources?.contentKeyProvider,
+                            bypassCacheProvider = chatBackdropRegionSources?.bypassCacheProvider,
                         ),
                 )
                 Box(
@@ -1480,6 +1570,8 @@ fun WindowScope.ChatPane(
                         .liquidChatMessageEdgeBlurOverlay(
                             contentBackdrop = chatContentBackdrop,
                             fromTop = false,
+                            contentKeyProvider = chatBackdropRegionSources?.contentKeyProvider,
+                            bypassCacheProvider = chatBackdropRegionSources?.bypassCacheProvider,
                         ),
                 )
             }
@@ -1488,6 +1580,7 @@ fun WindowScope.ChatPane(
             CompositionLocalProvider(
                 LocalBackdrop provides chatOverlayBackdrop,
                 LocalLiquidBackdrop provides liquidChatOverlayBackdrop,
+                LocalGlassBackdropRegionSources provides chatBackdropRegionSources,
             ) {
                 Box(
                     modifier = Modifier
@@ -1549,9 +1642,28 @@ fun WindowScope.ChatPane(
                         .padding(end = 16.dp, bottom = bottomOverlayHeightDp + 10.dp),
                 )
 
-                // 贴纸表情面板浮层
+                // 贴纸表情面板浮层（跨会话常驻暖机 + 空闲首帧预测量，彻底消除首次弹出掉帧）
+                var stickerPanelPrewarmed by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    if (!stickerPanelPrewarmed) {
+                        delay(850L)
+                        scrollMotionState.awaitSettled()
+                        stickerPanelPrewarmed = true
+                    }
+                }
+                val stickerDropletState = rememberDropletAdhesionState(
+                    targetOpen = showStickerPanel,
+                    resetKey = Unit,
+                )
+                LaunchedEffect(room.roomId) {
+                    if (!showStickerPanel) {
+                        stickerDropletState.snapTo(false)
+                    }
+                }
                 ChatStickerPanelHost(
-                    visible = showStickerPanel,
+                    stickerDropletState = stickerDropletState,
+                    resetKey = Unit,
+                    prewarm = stickerPanelPrewarmed,
                     messageViewportHeightDpState = messageViewportHeightDpState,
                     messageViewportWidthDpState = messageViewportWidthDpState,
                     insertSeqState = insertSeqState,
@@ -1561,20 +1673,40 @@ fun WindowScope.ChatPane(
                     stickerPanelContent = stickerPanelContent,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
+                        .zIndex(2f)
                         .padding(start = 10.dp, end = 10.dp, bottom = bottomOverlayHeightDp + 6.dp),
                 )
 
-                // 顶部透明标题栏、会话搜索条与语音播放条
+                // 顶部透明标题栏（仅由常驻顶栏驱动 topOverlayHeightDp，避免搜索条水滴展开/收回时
+                // 顶部渐隐模糊阴影提前落下或延迟滞留）
+                val searchDropletState = rememberDropletAdhesionState(
+                    targetOpen = showSessionSearch,
+                    resetKey = room.roomId,
+                    buttonRadiusDp = 16f,
+                )
+
+                val headerCoordsRef = remember(room.roomId) { arrayOf<LayoutCoordinates?>(null) }
+                val headerCoordsProvider = remember(headerCoordsRef) { { headerCoordsRef[0] } }
                 Column(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
+                        .zIndex(2f)
+                        .onPlaced { coords ->
+                            if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                                headerCoordsRef[0] = coords
+                            }
+                        }
                         .onSizeChanged { size ->
                             val h = with(density) { size.height.toDp() }
                             if (h > 0.dp && h != topOverlayHeightDp) topOverlayHeightDp = h
                         }
                         .padding(top = topSafeInsetDp),
                 ) {
+                    WithCachedRegionBackdrop(
+                        resetKey = room.roomId,
+                        anchorRegionCoordsProvider = headerCoordsProvider,
+                    ) {
                     val voiceState by store.voiceCallController.state.collectAsState()
                     val groupCodeForVoice = if (room.isGroup && room.roomId < 0L) -room.roomId else 0L
                     val ongoingGroupVoice = if (groupCodeForVoice > 0L) {
@@ -1594,6 +1726,8 @@ fun WindowScope.ChatPane(
                         room = room,
                         titleBarMode = titleBarMode,
                         isRightPanelExpanded = isRightPanelExpanded,
+                        isSearchActive = showSessionSearch,
+                        searchDropletState = searchDropletState,
                         onToggleMaximize = onToggleWindowMaximize,
                         onRestoreBeforeDrag = onRestoreBeforeDrag,
                         onOpenRoomProfile = onOpenRoomProfileCallback,
@@ -1687,25 +1821,48 @@ fun WindowScope.ChatPane(
                             )
                         }
                     }
+                    }
+                }
 
-                    ChatSessionSearchBarHost(
-                        roomId = room.roomId,
-                        showSessionSearch = showSessionSearch,
-                        store = store,
-                        onJumpToMessage = onJumpToMessageCallback,
-                        onClose = onCloseSessionSearchCallback,
-                    )
+                // 顶部悬浮条（会话搜索条、语音播放条、云端同步进度条）：独立悬浮于顶栏下方并置于顶栏后一层，
+                // 不改变 topOverlayHeightDp，使搜索条水滴从搜索按钮下缘自然钻出并原路收拢回顶栏内部
+                val topFloatingBarsCoordsRef = remember(room.roomId) { arrayOf<LayoutCoordinates?>(null) }
+                val topFloatingBarsCoordsProvider = remember(topFloatingBarsCoordsRef) { { topFloatingBarsCoordsRef[0] } }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .zIndex(1f)
+                        .padding(top = topOverlayHeightDp)
+                        .onPlaced { coords ->
+                            if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                                topFloatingBarsCoordsRef[0] = coords
+                            }
+                        },
+                ) {
+                    WithCachedRegionBackdrop(
+                        resetKey = room.roomId,
+                        anchorRegionCoordsProvider = topFloatingBarsCoordsProvider,
+                    ) {
+                        ChatSessionSearchBarHost(
+                            roomId = room.roomId,
+                            searchDropletState = searchDropletState,
+                            store = store,
+                            onJumpToMessage = onJumpToMessageCallback,
+                            onClose = onCloseSessionSearchCallback,
+                        )
 
-                    ChatVoicePlaybackTopBarHost(
-                        roomId = room.roomId,
-                        store = store,
-                        onJumpToMessage = onJumpToMessageCallback,
-                    )
+                        ChatVoicePlaybackTopBarHost(
+                            roomId = room.roomId,
+                            store = store,
+                            onJumpToMessage = onJumpToMessageCallback,
+                        )
 
-                    ChatRoomCloudProgressHost(
-                        roomId = room.roomId,
-                        store = store,
-                    )
+                        ChatRoomCloudProgressHost(
+                            roomId = room.roomId,
+                            store = store,
+                        )
+                    }
                 }
 
                 // 底部多选操作栏 / 悬浮输入胶囊
@@ -1715,51 +1872,65 @@ fun WindowScope.ChatPane(
                         dragController?.updateComposerDropTarget(null, acceptsDrop = false)
                     }
                 }
+                val bottomOverlayCoordsRef = remember(room.roomId) { arrayOf<LayoutCoordinates?>(null) }
+                val bottomOverlayCoordsProvider = remember(bottomOverlayCoordsRef) { { bottomOverlayCoordsRef[0] } }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(bottom = bottomSafeInsetDp),
-                ) {
-                    ChatBottomOverlayHost(
-                        store = store,
-                        room = room,
-                        messagesState = messagesState,
-                        messagesProvider = messagesProviderForComposer,
-                        pendingAttachments = pendingAttachments,
-                        selectionModeState = selectionModeState,
-                        selectedIdsState = selectedIdsState,
-                        showStickerPanel = showStickerPanel,
-                        onToggleStickerPanel = onToggleStickerPanelCallback,
-                        insertFaceRequestState = insertFaceRequestState,
-                        backspaceSeqState = backspaceSeqState,
-                        replaceDraftRequestState = replaceDraftRequestState,
-                        externalMentionRequest = externalMentionRequest,
-                        onConsumeExternalMention = onConsumeExternalMention,
-                        reEditRequestState = reEditRequestState,
-                        externalDropTextRequest = externalDropTextRequest,
-                        onConsumeExternalDropText = onConsumeExternalDropText,
-                        focusComposerRequest = focusComposerRequest,
-                        canAutoFocusComposer = canAutoFocusComposer,
-                        pendingScreenshotMessagesState = pendingScreenshotMessagesState,
-                        pendingDeleteMessagesState = pendingDeleteMessagesState,
-                        menuAnchorState = menuAnchorState,
-                        senderHistoryTargetState = senderHistoryTargetState,
-                        viewingCardSourceState = viewingCardSourceState,
-                        pendingSaveStickerTargetState = pendingSaveStickerTargetState,
-                        onJumpToReply = onJumpToMessageCallback,
-                        onHighlightReplyTarget = onHighlightReplyTargetCallback,
-                        onOpenForwardTargets = onOpenForwardTargets,
-                        onPreviewImages = onOpenImageViewer,
-                        onPreviewVideo = onOpenVideoViewer,
-                        transitionController = transitionController,
-                        onCoreBottomHeightChanged = { coreH ->
-                            val total = coreH + bottomSafeInsetDp
-                            if (total > 0.dp && total != bottomOverlayHeightDp) {
-                                bottomOverlayHeightDp = total
+                        .zIndex(3f)
+                        .padding(bottom = bottomSafeInsetDp)
+                        .onPlaced { coords ->
+                            if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                                bottomOverlayCoordsRef[0] = coords
                             }
                         },
-                    )
+                ) {
+                    WithCachedRegionBackdrop(
+                        resetKey = room.roomId,
+                        anchorRegionCoordsProvider = bottomOverlayCoordsProvider,
+                    ) {
+                        ChatBottomOverlayHost(
+                            store = store,
+                            room = room,
+                            messagesState = messagesState,
+                            messagesProvider = messagesProviderForComposer,
+                            pendingAttachments = pendingAttachments,
+                            selectionModeState = selectionModeState,
+                            selectedIdsState = selectedIdsState,
+                            showStickerPanel = showStickerPanel,
+                            onToggleStickerPanel = onToggleStickerPanelCallback,
+                            stickerDropletState = stickerDropletState,
+                            insertFaceRequestState = insertFaceRequestState,
+                            backspaceSeqState = backspaceSeqState,
+                            replaceDraftRequestState = replaceDraftRequestState,
+                            externalMentionRequest = externalMentionRequest,
+                            onConsumeExternalMention = onConsumeExternalMention,
+                            reEditRequestState = reEditRequestState,
+                            externalDropTextRequest = externalDropTextRequest,
+                            onConsumeExternalDropText = onConsumeExternalDropText,
+                            focusComposerRequest = focusComposerRequest,
+                            canAutoFocusComposer = canAutoFocusComposer,
+                            pendingScreenshotMessagesState = pendingScreenshotMessagesState,
+                            pendingDeleteMessagesState = pendingDeleteMessagesState,
+                            menuAnchorState = menuAnchorState,
+                            senderHistoryTargetState = senderHistoryTargetState,
+                            viewingCardSourceState = viewingCardSourceState,
+                            pendingSaveStickerTargetState = pendingSaveStickerTargetState,
+                            onJumpToReply = onJumpToMessageCallback,
+                            onHighlightReplyTarget = onHighlightReplyTargetCallback,
+                            onOpenForwardTargets = onOpenForwardTargets,
+                            onPreviewImages = onOpenImageViewer,
+                            onPreviewVideo = onOpenVideoViewer,
+                            transitionController = transitionController,
+                            onCoreBottomHeightChanged = { coreH ->
+                                val total = coreH + bottomSafeInsetDp
+                                if (total > 0.dp && total != bottomOverlayHeightDp) {
+                                    bottomOverlayHeightDp = total
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -1794,36 +1965,45 @@ fun WindowScope.ChatPane(
 
         MessageDissolveOverlay(controller = dissolveController)
 
-        ChatMessageContextMenuHost(
-            store = store,
-            roomId = room.roomId,
-            isGroup = room.isGroup,
-            selfGroupRole = selfGroupRole,
-            groupMembersById = groupMembersById,
-            mediaCache = mediaCache,
-            scope = scope,
-            menuAnchorState = menuAnchorState,
-            selectionModeState = selectionModeState,
-            selectedIdsState = selectedIdsState,
-            pendingDeleteMessagesState = pendingDeleteMessagesState,
-            senderHistoryTargetState = senderHistoryTargetState,
-            viewingCardSourceState = viewingCardSourceState,
-            pendingSaveStickerTargetState = pendingSaveStickerTargetState,
-            readOnlyMode = activeSenderHistory != null,
-            onLocateMessage = if (activeSenderHistory != null) {
-                { msg ->
-                    menuAnchorState.value = null
-                    senderHistoryTargetState.value = null
-                    onJumpToMessageCallback(msg.id)
-                }
-            } else {
-                null
-            },
-            onReply = onDoubleClickReplyFromRow,
-            onMentionMember = onMentionMemberFromRow,
-            onOpenVideoViewer = currentOnOpenVideoViewer,
-            onOpenForwardTargets = currentOnOpenForwardTargets,
-        )
+        // 为消息右键菜单与回应表情栏注入包含真实聊天内容（消息气泡、表情包、图片）的组合 Backdrop，
+        // 同时提供局部紧边界快照源，使菜单悬停与水滴动画不再每帧重放整棵消息列表 RenderNode
+        CompositionLocalProvider(
+            LocalBackdrop provides (if (activeSenderHistory == null) chatOverlayBackdrop else rootBackdrop),
+            LocalLiquidBackdrop provides (if (activeSenderHistory == null) liquidChatOverlayBackdrop else liquidRootBackdrop),
+            LocalGlassBackdropRegionSources provides (if (activeSenderHistory == null) chatBackdropRegionSources else null),
+        ) {
+            ChatMessageContextMenuHost(
+                store = store,
+                roomId = room.roomId,
+                isGroup = room.isGroup,
+                selfGroupRole = selfGroupRole,
+                groupMembersById = groupMembersById,
+                mediaCache = mediaCache,
+                scope = scope,
+                menuAnchorState = menuAnchorState,
+                menuHitBounds = menuHitBounds,
+                selectionModeState = selectionModeState,
+                selectedIdsState = selectedIdsState,
+                pendingDeleteMessagesState = pendingDeleteMessagesState,
+                senderHistoryTargetState = senderHistoryTargetState,
+                viewingCardSourceState = viewingCardSourceState,
+                pendingSaveStickerTargetState = pendingSaveStickerTargetState,
+                readOnlyMode = activeSenderHistory != null,
+                onLocateMessage = if (activeSenderHistory != null) {
+                    { msg ->
+                        menuAnchorState.value = null
+                        senderHistoryTargetState.value = null
+                        onJumpToMessageCallback(msg.id)
+                    }
+                } else {
+                    null
+                },
+                onReply = onDoubleClickReplyFromRow,
+                onMentionMember = onMentionMemberFromRow,
+                onOpenVideoViewer = currentOnOpenVideoViewer,
+                onOpenForwardTargets = currentOnOpenForwardTargets,
+            )
+        }
 
         ChatRoomDialogsHost(
             store = store,
@@ -2637,9 +2817,29 @@ private fun ChatJumpBottomButtonHost(
     }
 }
 
+private data class ChatBackdropRegionSnapshotKey(
+    val roomId: Long,
+    val rootVersion: Long,
+    val chatWidth: Int,
+    val chatHeight: Int,
+    val firstVisibleIndex: Int,
+    val firstVisibleOffset: Int,
+    val messageCount: Int,
+    val lastMessageId: String?,
+    val lastMessageReactions: Any?,
+    val lastMessageContentHash: Int,
+    val lastMessageDeleted: Boolean,
+    val mediaDecodeVersion: Long = 0L,
+    val selectionMode: Boolean = false,
+    val selectedCount: Int = 0,
+    val highlightedMessageId: String? = null,
+)
+
 @Composable
 private fun ChatStickerPanelHost(
-    visible: Boolean,
+    stickerDropletState: DropletAdhesionState,
+    resetKey: Any?,
+    prewarm: Boolean,
     messageViewportHeightDpState: MutableFloatState,
     messageViewportWidthDpState: MutableFloatState,
     insertSeqState: MutableIntState,
@@ -2660,31 +2860,61 @@ private fun ChatStickerPanelHost(
     val onBackspace = remember(backspaceSeqState) {
         { backspaceSeqState.intValue += 1 }
     }
-    WarmAnimatedDesktopStickerPanelHost(
-        visible = visible,
-        modifier = modifier,
+    val panelCoordsRef = remember(resetKey) { arrayOf<LayoutCoordinates?>(null) }
+    val panelCoordsProvider = remember(panelCoordsRef) { { panelCoordsRef[0] } }
+    WithCachedRegionBackdrop(
+        resetKey = resetKey,
+        anchorRegionCoordsProvider = panelCoordsProvider,
+        extraBottomPaddingDp = 48.dp,
     ) {
-        stickerPanelContent(
-            onInsertFace,
-            onBackspace,
-            onClose,
-            maxStickerPanelHeightDp,
-            maxStickerPanelWidthDp,
-        )
+        WarmDropletAdhesionPanelHost(
+            state = stickerDropletState,
+            resetKey = resetKey,
+            premount = prewarm,
+            premeasureOnMount = prewarm,
+            anchorPivotX = 0.08f,
+            panelCornerRadius = 16.dp,
+            anchorBelowGap = 8.dp,
+            shadowBleed = 22.dp,
+            modifier = modifier.onPlaced { coords ->
+                if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                    panelCoordsRef[0] = coords
+                }
+            },
+        ) {
+            stickerPanelContent(
+                onInsertFace,
+                onBackspace,
+                onClose,
+                maxStickerPanelHeightDp,
+                maxStickerPanelWidthDp,
+            )
+        }
     }
 }
 
 @Composable
 private fun ChatSessionSearchBarHost(
     roomId: Long,
-    showSessionSearch: Boolean,
+    searchDropletState: DropletAdhesionState,
     store: AppStore,
     onJumpToMessage: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     var searchQuery by remember(roomId) { mutableStateOf("") }
     var searchCursorIdx by remember(roomId) { mutableIntStateOf(0) }
-    AnimatedVisibility(visible = showSessionSearch) {
+    DropletAdhesionPanelHost(
+        state = searchDropletState,
+        direction = DropletExpandDirection.DOWN,
+        anchorPivotX = 0.88f,
+        panelCornerRadius = 12.dp,
+        anchorBelowGap = 6.dp,
+        shadowBleed = 18.dp,
+        includeButtonCap = false,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
         val results = store.remoteSearchResults.orEmpty()
         SessionSearchBar(
             query = searchQuery,
@@ -2724,7 +2954,16 @@ private fun ChatVoicePlaybackTopBarHost(
             DesktopVoicePlaybackController.activeMessageId != null && !DesktopVoicePlaybackController.isPreviewMode
         }
     }
-    AnimatedVisibility(visible = isVisible) {
+    ComposerDropletVisibility(
+        visible = isVisible,
+        resetKey = roomId,
+        style = ComposerDropletStyle.CAPSULE,
+        direction = DropletExpandDirection.DOWN,
+        pivotX = 0.5f,
+        enableBridge = false,
+        panelCornerRadius = 14.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         VoicePlaybackTopBar(
             senderName = DesktopVoicePlaybackController.activeSenderName,
             isPlaying = DesktopVoicePlaybackController.isPlaying,
@@ -2779,7 +3018,16 @@ private fun ChatRoomCloudProgressHost(
                 (progress?.active == true && progress.fetchedCount > 0)
         }
     }
-    AnimatedVisibility(visible = isFetchingRoomCloud) {
+    ComposerDropletVisibility(
+        visible = isFetchingRoomCloud,
+        resetKey = roomId,
+        style = ComposerDropletStyle.CAPSULE,
+        direction = DropletExpandDirection.DOWN,
+        pivotX = 0.5f,
+        enableBridge = false,
+        panelCornerRadius = 18.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         val progress = activeRoomProgress
         val progressText = if (progress != null && progress.pages > 0) {
             "正在拉取云端历史 · 新增 ${progress.fetchedCount} 条 (第 ${progress.pages} 页)"
@@ -2854,6 +3102,7 @@ private fun ChatBottomOverlayHost(
     selectedIdsState: MutableState<Set<String>>,
     showStickerPanel: Boolean,
     onToggleStickerPanel: () -> Unit,
+    stickerDropletState: DropletAdhesionState? = null,
     insertFaceRequestState: MutableState<Pair<Long, String>?>,
     backspaceSeqState: MutableIntState,
     replaceDraftRequestState: MutableState<Pair<Long, String>?>,
@@ -3023,6 +3272,7 @@ private fun ChatBottomOverlayHost(
             pendingAttachments = pendingAttachments,
             showStickerPanel = showStickerPanel,
             onToggleStickerPanel = onToggleStickerPanel,
+            stickerDropletState = stickerDropletState,
             externalInsertRequest = insertFaceRequestState.value,
             onConsumeExternalInsert = onConsumeExternalInsert,
             externalBackspaceRequest = backspaceSeqState.intValue.toLong(),
@@ -3059,6 +3309,7 @@ private fun ChatMessageContextMenuHost(
     mediaCache: im.yunluo7.hikaria.data.MediaCacheManager?,
     scope: kotlinx.coroutines.CoroutineScope,
     menuAnchorState: MutableState<DesktopMessageMenuAnchor?>,
+    menuHitBounds: DesktopMessageMenuHitBounds? = null,
     selectionModeState: MutableState<Boolean>,
     selectedIdsState: MutableState<Set<String>>,
     pendingDeleteMessagesState: MutableState<List<Message>?>,
@@ -3079,7 +3330,6 @@ private fun ChatMessageContextMenuHost(
             store.ensureGroupEssenceIndexLoaded(roomId)
         }
     }
-    if (menuAnchor == null) return
 
     val roomEssenceIndex by remember(store, roomId) {
         derivedStateOf { store.groupEssenceIndexByRoom[roomId] }
@@ -3093,6 +3343,7 @@ private fun ChatMessageContextMenuHost(
         recentReactionKeys = store.prefsState.recentReactionKeys,
         selfRole = selfGroupRole,
         groupMembersById = groupMembersById,
+        hitBounds = menuHitBounds,
         resolveEssenceState = { msg ->
             GroupManagementPolicy.resolveMessageEssenceState(roomId, msg, roomEssenceIndex)
         },
@@ -3543,6 +3794,8 @@ private fun WindowScope.TransparentChatHeader(
     room: Room?,
     titleBarMode: WindowTitleBarMode,
     isRightPanelExpanded: Boolean,
+    isSearchActive: Boolean = false,
+    searchDropletState: DropletAdhesionState? = null,
     onToggleMaximize: () -> Unit,
     onRestoreBeforeDrag: () -> Unit,
     onOpenRoomProfile: () -> Unit = {},
@@ -3616,6 +3869,15 @@ private fun WindowScope.TransparentChatHeader(
                             HeaderGhostButton(
                                 icon = MiuixIcons.Search,
                                 contentDescription = "搜索本会话 (${DesktopPlatform.shortcutLabel("F")})",
+                                active = isSearchActive,
+                                modifier = if (searchDropletState != null) {
+                                    Modifier.dropletAnchorButton(
+                                        state = searchDropletState,
+                                        direction = DropletExpandDirection.DOWN,
+                                    )
+                                } else {
+                                    Modifier
+                                },
                                 onClick = onToggleSearch,
                             )
                             HeaderGhostButton(
@@ -3715,6 +3977,7 @@ internal fun HeaderGhostButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     active: Boolean = false,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
@@ -3726,7 +3989,7 @@ internal fun HeaderGhostButton(
     }
     val borderColor = if (active || hovered) liuli.brand.copy(alpha = 0.35f) else liuli.hairline
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(32.dp)
             .clip(CircleShape)
             .background(bg)
@@ -3760,9 +4023,7 @@ private fun SessionSearchBar(
     GlassPanel(
         shape = ChatSearchBarShape,
         elevated = true,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),

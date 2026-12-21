@@ -4,11 +4,7 @@
 package im.yunluo7.hikaria.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -17,37 +13,35 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -56,10 +50,14 @@ import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionConfig
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
+import im.yunluo7.hikaria.ui.animation.DropletExpandDirection
+import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
+import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -163,9 +161,34 @@ internal fun AvatarContextMenu(
     onMuteDuration: (GroupMember, Int) -> Unit,
     onCustomMute: (GroupMember) -> Unit,
     onUnmute: (GroupMember) -> Unit,
+    backdrop: LayerBackdrop? = null,
 ) {
-    var displayedAnchor by remember { mutableStateOf<AvatarMenuAnchor?>(null) }
-    var inMuteSubmenu by remember { mutableStateOf(false) }
+    val sessionCache = remember {
+        object {
+            var displayed: AvatarMenuAnchor? = null
+            var sessionSeq: Int = 0
+            var wasOpen: Boolean = false
+        }
+    }
+    if (anchor != null) {
+        val prev = sessionCache.displayed
+        val isNewSession = !sessionCache.wasOpen ||
+            prev == null ||
+            prev.userId != anchor.userId ||
+            prev.isSelf != anchor.isSelf ||
+            prev.avatarBoundsInRoot != anchor.avatarBoundsInRoot
+        sessionCache.displayed = anchor
+        if (isNewSession) {
+            sessionCache.sessionSeq += 1
+        }
+        sessionCache.wasOpen = true
+    } else {
+        sessionCache.wasOpen = false
+    }
+
+    val currentAnchor = anchor ?: sessionCache.displayed
+    val sessionKey = sessionCache.sessionSeq
+    var inMuteSubmenu by remember(sessionKey) { mutableStateOf(false) }
 
     BackHandler(enabled = anchor != null) {
         if (inMuteSubmenu) {
@@ -175,38 +198,24 @@ internal fun AvatarContextMenu(
         }
     }
 
-    val scrimAlpha = remember { Animatable(0f) }
-    val menuProgress = remember { Animatable(0f) }
+    val menuDropletState = rememberDropletAdhesionState(
+        targetOpen = anchor != null,
+        resetKey = sessionKey,
+        config = DropletAdhesionConfig.ContextMenu,
+        buttonRadiusDp = 18f,
+        initialOpen = false,
+    )
+    // Read granular boolean isVisible (NOT menuDropletState.frame) to avoid 120Hz full-tree recomposition!
+    val isVisible = menuDropletState.isVisible
 
-    LaunchedEffect(anchor) {
-        if (anchor != null) {
-            val shouldReset = displayedAnchor == null || displayedAnchor?.userId != anchor.userId
-            displayedAnchor = anchor
+    SideEffect {
+        if (anchor == null && !isVisible && sessionCache.displayed != null) {
             inMuteSubmenu = false
-            if (shouldReset) {
-                scrimAlpha.snapTo(0f)
-                menuProgress.snapTo(0f)
-            }
-            coroutineScope {
-                launch { scrimAlpha.animateTo(1f, tween(150)) }
-                launch {
-                    menuProgress.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(dampingRatio = 0.74f, stiffness = 500f),
-                    )
-                }
-            }
-        } else if (displayedAnchor != null) {
-            coroutineScope {
-                launch { scrimAlpha.animateTo(0f, tween(120)) }
-                launch { menuProgress.animateTo(0f, tween(110)) }
-            }
-            inMuteSubmenu = false
-            displayedAnchor = null
+            sessionCache.displayed = null
         }
     }
 
-    val currentAnchor = displayedAnchor ?: return
+    if (currentAnchor == null || !isVisible) return
     val liveMember = groupMembersById[currentAnchor.userId]
     val targetMember = remember(currentAnchor, liveMember) {
         liveMember ?: GroupMember(
@@ -244,19 +253,24 @@ internal fun AvatarContextMenu(
     if (actions.isEmpty()) return
 
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val safeDrawingInsets = WindowInsets.safeDrawing
+    val fallbackOriginLeft = safeDrawingInsets.getLeft(density, layoutDirection).toFloat()
+    val fallbackOriginTop = safeDrawingInsets.getTop(density).toFloat()
     val chatColors = LocalChatColors.current
     val dangerColor = if (chatColors.isDark) Color(0xFFFF6B6B) else Color(0xFFE53935)
     val menuPivotX = if (currentAnchor.isSelf) 0.88f else 0.12f
-    val dir = remember(currentAnchor.userId) {
-        object {
-            var menuAbove = false
-        }
-    }
+    var menuAbove by remember(sessionKey) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = (0.14f * scrimAlpha.value).coerceIn(0f, 0.14f)))
+            .drawBehind {
+                val a = (0.14f * menuDropletState.frame.p.coerceIn(0f, 1f)).coerceIn(0f, 0.14f)
+                if (a > 0.001f) {
+                    drawRect(Color.Black.copy(alpha = a))
+                }
+            }
             .clickable(
                 indication = null,
                 interactionSource = remember { MutableInteractionSource() },
@@ -268,50 +282,54 @@ internal fun AvatarContextMenu(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .safeDrawingPadding()
                 .onGloballyPositioned { coords ->
-                    overlayBoundsInRoot = coords.boundsInRoot()
+                    if (coords.isAttached) {
+                        val next = coords.boundsInRoot()
+                        if (overlayBoundsInRoot != next) {
+                            overlayBoundsInRoot = next
+                        }
+                    }
                 },
         ) {
             val marginPx = with(density) { 8.dp.roundToPx() }
             val sidePadPx = with(density) { 12.dp.roundToPx() }
             val gapPx = with(density) { 8.dp.roundToPx() }
-            val menuTravelPx = with(density) { 14.dp.toPx() }
             val menuShape = RoundedCornerShape(16.dp)
 
             Layout(
                 modifier = Modifier.fillMaxSize(),
                 content = {
                     val menuScrollState = rememberScrollState()
-                    Column(
-                        modifier = Modifier
-                            .width(224.dp)
-                            .graphicsLayer {
-                                val p = menuProgress.value.coerceAtLeast(0f)
-                                val sign = if (dir.menuAbove) 1f else -1f
-                                scaleX = 0.78f + 0.22f * p
-                                scaleY = 0.58f + 0.42f * p
-                                translationY = (1f - p) * menuTravelPx * sign
-                                alpha = (p * 1.4f).coerceIn(0f, 1f)
-                                transformOrigin = TransformOrigin(menuPivotX, if (dir.menuAbove) 1f else 0f)
-                            }
-                            .dropShadow(
+                    Box {
+                        DropletAdhesionPanelHost(
+                            state = menuDropletState,
+                            direction = if (menuAbove) DropletExpandDirection.UP else DropletExpandDirection.DOWN,
+                            anchorPivotX = menuPivotX,
+                            panelCornerRadius = 16.dp,
+                            anchorBelowGap = 0.dp,
+                            shadowBleed = 20.dp,
+                            anchorBoundsInRoot = currentAnchor.avatarBoundsInRoot,
+                            includeButtonCap = false,
+                            enableBridge = false,
+                        ) {
+                            ComposerGlassSurface(
                                 shape = menuShape,
-                                shadow = Shadow(radius = 16.dp, color = Color.Black, alpha = 0.24f),
-                            )
-                            .clip(menuShape)
-                            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                            .border(0.5.dp, MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.65f), menuShape)
-                            .clickable(
-                                indication = null,
-                                interactionSource = remember { MutableInteractionSource() },
-                                onClick = {},
-                            )
-                            .verticalScrollbar(menuScrollState, compact = true)
-                            .verticalScroll(menuScrollState)
-                            .padding(vertical = 4.dp),
-                    ) {
+                                backdrop = backdrop,
+                                modifier = Modifier.width(224.dp),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(
+                                            indication = null,
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            onClick = {},
+                                        )
+                                        .verticalScrollbar(menuScrollState, compact = true)
+                                        .verticalScroll(menuScrollState)
+                                        .padding(vertical = 4.dp),
+                                ) {
                         if (!inMuteSubmenu) {
                             Column(
                                 modifier = Modifier
@@ -487,6 +505,9 @@ internal fun AvatarContextMenu(
                             )
                         }
                     }
+                        }
+                        }
+                    }
                 },
             ) { measurables, constraints ->
                 val maxMenuH = (constraints.maxHeight - marginPx * 2).coerceAtLeast(1)
@@ -502,8 +523,8 @@ internal fun AvatarContextMenu(
 
                 val baseBounds = currentAnchor.avatarBoundsInRoot
                 val hasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
-                val originLeft = if (hasOverlayBounds) overlayBoundsInRoot.left else 0f
-                val originTop = if (hasOverlayBounds) overlayBoundsInRoot.top else 0f
+                val originLeft = if (hasOverlayBounds) overlayBoundsInRoot.left else fallbackOriginLeft
+                val originTop = if (hasOverlayBounds) overlayBoundsInRoot.top else fallbackOriginTop
 
                 val anchorLeft = (baseBounds.left - originLeft).roundToInt()
                 val anchorTop = (baseBounds.top - originTop).roundToInt()
@@ -535,14 +556,18 @@ internal fun AvatarContextMenu(
                         isMenuAbove = true
                     }
                 }
-                dir.menuAbove = isMenuAbove
+                if (menuAbove != isMenuAbove) {
+                    menuAbove = isMenuAbove
+                }
 
                 val maxX = (constraints.maxWidth - menuW - sidePadPx).coerceAtLeast(sidePadPx)
                 val desiredX = if (currentAnchor.isSelf) anchorRight - menuW else anchorLeft
                 val menuX = desiredX.coerceIn(sidePadPx, maxX)
 
                 layout(constraints.maxWidth, constraints.maxHeight) {
-                    menuPlaceable.placeRelative(menuX, menuY)
+                    if (menuPlaceable.width > 0 && menuPlaceable.height > 0) {
+                        menuPlaceable.placeRelative(menuX, menuY)
+                    }
                 }
             }
         }

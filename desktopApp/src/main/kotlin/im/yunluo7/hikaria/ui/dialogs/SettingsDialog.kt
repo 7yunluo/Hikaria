@@ -2091,6 +2091,7 @@ private fun AppearanceSettingsTab(
                                 store.setColorSource(ColorSource.SYSTEM)
                                 store.setColorRoles(LiuliColorRoles())
                                 store.setGlassSettings(LiuliGlassSettings())
+                                store.setDropletAnimationEnabled(true)
                                 store.setGlobalChatWallpaper(ChatWallpaper())
                                 store.setSenderNameColorMode(SenderNameColorMode.ANDROID_SEVEN_COLOR)
                                 store.setMarkdownEnabled(true)
@@ -2099,6 +2100,16 @@ private fun AppearanceSettingsTab(
                             .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
                 }
+            }
+
+            SettingsSectionGroup("动效风格") {
+                SettingsSwitchRow(
+                    title = "水滴动画效果",
+                    summary = "开启后浮窗、面板与菜单采用水滴凝结与液桥吸附形变；关闭后切换为传统缩放淡入动效",
+                    icon = MiuixIcons.Theme,
+                    checked = prefs.dropletAnimationEnabled,
+                    onCheckedChange = { enabled -> store.setDropletAnimationEnabled(enabled) },
+                )
             }
         }
 

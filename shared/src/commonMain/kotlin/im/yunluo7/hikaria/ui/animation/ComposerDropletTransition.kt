@@ -3,33 +3,19 @@
 
 package im.yunluo7.hikaria.ui.animation
 
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 
 /**
  * Water-droplet emergence animation presets for floating composer overlays.
@@ -157,87 +143,7 @@ object ComposerDropletSpec {
     }
 }
 
-private val ExitPointerBlockModifier = Modifier.pointerInput(Unit) {
-    awaitPointerEventScope {
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            event.changes.forEach { it.consume() }
-        }
-    }
-}
-
-@Composable
-private fun DropletBleedFrame(
-    visible: Boolean,
-    alphaProvider: () -> Float,
-    scaleXProvider: () -> Float,
-    scaleYProvider: () -> Float,
-    pivotX: Float,
-    pivotY: Float,
-    shadowBleed: Dp,
-    modifier: Modifier = Modifier,
-    inLayout: Boolean = true,
-    onMeasuredHeightPx: ((Int) -> Unit)? = null,
-    content: @Composable () -> Unit,
-) {
-    val density = LocalDensity.current
-    val bleedPx = with(density) { shadowBleed.roundToPx().coerceAtLeast(0) }
-    val bleedPxFloat = bleedPx.toFloat()
-
-    Layout(
-        modifier = modifier,
-        content = {
-            Box(
-                modifier = Modifier
-                    .graphicsLayer {
-                        alpha = alphaProvider().coerceIn(0f, 1f)
-                        scaleX = scaleXProvider().coerceAtLeast(0.01f)
-                        scaleY = scaleYProvider().coerceAtLeast(0.01f)
-                        transformOrigin = ComposerDropletSpec.computePaddedTransformOrigin(
-                            layerWidthPx = size.width,
-                            layerHeightPx = size.height,
-                            bleedPx = bleedPxFloat,
-                            pivotX = pivotX,
-                            pivotY = pivotY,
-                        )
-                    }
-                    .then(if (bleedPx > 0) Modifier.padding(shadowBleed) else Modifier),
-                propagateMinConstraints = true,
-            ) {
-                Box(
-                    modifier = if (visible) Modifier else ExitPointerBlockModifier,
-                    propagateMinConstraints = true,
-                ) {
-                    content()
-                }
-            }
-        },
-    ) { measurables, constraints ->
-        if (!inLayout) {
-            onMeasuredHeightPx?.invoke(0)
-            layout(0, 0) {}
-        } else {
-            val measurable = measurables.firstOrNull()
-            if (measurable == null) {
-                onMeasuredHeightPx?.invoke(0)
-                layout(0, 0) {}
-            } else {
-                val childConstraints = ComposerDropletSpec.expandConstraintsForShadowBleed(constraints, bleedPx)
-                val placeable = measurable.measure(childConstraints)
-                val trimmedW = (placeable.width - bleedPx * 2).coerceAtLeast(0)
-                val trimmedH = (placeable.height - bleedPx * 2).coerceAtLeast(0)
-                onMeasuredHeightPx?.invoke(trimmedH)
-                if (trimmedW == 0 || trimmedH == 0) {
-                    layout(0, 0) {}
-                } else {
-                    layout(trimmedW, trimmedH) {
-                        placeable.placeRelative(-bleedPx, -bleedPx)
-                    }
-                }
-            }
-        }
-    }
-}
+private class DropletNullableStateCache<T>(var value: T?)
 
 /**
  * Unmounted-when-hidden droplet emergence container for floating composer banners and popovers.
@@ -252,118 +158,51 @@ fun ComposerDropletVisibility(
     modifier: Modifier = Modifier,
     resetKey: Any? = Unit,
     style: ComposerDropletStyle = ComposerDropletStyle.CAPSULE,
+    direction: DropletExpandDirection = DropletExpandDirection.UP,
     pivotX: Float = 0.5f,
     pivotY: Float = 1f,
     shadowBleed: Dp = 18.dp,
     dismissImmediately: Boolean = false,
+    anchorBoundsInRoot: Rect? = null,
+    anchorBarController: DropletAnchorBarController? = null,
+    includeButtonCap: Boolean = false,
+    enableBridge: Boolean = true,
+    useExternalAnchorX: Boolean = true,
+    panelCornerRadius: Dp? = null,
+    bridgeColor: Color = Color.Transparent,
     content: @Composable () -> Unit,
 ) {
-    var isMounted by remember(resetKey) { mutableStateOf(visible) }
-    val alphaAnim = remember(resetKey) { Animatable(if (visible) 1f else 0f) }
-    val scaleXAnim = remember(resetKey) { Animatable(if (visible) 1f else style.enterInitialScaleX) }
-    val scaleYAnim = remember(resetKey) { Animatable(if (visible) 1f else style.enterInitialScaleY) }
-
-    val effectiveMounted = if (!visible && dismissImmediately) {
-        false
-    } else {
-        isMounted || visible
+    val state = rememberDropletAdhesionState(
+        targetOpen = visible,
+        resetKey = resetKey,
+        config = if (anchorBarController != null || !includeButtonCap) {
+            DropletAdhesionConfig.InputBarOverlay
+        } else {
+            DropletAdhesionConfig.Default
+        },
+        dismissImmediately = dismissImmediately,
+    )
+    if (!visible && dismissImmediately) {
+        return
     }
-
-    SideEffect {
-        if (visible && !isMounted) {
-            isMounted = true
-        } else if (!visible && dismissImmediately && isMounted) {
-            isMounted = false
-        }
-    }
-
-    LaunchedEffect(resetKey, visible, dismissImmediately) {
-        if (visible) {
-            isMounted = true
-            coroutineScope {
-                launch {
-                    alphaAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.ENTER_ALPHA_DURATION_MS,
-                            easing = ComposerDropletSpec.EnterAlphaEasing,
-                        ),
-                    )
-                }
-                launch {
-                    scaleXAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = style.enterScaleXDamping,
-                            stiffness = style.enterScaleXStiffness,
-                        ),
-                    )
-                }
-                launch {
-                    scaleYAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = style.enterScaleYDamping,
-                            stiffness = style.enterScaleYStiffness,
-                        ),
-                    )
-                }
-            }
-        } else if (dismissImmediately) {
-            alphaAnim.snapTo(0f)
-            scaleXAnim.snapTo(style.enterInitialScaleX)
-            scaleYAnim.snapTo(style.enterInitialScaleY)
-            isMounted = false
-        } else if (isMounted || alphaAnim.value > 0f) {
-            coroutineScope {
-                launch {
-                    alphaAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.EXIT_ALPHA_DURATION_MS,
-                            easing = ComposerDropletSpec.ExitAlphaEasing,
-                        ),
-                    )
-                }
-                launch {
-                    scaleXAnim.animateTo(
-                        targetValue = style.exitTargetScaleX,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.EXIT_SCALE_DURATION_MS,
-                            easing = ComposerDropletSpec.ExitScaleEasing,
-                        ),
-                    )
-                }
-                launch {
-                    scaleYAnim.animateTo(
-                        targetValue = style.exitTargetScaleY,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.EXIT_SCALE_DURATION_MS,
-                            easing = ComposerDropletSpec.ExitScaleEasing,
-                        ),
-                    )
-                }
-            }
-            isMounted = false
-            alphaAnim.snapTo(0f)
-            scaleXAnim.snapTo(style.enterInitialScaleX)
-            scaleYAnim.snapTo(style.enterInitialScaleY)
-        }
-    }
-
-    if (effectiveMounted) {
-        DropletBleedFrame(
-            visible = visible,
-            alphaProvider = { alphaAnim.value },
-            scaleXProvider = { scaleXAnim.value },
-            scaleYProvider = { scaleYAnim.value },
-            pivotX = pivotX,
-            pivotY = pivotY,
-            shadowBleed = shadowBleed,
-            modifier = modifier,
-            content = content,
-        )
-    }
+    val cornerRadius = panelCornerRadius ?: if (style == ComposerDropletStyle.PANEL) 22.dp else 20.dp
+    DropletAdhesionPanelHost(
+        state = state,
+        modifier = modifier,
+        direction = direction,
+        anchorPivotX = pivotX,
+        panelCornerRadius = cornerRadius,
+        anchorBelowGap = 8.dp,
+        shadowBleed = shadowBleed,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        anchorBarController = anchorBarController,
+        includeButtonCap = includeButtonCap,
+        enableBridge = enableBridge,
+        useExternalAnchorX = useExternalAnchorX,
+        dismissImmediately = dismissImmediately,
+        bridgeColor = bridgeColor,
+        content = content,
+    )
 }
 
 /**
@@ -376,125 +215,63 @@ fun <T : Any> ComposerDropletVisibility(
     modifier: Modifier = Modifier,
     resetKey: Any? = Unit,
     style: ComposerDropletStyle = ComposerDropletStyle.CAPSULE,
+    direction: DropletExpandDirection = DropletExpandDirection.UP,
     pivotX: Float = 0.5f,
     pivotY: Float = 1f,
     shadowBleed: Dp = 18.dp,
     dismissImmediately: Boolean = false,
+    anchorBoundsInRoot: Rect? = null,
+    anchorBarController: DropletAnchorBarController? = null,
+    includeButtonCap: Boolean = false,
+    enableBridge: Boolean = true,
+    useExternalAnchorX: Boolean = true,
+    panelCornerRadius: Dp? = null,
+    bridgeColor: Color = Color.Transparent,
     content: @Composable (T) -> Unit,
 ) {
-    var cachedState by remember(resetKey) { mutableStateOf(targetState) }
+    // Plain non-Compose cache holder: never mutates Compose MutableState during composition.
+    val cache = remember(resetKey) { DropletNullableStateCache(targetState) }
     if (targetState != null) {
-        cachedState = targetState
+        cache.value = targetState
     }
     val visible = targetState != null
-
-    var isMounted by remember(resetKey) { mutableStateOf(visible) }
-    val alphaAnim = remember(resetKey) { Animatable(if (visible) 1f else 0f) }
-    val scaleXAnim = remember(resetKey) { Animatable(if (visible) 1f else style.enterInitialScaleX) }
-    val scaleYAnim = remember(resetKey) { Animatable(if (visible) 1f else style.enterInitialScaleY) }
-
-    val effectiveMounted = if (!visible && dismissImmediately) {
-        false
-    } else {
-        isMounted || visible
-    }
+    val state = rememberDropletAdhesionState(
+        targetOpen = visible,
+        resetKey = resetKey,
+        config = if (anchorBarController != null || !includeButtonCap) {
+            DropletAdhesionConfig.InputBarOverlay
+        } else {
+            DropletAdhesionConfig.Default
+        },
+        dismissImmediately = dismissImmediately,
+    )
+    val stateVisible = state.isVisible
+    val dismissNow = !visible && dismissImmediately
 
     SideEffect {
-        if (visible && !isMounted) {
-            isMounted = true
-        } else if (!visible && dismissImmediately) {
-            if (isMounted) isMounted = false
-            if (cachedState != null) cachedState = null
+        if (!visible && (dismissNow || !stateVisible) && cache.value != null) {
+            cache.value = null
         }
     }
 
-    LaunchedEffect(resetKey, visible, dismissImmediately) {
-        if (visible) {
-            isMounted = true
-            coroutineScope {
-                launch {
-                    alphaAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.ENTER_ALPHA_DURATION_MS,
-                            easing = ComposerDropletSpec.EnterAlphaEasing,
-                        ),
-                    )
-                }
-                launch {
-                    scaleXAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = style.enterScaleXDamping,
-                            stiffness = style.enterScaleXStiffness,
-                        ),
-                    )
-                }
-                launch {
-                    scaleYAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = style.enterScaleYDamping,
-                            stiffness = style.enterScaleYStiffness,
-                        ),
-                    )
-                }
-            }
-        } else if (dismissImmediately) {
-            alphaAnim.snapTo(0f)
-            scaleXAnim.snapTo(style.enterInitialScaleX)
-            scaleYAnim.snapTo(style.enterInitialScaleY)
-            isMounted = false
-            cachedState = null
-        } else if (isMounted || alphaAnim.value > 0f) {
-            coroutineScope {
-                launch {
-                    alphaAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.EXIT_ALPHA_DURATION_MS,
-                            easing = ComposerDropletSpec.ExitAlphaEasing,
-                        ),
-                    )
-                }
-                launch {
-                    scaleXAnim.animateTo(
-                        targetValue = style.exitTargetScaleX,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.EXIT_SCALE_DURATION_MS,
-                            easing = ComposerDropletSpec.ExitScaleEasing,
-                        ),
-                    )
-                }
-                launch {
-                    scaleYAnim.animateTo(
-                        targetValue = style.exitTargetScaleY,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.EXIT_SCALE_DURATION_MS,
-                            easing = ComposerDropletSpec.ExitScaleEasing,
-                        ),
-                    )
-                }
-            }
-            isMounted = false
-            cachedState = null
-            alphaAnim.snapTo(0f)
-            scaleXAnim.snapTo(style.enterInitialScaleX)
-            scaleYAnim.snapTo(style.enterInitialScaleY)
-        }
-    }
-
-    val activeState = targetState ?: cachedState
-    if (effectiveMounted && activeState != null) {
-        DropletBleedFrame(
-            visible = visible,
-            alphaProvider = { alphaAnim.value },
-            scaleXProvider = { scaleXAnim.value },
-            scaleYProvider = { scaleYAnim.value },
-            pivotX = pivotX,
-            pivotY = pivotY,
+    val activeState = targetState ?: cache.value
+    val cornerRadius = panelCornerRadius ?: if (style == ComposerDropletStyle.PANEL) 22.dp else 20.dp
+    if (!dismissNow && stateVisible && activeState != null) {
+        DropletAdhesionFrame(
+            state = state,
+            interactive = visible,
+            direction = direction,
+            anchorPivotX = pivotX,
+            panelCornerRadius = cornerRadius,
+            anchorBelowGap = 8.dp,
             shadowBleed = shadowBleed,
+            anchorBoundsInRoot = anchorBoundsInRoot,
+            anchorBarController = anchorBarController,
+            includeButtonCap = includeButtonCap,
+            enableBridge = enableBridge,
+            useExternalAnchorX = useExternalAnchorX,
             modifier = modifier,
+            inLayout = true,
         ) {
             content(activeState)
         }
@@ -514,126 +291,50 @@ fun WarmComposerDropletHost(
     dismissImmediately: Boolean = false,
     externalInLayout: Boolean? = null,
     style: ComposerDropletStyle = ComposerDropletStyle.PANEL,
+    direction: DropletExpandDirection = DropletExpandDirection.UP,
     pivotX: Float = 0.12f,
     pivotY: Float = 1f,
     shadowBleed: Dp = 20.dp,
+    anchorBoundsInRoot: Rect? = null,
+    anchorBarController: DropletAnchorBarController? = null,
+    includeButtonCap: Boolean = false,
+    enableBridge: Boolean = true,
+    useExternalAnchorX: Boolean = true,
+    panelCornerRadius: Dp? = null,
+    bridgeColor: Color = Color.Transparent,
     onMeasuredHeightPx: ((Int) -> Unit)? = null,
     content: @Composable (isVisible: Boolean) -> Unit,
 ) {
-    var hasMounted by remember(resetKey) {
-        mutableStateOf(visible || premount || externalInLayout == true)
-    }
-    var localInLayout by remember(resetKey) { mutableStateOf(visible) }
-    val alphaAnim = remember(resetKey) { Animatable(if (visible) 1f else 0f) }
-    val scaleXAnim = remember(resetKey) { Animatable(if (visible) 1f else style.enterInitialScaleX) }
-    val scaleYAnim = remember(resetKey) { Animatable(if (visible) 1f else style.enterInitialScaleY) }
-
-    val effectiveMounted = hasMounted || visible || premount || externalInLayout == true
-    val effectiveInLayout = when {
-        externalInLayout != null -> externalInLayout || (visible && !dismissImmediately)
-        !visible && dismissImmediately -> false
-        else -> localInLayout || visible
-    }
-
-    SideEffect {
-        if ((visible || premount || externalInLayout == true) && !hasMounted) {
-            hasMounted = true
-        }
-        if (visible && !localInLayout) {
-            localInLayout = true
-        } else if (!visible && dismissImmediately && localInLayout) {
-            localInLayout = false
-        }
-    }
-
-    LaunchedEffect(resetKey, visible, dismissImmediately) {
-        if (visible) {
-            localInLayout = true
-            coroutineScope {
-                launch {
-                    alphaAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.ENTER_ALPHA_DURATION_MS,
-                            easing = ComposerDropletSpec.EnterAlphaEasing,
-                        ),
-                    )
-                }
-                launch {
-                    scaleXAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = style.enterScaleXDamping,
-                            stiffness = style.enterScaleXStiffness,
-                        ),
-                    )
-                }
-                launch {
-                    scaleYAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(
-                            dampingRatio = style.enterScaleYDamping,
-                            stiffness = style.enterScaleYStiffness,
-                        ),
-                    )
-                }
-            }
-        } else if (dismissImmediately) {
-            alphaAnim.snapTo(0f)
-            scaleXAnim.snapTo(style.enterInitialScaleX)
-            scaleYAnim.snapTo(style.enterInitialScaleY)
-            localInLayout = false
-        } else if (hasMounted && (localInLayout || externalInLayout == true || alphaAnim.value > 0f)) {
-            coroutineScope {
-                launch {
-                    alphaAnim.animateTo(
-                        targetValue = 0f,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.EXIT_ALPHA_DURATION_MS,
-                            easing = ComposerDropletSpec.ExitAlphaEasing,
-                        ),
-                    )
-                }
-                launch {
-                    scaleXAnim.animateTo(
-                        targetValue = style.exitTargetScaleX,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.EXIT_SCALE_DURATION_MS,
-                            easing = ComposerDropletSpec.ExitScaleEasing,
-                        ),
-                    )
-                }
-                launch {
-                    scaleYAnim.animateTo(
-                        targetValue = style.exitTargetScaleY,
-                        animationSpec = tween(
-                            durationMillis = ComposerDropletSpec.EXIT_SCALE_DURATION_MS,
-                            easing = ComposerDropletSpec.ExitScaleEasing,
-                        ),
-                    )
-                }
-            }
-            localInLayout = false
-            alphaAnim.snapTo(0f)
-            scaleXAnim.snapTo(style.enterInitialScaleX)
-            scaleYAnim.snapTo(style.enterInitialScaleY)
-        }
-    }
-
-    if (effectiveMounted) {
-        DropletBleedFrame(
-            visible = visible,
-            alphaProvider = { alphaAnim.value },
-            scaleXProvider = { scaleXAnim.value },
-            scaleYProvider = { scaleYAnim.value },
-            pivotX = pivotX,
-            pivotY = pivotY,
-            shadowBleed = shadowBleed,
-            modifier = modifier,
-            inLayout = effectiveInLayout,
-            onMeasuredHeightPx = onMeasuredHeightPx,
-        ) {
-            content(visible)
-        }
-    }
+    val state = rememberDropletAdhesionState(
+        targetOpen = visible,
+        resetKey = resetKey,
+        config = if (anchorBarController != null || !includeButtonCap) {
+            DropletAdhesionConfig.InputBarOverlay
+        } else {
+            DropletAdhesionConfig.Default
+        },
+        dismissImmediately = dismissImmediately,
+    )
+    val cornerRadius = panelCornerRadius ?: if (style == ComposerDropletStyle.PANEL) 22.dp else 20.dp
+    WarmDropletAdhesionPanelHost(
+        state = state,
+        modifier = modifier,
+        resetKey = resetKey,
+        premount = premount,
+        dismissImmediately = dismissImmediately && !visible,
+        externalInLayout = externalInLayout,
+        direction = direction,
+        anchorPivotX = pivotX,
+        panelCornerRadius = cornerRadius,
+        anchorBelowGap = 8.dp,
+        shadowBleed = shadowBleed,
+        anchorBoundsInRoot = anchorBoundsInRoot,
+        anchorBarController = anchorBarController,
+        includeButtonCap = includeButtonCap,
+        enableBridge = enableBridge,
+        useExternalAnchorX = useExternalAnchorX,
+        bridgeColor = bridgeColor,
+        onMeasuredHeightPx = onMeasuredHeightPx,
+        content = content,
+    )
 }

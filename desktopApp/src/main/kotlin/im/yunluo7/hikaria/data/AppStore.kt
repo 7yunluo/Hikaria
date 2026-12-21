@@ -9503,6 +9503,7 @@ class AppStore(
     fun setColorSource(source: ColorSource) = updatePrefs { it.copy(colorSource = source) }
     fun setSeedColor(seed: Int) = updatePrefs { it.copy(seedColor = seed, colorSource = ColorSource.CUSTOM) }
     fun setLiquidGlassEnabled(enabled: Boolean) = updatePrefs { it.copy(liquidGlassEnabled = enabled) }
+    fun setDropletAnimationEnabled(enabled: Boolean) = updatePrefs { it.copy(dropletAnimationEnabled = enabled) }
     fun setNotificationMode(mode: NotificationMode) = updatePrefs { it.copy(notificationMode = mode) }
     fun setNotifyPriority(priority: Int) = updatePrefs { it.copy(notifyPriority = priority.coerceIn(1, 5)) }
     fun setDisableAtAll(disabled: Boolean) = updatePrefs { it.copy(disableAtAll = disabled) }

@@ -50,8 +50,10 @@ import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SearchTimeRange
-import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
-import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
+import androidx.compose.ui.zIndex
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
+import im.yunluo7.hikaria.ui.animation.dropletAnchorButton
+import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
 import im.yunluo7.hikaria.ui.components.BackButton
 import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
 import im.yunluo7.hikaria.ui.components.edgeFadeBackground
@@ -460,11 +462,17 @@ internal fun ChatSearchBottomBar(
     isListMode: Boolean,
     onToggleListMode: () -> Unit,
     showQuickCloudAction: Boolean,
+    resetKey: Any? = Unit,
     modifier: Modifier = Modifier,
 ) {
     val pillShape = CircleShape
     val primary = MiuixTheme.colorScheme.primary
     val inactiveTint = MiuixTheme.colorScheme.onBackgroundVariant
+
+    val timeRangeDropletState = rememberDropletAdhesionState(
+        targetOpen = showTimeRangeBar,
+        resetKey = resetKey,
+    )
 
     Column(
         modifier = modifier
@@ -472,13 +480,15 @@ internal fun ChatSearchBottomBar(
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        ComposerDropletVisibility(
-            visible = showTimeRangeBar,
-            style = ComposerDropletStyle.CAPSULE,
-            pivotX = 0.20f,
-            pivotY = 1f,
+        DropletAdhesionPanelHost(
+            state = timeRangeDropletState,
+            anchorPivotX = 0.08f,
+            panelCornerRadius = 22.dp,
+            anchorBelowGap = 8.dp,
             shadowBleed = 16.dp,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .zIndex(2f),
         ) {
             val rangeScrollState = rememberScrollState()
             ComposerGlassSurface(
@@ -534,7 +544,9 @@ internal fun ChatSearchBottomBar(
             val timeActive = selectedTimeRange != SearchTimeRange.ALL || showTimeRangeBar
             IconButton(
                 onClick = onToggleTimeRangeBar,
-                modifier = Modifier.size(38.dp),
+                modifier = Modifier
+                    .size(38.dp)
+                    .dropletAnchorButton(timeRangeDropletState),
             ) {
                 Icon(
                     imageVector = CalendarSearchIcon,

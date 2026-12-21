@@ -102,6 +102,7 @@ import im.yunluo7.hikaria.data.sanitizeEmojiPanelWidthDp
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
+import im.yunluo7.hikaria.ui.animation.LocalDropletMorphContext
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
@@ -153,6 +154,7 @@ private const val PAGE_STICKER_SEARCH = 3
 private const val PAGE_LOCAL_START = 4
 private const val STICKER_PANEL_THUMB_MAX_FRAMES = 60
 private const val STICKER_PANEL_THUMB_MAX_BYTES = 3L * 1024L * 1024L
+private const val STICKER_PANEL_ANIM_TICK_GRID_MS = 33L
 
 internal fun shouldAutoCloseEmojiPanelAfterSend(isPinned: Boolean): Boolean = !isPinned
 
@@ -611,6 +613,15 @@ fun StickerPanel(
 
     val isEmojiPanelPinned = store.prefsState.emojiPanelPinned
     val toggleEmojiPanelPinned: () -> Unit = { store.toggleEmojiPanelPinned() }
+    val dropletMorphState = LocalDropletMorphContext.current?.state
+    // Defer heavy multi-frame animated GIF/WebP decoding & playback until the ~250ms droplet
+    // opening animation settles so Frame 1..15 keep 100% of CPU/GPU budget (static first frame
+    // still renders immediately with zero visual pop).
+    val isPanelSettledOpen = if (dropletMorphState != null) {
+        dropletMorphState.isOpen && dropletMorphState.isPanelSettled
+    } else {
+        isVisible
+    }
     val importBusy = store.isImportingStickers || isPickingImportSource
     var panelHeightDp by remember { mutableFloatStateOf(store.prefsState.emojiPanelHeightDp) }
     LaunchedEffect(store.prefsState.emojiPanelHeightDp) {
@@ -658,7 +669,11 @@ fun StickerPanel(
                     .fillMaxWidth()
                     .weight(1f),
             ) { page ->
-                val isPageActive = shouldAnimateStickerPanelPage(isVisible, pagerState.currentPage, page)
+                val isPageActive = shouldAnimateStickerPanelPage(
+                    isPanelVisible = isVisible && isPanelSettledOpen,
+                    currentPage = pagerState.currentPage,
+                    targetPage = page,
+                )
                 when (page) {
                     PAGE_QQ_FACE -> {
                         QqFacePage(
@@ -1617,6 +1632,8 @@ private fun RecentStickersPage(
                                     maxDimensionPx = recentThumbMaxDimPx,
                                     maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
                                     maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
+                                    animationTickGridMs = STICKER_PANEL_ANIM_TICK_GRID_MS,
+                                    showLoadingSpinner = isPageActive,
                                     spinnerSize = 24.dp,
                                     modifier = Modifier.fillMaxSize(),
                                 )
@@ -1686,6 +1703,7 @@ private fun RecentStickersPage(
                                         maxDimensionPx = recentThumbMaxDimPx,
                                         maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
                                         maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
+                                        animationTickGridMs = STICKER_PANEL_ANIM_TICK_GRID_MS,
                                         showLoadingSpinner = false,
                                         onError = { loadFailed = true },
                                         modifier = Modifier.fillMaxSize(),
@@ -2122,6 +2140,8 @@ private fun RemoteStickerGridPage(
                             maxDimensionPx = remoteThumbMaxDimPx,
                             maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
                             maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
+                            animationTickGridMs = STICKER_PANEL_ANIM_TICK_GRID_MS,
+                            showLoadingSpinner = isPageActive,
                             spinnerSize = 24.dp,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -2390,6 +2410,7 @@ private fun LocalStickerPackPage(
                                     maxDimensionPx = localThumbMaxDimPx,
                                     maxAnimatedFrames = STICKER_PANEL_THUMB_MAX_FRAMES,
                                     maxAnimatedTotalBytes = STICKER_PANEL_THUMB_MAX_BYTES,
+                                    animationTickGridMs = STICKER_PANEL_ANIM_TICK_GRID_MS,
                                     showLoadingSpinner = false,
                                     onError = { loadFailed = true },
                                     modifier = Modifier.fillMaxSize(),

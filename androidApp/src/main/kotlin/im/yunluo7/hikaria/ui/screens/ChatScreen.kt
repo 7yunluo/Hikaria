@@ -223,8 +223,17 @@ import im.yunluo7.hikaria.model.MessageReaction
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqWebAppTarget
 import im.yunluo7.hikaria.model.ReplyPreview
+import androidx.compose.ui.zIndex
 import im.yunluo7.hikaria.ui.animation.ComposerDropletStyle
 import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
+import im.yunluo7.hikaria.ui.animation.DropletAdhesionState
+import im.yunluo7.hikaria.ui.animation.DropletAnchorBarController
+import im.yunluo7.hikaria.ui.animation.WarmDropletAdhesionPanelHost
+import im.yunluo7.hikaria.ui.animation.dropletAnchorBar
+import im.yunluo7.hikaria.ui.animation.dropletAnchorButton
+import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
+import im.yunluo7.hikaria.ui.animation.rememberDropletAnchorBarController
 import im.yunluo7.hikaria.ui.animation.MessageDissolveController
 import im.yunluo7.hikaria.ui.animation.MessageDissolveOverlay
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
@@ -608,7 +617,11 @@ fun ChatScreen(
     var pendingImeAfterStickerPanel by remember(room.roomId) { mutableStateOf(false) }
     var dismissStickerPanelImmediately by remember(room.roomId) { mutableStateOf(false) }
     var stickerPanelLayoutHeightDp by remember(room.roomId) { mutableStateOf(0.dp) }
-    val stickerPanelProgress = remember(room.roomId) { Animatable(0f) }
+    val emojiDropletState = rememberDropletAdhesionState(
+        targetOpen = showStickerPanel,
+        resetKey = room.roomId,
+        dismissImmediately = dismissStickerPanelImmediately,
+    )
     var isStickerPanelInLayout by remember(room.roomId) { mutableStateOf(false) }
     var isStickerPanelSettledOpen by remember(room.roomId) { mutableStateOf(false) }
     var syncListWithStickerPanel by remember(room.roomId) { mutableStateOf(true) }
@@ -709,6 +722,7 @@ fun ChatScreen(
         if (immediately) {
             syncListWithStickerPanel = false
             isStickerPanelInLayout = false
+            emojiDropletState.snapTo(false)
         } else if (showStickerPanel) {
             syncListWithStickerPanel = true
         }
@@ -730,7 +744,7 @@ fun ChatScreen(
     LaunchedEffect(showSearch) {
         if (showSearch) {
             pendingImeAfterStickerPanel = false
-            closeStickerPanel(immediately = false)
+            closeStickerPanel(immediately = true)
             showAttachPanel = false
             runCatching { searchFocusRequester.requestFocus() }
             keyboardController?.show()
@@ -765,22 +779,17 @@ fun ChatScreen(
         if (showStickerPanel) {
             isStickerPanelInLayout = true
             isStickerPanelSettledOpen = false
-            withFrameNanos { }
-            stickerPanelProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
-            )
+            snapshotFlow { emojiDropletState.isOpen && emojiDropletState.isPanelSettled }
+                .first { it }
             isStickerPanelSettledOpen = true
         } else {
             isStickerPanelSettledOpen = false
             if (dismissStickerPanelImmediately) {
-                stickerPanelProgress.snapTo(0f)
+                emojiDropletState.snapTo(false)
                 isStickerPanelInLayout = false
-            } else if (isStickerPanelInLayout || stickerPanelProgress.value > 0f) {
-                stickerPanelProgress.animateTo(
-                    targetValue = 0f,
-                    animationSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)),
-                )
+            } else if (isStickerPanelInLayout || emojiDropletState.isVisible) {
+                snapshotFlow { !emojiDropletState.isOpen && !emojiDropletState.isVisible }
+                    .first { it }
                 isStickerPanelInLayout = false
             }
         }
@@ -805,7 +814,11 @@ fun ChatScreen(
     }
 
     BackHandler(enabled = showSearch) {
-        exitSearchMode()
+        if (showSearchTimeFilter) {
+            showSearchTimeFilter = false
+        } else {
+            exitSearchMode()
+        }
     }
 
     ChatVoiceBackHandler(
@@ -825,6 +838,7 @@ fun ChatScreen(
                 senderHistoryTarget == null &&
                 voiceRecorder.mode == VoiceRecordingMode.IDLE &&
                 menuAnchorState.value == null &&
+                avatarMenuAnchorState.value == null &&
                 galleryState == null &&
                 stickerViewerState == null
         }
@@ -2367,7 +2381,7 @@ fun ChatScreen(
                             .graphicsLayer {
                                 translationY = computeStickerPanelListTranslationPx(
                                     panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                                    progress = stickerPanelProgress.value,
+                                    progress = emojiDropletState.frame.p.coerceIn(0f, 1f),
                                     isInLayout = isStickerPanelInLayout,
                                     isSettledOpen = isStickerPanelSettledOpen,
                                     syncListWithPanel = syncListWithStickerPanel,
@@ -2591,7 +2605,7 @@ fun ChatScreen(
                                 val p = contentReveal.value
                                 val panelShiftY = computeStickerPanelListTranslationPx(
                                     panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                                    progress = stickerPanelProgress.value,
+                                    progress = emojiDropletState.frame.p.coerceIn(0f, 1f),
                                     isInLayout = isStickerPanelInLayout,
                                     isSettledOpen = isStickerPanelSettledOpen,
                                     syncListWithPanel = syncListWithStickerPanel,
@@ -3376,7 +3390,7 @@ fun ChatScreen(
                     .graphicsLayer {
                         translationY = computeStickerPanelListTranslationPx(
                             panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                            progress = stickerPanelProgress.value,
+                            progress = emojiDropletState.frame.p.coerceIn(0f, 1f),
                             isInLayout = isStickerPanelInLayout,
                             isSettledOpen = isStickerPanelSettledOpen,
                             syncListWithPanel = syncListWithStickerPanel,
@@ -3422,7 +3436,7 @@ fun ChatScreen(
                         .graphicsLayer {
                             translationY = computeStickerPanelListTranslationPx(
                                 panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                                progress = stickerPanelProgress.value,
+                                progress = emojiDropletState.frame.p.coerceIn(0f, 1f),
                                 isInLayout = isStickerPanelInLayout,
                                 isSettledOpen = isStickerPanelSettledOpen,
                                 syncListWithPanel = syncListWithStickerPanel,
@@ -3559,6 +3573,7 @@ fun ChatScreen(
                         }
                     },
                     showQuickCloudAction = searchMatches.isEmpty() && hasAnySearchFilter && store.remoteSearchResults == null,
+                    resetKey = room.roomId,
                 )
             } else {
                 val sendAnimColors = LocalChatColors.current
@@ -3718,7 +3733,7 @@ fun ChatScreen(
                     premountStickerPanel = pendingOpenStickerPanel,
                     dismissStickerPanelImmediately = dismissStickerPanelImmediately,
                     stickerPanelActiveIndicator = showStickerPanel || pendingOpenStickerPanel,
-                    stickerPanelProgress = stickerPanelProgress,
+                    emojiDropletState = emojiDropletState,
                     isStickerPanelInLayout = isStickerPanelInLayout,
                     isStickerPanelSettledOpen = isStickerPanelSettledOpen,
                     onToggleStickerPanel = {
@@ -3933,6 +3948,7 @@ fun ChatScreen(
             groupMembersById = groupMembersById,
             menuAnchorState = menuAnchorState,
             avatarMenuAnchorState = avatarMenuAnchorState,
+            backdrop = backdrop,
             clipboard = clipboard,
             scope = scope,
             onTriggerReply = { msg -> triggerReply(msg) },
@@ -5775,6 +5791,7 @@ private fun ChatContextMenusHost(
     groupMembersById: Map<Long, GroupMember>,
     menuAnchorState: androidx.compose.runtime.MutableState<MessageMenuAnchor?>,
     avatarMenuAnchorState: androidx.compose.runtime.MutableState<AvatarMenuAnchor?>,
+    backdrop: LayerBackdrop?,
     clipboard: ClipboardManager?,
     scope: kotlinx.coroutines.CoroutineScope,
     onTriggerReply: (Message) -> Unit,
@@ -5921,6 +5938,7 @@ private fun ChatContextMenusHost(
             onRequestDelete(msg)
             menuAnchorState.value = null
         },
+        backdrop = backdrop,
     )
 
     AvatarContextMenu(
@@ -5929,6 +5947,7 @@ private fun ChatContextMenusHost(
         selfUin = chatSelfUin,
         selfRole = chatSelfRole,
         groupMembersById = groupMembersById,
+        backdrop = backdrop,
         onDismiss = { avatarMenuAnchorState.value = null },
         onMention = { uid, displayName ->
             avatarMenuAnchorState.value = null
@@ -6926,25 +6945,15 @@ private fun WarmAnimatedEmojiPanelHost(
     visible: Boolean,
     premount: Boolean = false,
     dismissImmediately: Boolean = false,
-    panelProgress: Animatable<Float, *>,
+    emojiDropletState: DropletAdhesionState,
     isInLayout: Boolean,
-    isSettledOpen: Boolean,
     onLayoutHeightChanged: (Dp) -> Unit,
     content: @Composable (isVisible: Boolean) -> Unit,
 ) {
-    var hasMounted by remember(roomId) { mutableStateOf(visible || premount || isInLayout) }
-    val effectiveMounted = hasMounted || visible || premount || isInLayout
-    val effectiveInLayout = isInLayout || (visible && !dismissImmediately)
-
-    SideEffect {
-        if ((visible || premount || isInLayout) && !hasMounted) {
-            hasMounted = true
-        }
-    }
-
     val density = LocalDensity.current
     val currentOnLayoutHeightChanged by rememberUpdatedState(onLayoutHeightChanged)
     var lastReportedHeightPx by remember(roomId) { mutableIntStateOf(-1) }
+    val effectiveInLayout = isInLayout || (visible && !dismissImmediately)
 
     DisposableEffect(roomId) {
         onDispose {
@@ -6953,73 +6962,33 @@ private fun WarmAnimatedEmojiPanelHost(
     }
 
     LaunchedEffect(effectiveInLayout) {
-        if (!effectiveInLayout) {
-            if (lastReportedHeightPx != 0) {
-                lastReportedHeightPx = 0
-                currentOnLayoutHeightChanged(0.dp)
-            }
+        if (!effectiveInLayout && lastReportedHeightPx != 0) {
+            lastReportedHeightPx = 0
+            currentOnLayoutHeightChanged(0.dp)
         }
     }
 
-    if (effectiveMounted) {
-        Layout(
-            content = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (!isSettledOpen) Modifier.clipToBounds() else Modifier),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                val p = panelProgress.value
-                                translationY = size.height * (1f - p)
-                                alpha = (p * 3.5f).coerceIn(0f, 1f)
-                            }
-                            .then(
-                                if (visible) {
-                                    Modifier
-                                } else {
-                                    Modifier.pointerInput(Unit) {
-                                        awaitPointerEventScope {
-                                            while (true) {
-                                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        }
-                                    }
-                                },
-                            ),
-                    ) {
-                        content(visible)
-                    }
-                }
-            },
-        ) { measurables, constraints ->
-            if (!effectiveInLayout) {
-                if (lastReportedHeightPx != 0) {
-                    lastReportedHeightPx = 0
-                    currentOnLayoutHeightChanged(0.dp)
-                }
-                layout(0, 0) {}
-            } else {
-                val measurable = measurables.firstOrNull()
-                if (measurable == null) {
-                    layout(0, 0) {}
-                } else {
-                    val placeable = measurable.measure(constraints)
-                    if (lastReportedHeightPx != placeable.height) {
-                        lastReportedHeightPx = placeable.height
-                        currentOnLayoutHeightChanged(with(density) { placeable.height.toDp() })
-                    }
-                    layout(placeable.width, placeable.height) {
-                        placeable.placeRelative(0, 0)
-                    }
-                }
+    WarmDropletAdhesionPanelHost(
+        state = emojiDropletState,
+        resetKey = roomId,
+        premount = premount,
+        dismissImmediately = dismissImmediately && !visible,
+        externalInLayout = effectiveInLayout,
+        anchorPivotX = 0.08f,
+        panelCornerRadius = 24.dp,
+        anchorBelowGap = 8.dp,
+        shadowBleed = 20.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(3f),
+        onMeasuredHeightPx = { heightPx ->
+            if (lastReportedHeightPx != heightPx) {
+                lastReportedHeightPx = heightPx
+                currentOnLayoutHeightChanged(with(density) { heightPx.toDp() })
             }
-        }
-    }
+        },
+        content = content,
+    )
 }
 
 internal fun computeAndroidBottomOffset(hasLoadNewerRow: Boolean): Int =
@@ -7046,7 +7015,7 @@ private fun ChatComposer(
     premountStickerPanel: Boolean = false,
     dismissStickerPanelImmediately: Boolean = false,
     stickerPanelActiveIndicator: Boolean = showStickerPanel,
-    stickerPanelProgress: Animatable<Float, *>,
+    emojiDropletState: DropletAdhesionState,
     isStickerPanelInLayout: Boolean,
     isStickerPanelSettledOpen: Boolean,
     onToggleStickerPanel: () -> Unit,
@@ -7080,6 +7049,17 @@ private fun ChatComposer(
     onBeginVoiceCapture: (VoiceRecordingMode) -> Boolean,
     inputFocusRequester: FocusRequester = remember { FocusRequester() },
 ) {
+    val isVoiceIdleForAttach by remember(voiceRecorder) {
+        derivedStateOf { voiceRecorder.mode == VoiceRecordingMode.IDLE }
+    }
+    val inputBarDropletController = rememberDropletAnchorBarController(resetKey = roomId)
+    val attachDropletState = rememberDropletAdhesionState(
+        targetOpen = showAttachPanel && isVoiceIdleForAttach,
+        resetKey = roomId,
+        isPlusButton = true,
+        dismissImmediately = !isVoiceIdleForAttach,
+    )
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -7091,7 +7071,7 @@ private fun ChatComposer(
                 .graphicsLayer {
                     translationY = if (isStickerPanelInLayout && !isStickerPanelSettledOpen) {
                         (emojiPanelHeightDp + EMOJI_PANEL_BOTTOM_PADDING_DP).dp.toPx() *
-                            (1f - stickerPanelProgress.value)
+                            (1f - emojiDropletState.frame.p.coerceIn(0f, 1f))
                     } else {
                         0f
                     }
@@ -7101,6 +7081,7 @@ private fun ChatComposer(
                 store = store,
                 roomId = roomId,
                 backdrop = backdrop,
+                inputBarDropletController = inputBarDropletController,
             )
 
             ComposerMentionPopupSection(
@@ -7109,6 +7090,7 @@ private fun ChatComposer(
                 isGroup = isGroup,
                 groupMembers = groupMembers,
                 backdrop = backdrop,
+                inputBarDropletController = inputBarDropletController,
                 onAddPendingMention = onAddPendingMention,
             )
 
@@ -7117,12 +7099,14 @@ private fun ChatComposer(
                 roomId = roomId,
                 backdrop = backdrop,
                 transitionController = transitionController,
+                inputBarDropletController = inputBarDropletController,
                 onCancelReply = onCancelReply,
             )
 
             ComposerPendingAttachmentsSection(
                 roomId = roomId,
                 backdrop = backdrop,
+                inputBarDropletController = inputBarDropletController,
                 pendingAttachments = pendingAttachments,
                 sendOriginalImages = sendOriginalImages,
                 sendOriginalVideos = sendOriginalVideos,
@@ -7141,9 +7125,8 @@ private fun ChatComposer(
             showStickerPanel = showStickerPanel,
             premountStickerPanel = premountStickerPanel,
             dismissStickerPanelImmediately = dismissStickerPanelImmediately,
-            stickerPanelProgress = stickerPanelProgress,
+            emojiDropletState = emojiDropletState,
             isStickerPanelInLayout = isStickerPanelInLayout,
-            isStickerPanelSettledOpen = isStickerPanelSettledOpen,
             onStickerPanelLayoutHeightChanged = onStickerPanelLayoutHeightChanged,
             emojiPanelHeightDp = emojiPanelHeightDp,
             minEmojiPanelHeightDp = minEmojiPanelHeightDp,
@@ -7157,9 +7140,9 @@ private fun ChatComposer(
         )
 
         ComposerAttachPanelSection(
-            showAttachPanel = showAttachPanel,
+            attachDropletState = attachDropletState,
+            dismissImmediately = !isVoiceIdleForAttach,
             backdrop = backdrop,
-            voiceRecorder = voiceRecorder,
             isGroup = isGroup,
             onQuickInsert = onQuickInsert,
             onPickVideo = onPickVideo,
@@ -7177,6 +7160,8 @@ private fun ChatComposer(
             hasPendingAttachments = pendingAttachments.isNotEmpty(),
             showAttachPanel = showAttachPanel,
             stickerPanelActiveIndicator = stickerPanelActiveIndicator,
+            emojiDropletState = emojiDropletState,
+            attachDropletState = attachDropletState,
             inputFocusRequester = inputFocusRequester,
             voiceRecorder = voiceRecorder,
             voicePlayer = voicePlayer,
@@ -7189,6 +7174,7 @@ private fun ChatComposer(
             onPickImage = onPickImage,
             onInputFocused = onInputFocused,
             onBeginVoiceCapture = onBeginVoiceCapture,
+            inputBarDropletController = inputBarDropletController,
         )
     }
 }
@@ -7198,6 +7184,7 @@ private fun ComposerUploadProgressSection(
     store: AppStore,
     roomId: Long,
     backdrop: LayerBackdrop?,
+    inputBarDropletController: DropletAnchorBarController,
 ) {
     val uploadProgress by remember(store, roomId) {
         derivedStateOf { store.fileUploadProgress?.takeIf { it.roomId == roomId } }
@@ -7209,6 +7196,9 @@ private fun ComposerUploadProgressSection(
         pivotX = 0.5f,
         pivotY = 1f,
         shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+        anchorBarController = inputBarDropletController,
+        includeButtonCap = false,
+        panelCornerRadius = 22.dp,
         modifier = Modifier.fillMaxWidth(),
     ) { progress ->
         ComposerGlassSurface(
@@ -7270,6 +7260,7 @@ private fun ComposerMentionPopupSection(
     isGroup: Boolean,
     groupMembers: List<GroupMember>,
     backdrop: LayerBackdrop?,
+    inputBarDropletController: DropletAnchorBarController,
     onAddPendingMention: (AtMention) -> Unit,
 ) {
     if (!isGroup) return
@@ -7338,6 +7329,9 @@ private fun ComposerMentionPopupSection(
         pivotX = 0.16f,
         pivotY = 1f,
         shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+        anchorBarController = inputBarDropletController,
+        includeButtonCap = false,
+        panelCornerRadius = 22.dp,
         modifier = Modifier.fillMaxWidth(),
     ) { snapshot ->
         val mentionListState = rememberLazyListState()
@@ -7447,6 +7441,7 @@ private fun ComposerReplyBannerSection(
     roomId: Long,
     backdrop: LayerBackdrop?,
     transitionController: MessageEnterTransitionController,
+    inputBarDropletController: DropletAnchorBarController,
     onCancelReply: () -> Unit,
 ) {
     val replyTo by remember(store, roomId) {
@@ -7465,6 +7460,9 @@ private fun ComposerReplyBannerSection(
         pivotY = 1f,
         shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
         dismissImmediately = transitionController.hasActiveReplyTransition,
+        anchorBarController = inputBarDropletController,
+        includeButtonCap = false,
+        panelCornerRadius = 22.dp,
         modifier = Modifier.fillMaxWidth(),
     ) { reply ->
         val cacheRevision = store.cacheRevision
@@ -7551,6 +7549,7 @@ private fun ComposerReplyBannerSection(
 private fun ComposerPendingAttachmentsSection(
     roomId: Long,
     backdrop: LayerBackdrop?,
+    inputBarDropletController: DropletAnchorBarController,
     pendingAttachments: List<PendingMediaPreviewItem>,
     sendOriginalImages: Boolean,
     sendOriginalVideos: Boolean,
@@ -7568,6 +7567,9 @@ private fun ComposerPendingAttachmentsSection(
         pivotX = 0.5f,
         pivotY = 1f,
         shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+        anchorBarController = inputBarDropletController,
+        includeButtonCap = false,
+        panelCornerRadius = 22.dp,
         modifier = Modifier.fillMaxWidth(),
     ) { items ->
         val stripContext = LocalContext.current
@@ -7778,9 +7780,8 @@ private fun ComposerStickerPanelSection(
     showStickerPanel: Boolean,
     premountStickerPanel: Boolean,
     dismissStickerPanelImmediately: Boolean,
-    stickerPanelProgress: Animatable<Float, *>,
+    emojiDropletState: DropletAdhesionState,
     isStickerPanelInLayout: Boolean,
-    isStickerPanelSettledOpen: Boolean,
     onStickerPanelLayoutHeightChanged: (Dp) -> Unit,
     emojiPanelHeightDp: Float,
     minEmojiPanelHeightDp: Float,
@@ -7797,9 +7798,8 @@ private fun ComposerStickerPanelSection(
         visible = showStickerPanel,
         premount = premountStickerPanel,
         dismissImmediately = dismissStickerPanelImmediately,
-        panelProgress = stickerPanelProgress,
+        emojiDropletState = emojiDropletState,
         isInLayout = isStickerPanelInLayout,
-        isSettledOpen = isStickerPanelSettledOpen,
         onLayoutHeightChanged = onStickerPanelLayoutHeightChanged,
     ) { panelVisible ->
         val isEmojiPanelPinned by remember(store) {
@@ -7924,9 +7924,9 @@ private val ComposerAttachPanelShape = RoundedCornerShape(24.dp)
 
 @Composable
 private fun ComposerAttachPanelSection(
-    showAttachPanel: Boolean,
+    attachDropletState: DropletAdhesionState,
+    dismissImmediately: Boolean = false,
     backdrop: LayerBackdrop?,
-    voiceRecorder: VoiceRecorderController,
     isGroup: Boolean,
     onQuickInsert: (String) -> Unit,
     onPickVideo: () -> Unit,
@@ -7935,86 +7935,67 @@ private fun ComposerAttachPanelSection(
     onPickFile: () -> Unit,
     onEnterVoiceReady: () -> Unit,
 ) {
-    val isVoiceIdle by remember(voiceRecorder) {
-        derivedStateOf { voiceRecorder.mode == VoiceRecordingMode.IDLE }
-    }
-    AnimatedVisibility(
-        visible = showAttachPanel && isVoiceIdle,
-        enter = fadeIn(animationSpec = tween(150)) +
-            scaleIn(
-                initialScale = 0.92f,
-                transformOrigin = TransformOrigin(0.84f, 1f),
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f),
-            ) +
-            expandVertically(
-                expandFrom = Alignment.Bottom,
-                clip = false,
-                animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
-            ),
-        exit = fadeOut(animationSpec = tween(110)) +
-            scaleOut(
-                targetScale = 0.94f,
-                transformOrigin = TransformOrigin(0.84f, 1f),
-                animationSpec = tween(110),
-            ) +
-            shrinkVertically(
-                shrinkTowards = Alignment.Bottom,
-                clip = false,
-                animationSpec = tween(120),
-            ),
+    val actions = remember(
+        isGroup,
+        onQuickInsert,
+        onPickVideo,
+        onTakePhoto,
+        onPasteImage,
+        onPickFile,
+        onEnterVoiceReady,
     ) {
-        val actions = remember(
-            isGroup,
-            onQuickInsert,
-            onPickVideo,
-            onTakePhoto,
-            onPasteImage,
-            onPickFile,
-            onEnterVoiceReady,
-        ) {
-            buildList {
-                if (isGroup) {
-                    add(ComposerAttachAction(ComposerAttachActionKind.MENTION, "@ 成员") { onQuickInsert("@") })
-                }
-                add(ComposerAttachAction(ComposerAttachActionKind.VIDEO, "视频", onPickVideo))
-                add(ComposerAttachAction(ComposerAttachActionKind.CAMERA, "拍照", onTakePhoto))
-                add(ComposerAttachAction(ComposerAttachActionKind.PASTE_IMAGE, "粘贴图片", onPasteImage))
-                add(ComposerAttachAction(ComposerAttachActionKind.FILE, "文件", onPickFile))
-                add(ComposerAttachAction(ComposerAttachActionKind.VOICE, "语音", onEnterVoiceReady))
+        buildList {
+            if (isGroup) {
+                add(ComposerAttachAction(ComposerAttachActionKind.MENTION, "@ 成员") { onQuickInsert("@") })
             }
+            add(ComposerAttachAction(ComposerAttachActionKind.VIDEO, "视频", onPickVideo))
+            add(ComposerAttachAction(ComposerAttachActionKind.CAMERA, "拍照", onTakePhoto))
+            add(ComposerAttachAction(ComposerAttachActionKind.PASTE_IMAGE, "粘贴图片", onPasteImage))
+            add(ComposerAttachAction(ComposerAttachActionKind.FILE, "文件", onPickFile))
+            add(ComposerAttachAction(ComposerAttachActionKind.VOICE, "语音", onEnterVoiceReady))
         }
-        BoxWithConstraints(
-            modifier = Modifier
+    }
+    // 置于 ComposerInputRowSection (.zIndex(2f)) 后一层，使向下液桥与按钮帽自然藏在真实 + 按钮下方
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(1f),
+        contentAlignment = Alignment.BottomEnd,
+    ) {
+        val availableWidthDp = maxWidth.value
+        val targetWidthDp = resolveAndroidAttachPanelWidthDp(availableWidthDp)
+        val isWidePopover = targetWidthDp < availableWidthDp - 1f
+        val endPaddingDp = if (isWidePopover) {
+            resolveAttachPopoverEndPaddingDp(
+                availableWidthDp = availableWidthDp,
+                popoverWidthDp = targetWidthDp,
+                preferredEndPaddingDp = 54f,
+            )
+        } else {
+            0f
+        }
+        val panelModifier = if (isWidePopover) {
+            Modifier
+                .padding(end = endPaddingDp.dp, bottom = 8.dp)
+                .width(targetWidthDp.dp)
+        } else {
+            Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
-            contentAlignment = Alignment.BottomEnd,
+                .padding(bottom = 8.dp)
+        }
+        DropletAdhesionPanelHost(
+            state = attachDropletState,
+            anchorPivotX = if (isWidePopover) 0.84f else 0.82f,
+            panelCornerRadius = 24.dp,
+            anchorBelowGap = 8.dp,
+            shadowBleed = ANDROID_COMPOSER_OVERLAY_SHADOW_BLEED,
+            dismissImmediately = dismissImmediately,
+            modifier = panelModifier,
         ) {
-            val availableWidthDp = maxWidth.value
-            val targetWidthDp = resolveAndroidAttachPanelWidthDp(availableWidthDp)
-            val isWidePopover = targetWidthDp < availableWidthDp - 1f
-            val endPaddingDp = if (isWidePopover) {
-                resolveAttachPopoverEndPaddingDp(
-                    availableWidthDp = availableWidthDp,
-                    popoverWidthDp = targetWidthDp,
-                    preferredEndPaddingDp = 54f,
-                )
-            } else {
-                0f
-            }
-            val panelModifier = if (isWidePopover) {
-                Modifier
-                    .padding(end = endPaddingDp.dp)
-                    .width(targetWidthDp.dp)
-            } else {
-                Modifier.fillMaxWidth()
-            }
-            Box(
-                modifier = panelModifier
-                    .glassPillSurface(
-                        shape = ComposerAttachPanelShape,
-                        backdrop = backdrop,
-                    )
-                    .clip(ComposerAttachPanelShape),
+            ComposerGlassSurface(
+                shape = ComposerAttachPanelShape,
+                backdrop = backdrop,
+                modifier = Modifier.fillMaxWidth(),
             ) {
                 ComposerAttachActionGrid(
                     actions = actions,
@@ -8519,6 +8500,8 @@ private fun ComposerInputRowSection(
     hasPendingAttachments: Boolean,
     showAttachPanel: Boolean,
     stickerPanelActiveIndicator: Boolean,
+    emojiDropletState: DropletAdhesionState,
+    attachDropletState: DropletAdhesionState,
     inputFocusRequester: FocusRequester,
     voiceRecorder: VoiceRecorderController,
     voicePlayer: VoicePlayerController,
@@ -8531,6 +8514,7 @@ private fun ComposerInputRowSection(
     onPickImage: () -> Unit,
     onInputFocused: () -> Unit,
     onBeginVoiceCapture: (VoiceRecordingMode) -> Boolean,
+    inputBarDropletController: DropletAnchorBarController,
 ) {
     val recMode = voiceRecorder.mode
 
@@ -8552,7 +8536,9 @@ private fun ComposerInputRowSection(
     }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(2f),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
@@ -8667,6 +8653,7 @@ private fun ComposerInputRowSection(
                         .weight(1f)
                         .defaultMinSize(minHeight = 46.dp)
                         .onGloballyPositioned { transitionController.updateInputPillRect(it) }
+                        .dropletAnchorBar(inputBarDropletController)
                         .glassPillSurface(
                             shape = ComposerPillShape,
                             backdrop = backdrop,
@@ -8677,17 +8664,28 @@ private fun ComposerInputRowSection(
                 ) {
                     IconButton(
                         onClick = onToggleStickerPanel,
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .dropletAnchorButton(emojiDropletState),
                     ) {
+                        val iconModifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer {
+                                val snap = emojiDropletState.frame
+                                val sc = 1f + snap.p.coerceIn(0f, 1f) * 0.05f
+                                scaleX = sc
+                                scaleY = sc
+                                rotationZ = snap.iconAnim.coerceIn(-14f, 14f)
+                            }
                         if (stickerPanelActiveIndicator) {
                             ComposerKeyboardIcon(
                                 tint = MiuixTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp),
+                                modifier = iconModifier,
                             )
                         } else {
                             ComposerSmileyIcon(
                                 tint = MiuixTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp),
+                                modifier = iconModifier,
                             )
                         }
                     }
@@ -8718,11 +8716,6 @@ private fun ComposerInputRowSection(
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    val attachIconRotation by animateFloatAsState(
-                        targetValue = if (showAttachPanel) 45f else 0f,
-                        animationSpec = spring(dampingRatio = 0.68f, stiffness = 520f),
-                        label = "android_attach_plus_rotation",
-                    )
                     val attachIconTint by animateColorAsState(
                         targetValue = if (showAttachPanel) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurface,
                         animationSpec = tween(160),
@@ -8730,7 +8723,9 @@ private fun ComposerInputRowSection(
                     )
                     IconButton(
                         onClick = onToggleAttachPanel,
-                        modifier = Modifier.size(38.dp),
+                        modifier = Modifier
+                            .size(38.dp)
+                            .dropletAnchorButton(attachDropletState),
                     ) {
                         Icon(
                             imageVector = MiuixIcons.Add,
@@ -8738,7 +8733,7 @@ private fun ComposerInputRowSection(
                             tint = attachIconTint,
                             modifier = Modifier
                                 .size(22.dp)
-                                .graphicsLayer { rotationZ = attachIconRotation },
+                                .graphicsLayer { rotationZ = attachDropletState.iconRotationDeg },
                         )
                     }
                 }

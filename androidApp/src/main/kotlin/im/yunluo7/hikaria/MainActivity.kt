@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
                 colorSource = prefs.colorSource,
                 seedColor = prefs.seedColor,
                 liquidGlassEnabled = prefs.liquidGlassEnabled,
+                dropletAnimationEnabled = prefs.dropletAnimationEnabled,
                 uiScale = prefs.uiScale,
                 chatFontSizeSp = prefs.chatFontSizeSp,
                 showMessageSeconds = prefs.showMessageSeconds,

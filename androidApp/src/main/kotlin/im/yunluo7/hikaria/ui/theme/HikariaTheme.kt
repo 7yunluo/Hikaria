@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
 import im.yunluo7.hikaria.data.DEFAULT_UI_SCALE
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
+import im.yunluo7.hikaria.ui.animation.LocalDropletAnimationEnabled
 import im.yunluo7.hikaria.ui.liquid.LocalDeviceTilt
 import top.yukonga.miuix.kmp.basic.SliderColors
 import top.yukonga.miuix.kmp.basic.SliderDefaults
@@ -188,6 +189,7 @@ fun HikariaTheme(
     colorSource: ColorSource,
     seedColor: Int,
     liquidGlassEnabled: Boolean,
+    dropletAnimationEnabled: Boolean = true,
     uiScale: Float = DEFAULT_UI_SCALE,
     chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
     showMessageSeconds: Boolean = true,
@@ -246,6 +248,7 @@ fun HikariaTheme(
             val deviceTilt = if (liquidGlass && isResumed) rememberDeviceTilt() else null
             CompositionLocalProvider(
                 LocalLiquidGlass provides liquidGlass,
+                LocalDropletAnimationEnabled provides dropletAnimationEnabled,
                 LocalBackdropBlurSupported provides shaderSupported,
                 LocalDeviceTilt provides deviceTilt,
                 LocalAnimationsActive provides isResumed,

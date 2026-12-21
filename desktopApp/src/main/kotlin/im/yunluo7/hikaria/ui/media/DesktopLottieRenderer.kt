@@ -19,7 +19,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.ui.chat.LocalChatScrollMotion
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import org.jetbrains.skia.Data
 import org.jetbrains.skia.Rect
@@ -40,6 +40,7 @@ import org.jetbrains.skia.skottie.Animation
 import top.yukonga.miuix.kmp.basic.Text
 import java.util.zip.GZIPInputStream
 import kotlin.math.floor
+import kotlin.math.roundToLong
 
 private val desktopLottieJsonCache = ByteBudgetLruCache<String, ByteArray>(
     maxBytes = 16L * 1024L * 1024L,
@@ -405,18 +406,28 @@ fun DesktopSuperEmojiView(
         if (second == null) {
             val dur = first.duration.coerceAtLeast(0.016f)
             val fps = first.fPS
+            val targetFps = fps.takeIf { it.isFinite() && it in 10f..60f } ?: 30f
+            val frameIntervalMs = (1000f / targetFps).roundToLong().coerceAtLeast(16L)
             var resumeOffsetSec = currentTimeSec.floatValue
             if (scrollMotion?.isScrollingNow == true) {
                 scrollMotion.awaitSettled()
             }
-            var startNs = withFrameNanos { it }
+            var startNs = System.nanoTime()
             while (isActive) {
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
                     resumeOffsetSec = currentTimeSec.floatValue
-                    startNs = withFrameNanos { it }
+                    startNs = System.nanoTime()
                 }
-                val frameNs = withFrameNanos { it }
+                val nowMs = System.nanoTime() / 1_000_000L
+                delay(computeAlignedFrameDelayMs(frameIntervalMs, nowMs))
+                if (scrollMotion?.isScrollingNow == true) {
+                    scrollMotion.awaitSettled()
+                    resumeOffsetSec = currentTimeSec.floatValue
+                    startNs = System.nanoTime()
+                    continue
+                }
+                val frameNs = System.nanoTime()
                 val elapsedSec = resumeOffsetSec + ((frameNs - startNs).coerceAtLeast(0L)) / 1_000_000_000f
                 val quantized = quantizeSkottieTimeSec(elapsedSec, dur, fps)
                 if (quantized != currentTimeSec.floatValue) {
@@ -427,18 +438,28 @@ fun DesktopSuperEmojiView(
             if (stage == 0) {
                 val firstDur = first.duration.coerceAtLeast(0.016f)
                 val firstFps = first.fPS
+                val targetFirstFps = firstFps.takeIf { it.isFinite() && it in 10f..60f } ?: 30f
+                val firstIntervalMs = (1000f / targetFirstFps).roundToLong().coerceAtLeast(16L)
                 var resumeFirstSec = currentTimeSec.floatValue
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
                 }
-                var startFirstNs = withFrameNanos { it }
+                var startFirstNs = System.nanoTime()
                 while (isActive) {
                     if (scrollMotion?.isScrollingNow == true) {
                         scrollMotion.awaitSettled()
                         resumeFirstSec = currentTimeSec.floatValue
-                        startFirstNs = withFrameNanos { it }
+                        startFirstNs = System.nanoTime()
                     }
-                    val frameNs = withFrameNanos { it }
+                    val nowMs = System.nanoTime() / 1_000_000L
+                    delay(computeAlignedFrameDelayMs(firstIntervalMs, nowMs))
+                    if (scrollMotion?.isScrollingNow == true) {
+                        scrollMotion.awaitSettled()
+                        resumeFirstSec = currentTimeSec.floatValue
+                        startFirstNs = System.nanoTime()
+                        continue
+                    }
+                    val frameNs = System.nanoTime()
                     val elapsedSec = resumeFirstSec + ((frameNs - startFirstNs).coerceAtLeast(0L)) / 1_000_000_000f
                     val quantized = quantizeSkottieClampedTimeSec(elapsedSec, firstDur, firstFps)
                     if (quantized != currentTimeSec.floatValue) {
@@ -455,18 +476,28 @@ fun DesktopSuperEmojiView(
             }
             val secondDur = second.duration.coerceAtLeast(0.016f)
             val secondFps = second.fPS
+            val targetSecondFps = secondFps.takeIf { it.isFinite() && it in 10f..60f } ?: 30f
+            val secondIntervalMs = (1000f / targetSecondFps).roundToLong().coerceAtLeast(16L)
             var resumeSecondSec = currentTimeSec.floatValue
             if (scrollMotion?.isScrollingNow == true) {
                 scrollMotion.awaitSettled()
             }
-            var startSecondNs = withFrameNanos { it }
+            var startSecondNs = System.nanoTime()
             while (isActive) {
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
                     resumeSecondSec = currentTimeSec.floatValue
-                    startSecondNs = withFrameNanos { it }
+                    startSecondNs = System.nanoTime()
                 }
-                val frameNs = withFrameNanos { it }
+                val nowMs = System.nanoTime() / 1_000_000L
+                delay(computeAlignedFrameDelayMs(secondIntervalMs, nowMs))
+                if (scrollMotion?.isScrollingNow == true) {
+                    scrollMotion.awaitSettled()
+                    resumeSecondSec = currentTimeSec.floatValue
+                    startSecondNs = System.nanoTime()
+                    continue
+                }
+                val frameNs = System.nanoTime()
                 val elapsedSec = resumeSecondSec + ((frameNs - startSecondNs).coerceAtLeast(0L)) / 1_000_000_000f
                 val quantized = quantizeSkottieClampedTimeSec(elapsedSec, secondDur, secondFps)
                 if (quantized != currentTimeSec.floatValue) {

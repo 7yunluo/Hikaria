@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import im.yunluo7.hikaria.ui.animation.DropletGlassMorphContainer
 import im.yunluo7.hikaria.ui.liquid.iosIndicatorSpecularAlpha85
 import im.yunluo7.hikaria.ui.liquid.iosIndicatorSpecularAlpha92
 import im.yunluo7.hikaria.ui.liquid.isInDarkTheme
@@ -299,13 +300,15 @@ fun Modifier.glassPillSurface(
     shape: Shape,
     backdrop: LayerBackdrop?,
     accentTint: Color? = null,
+    forBridge: Boolean = false,
 ): Modifier {
     val isDark = isInDarkTheme()
     val surfaceColor = MiuixTheme.colorScheme.surfaceContainer
     val liquidGlass = LocalLiquidGlass.current
     val useLiquidGlass = liquidGlass && backdrop != null && LocalBackdropBlurSupported.current
-    val tilt = rememberTiltState(active = useLiquidGlass)
-    val dynamicHighlight = if (useLiquidGlass) {
+    val useDynamicHighlight = useLiquidGlass && !forBridge
+    val tilt = rememberTiltState(active = useDynamicHighlight)
+    val dynamicHighlight = if (useDynamicHighlight) {
         rememberGravityRotatedHighlight(
             base = if (accentTint != null) iosIndicatorSpecularAlpha92 else iosIndicatorSpecularAlpha85,
             extraDegrees = -45f,
@@ -324,18 +327,23 @@ fun Modifier.glassPillSurface(
         accentTint ?: if (isDark) surfaceColor.copy(alpha = 0.58f) else Color.White.copy(alpha = 0.74f)
     }
     return this
-        .dropShadow(
-            shape = shape,
-            shadow = pillShadow,
+        .then(
+            if (!forBridge) {
+                Modifier.dropShadow(
+                    shape = shape,
+                    shadow = pillShadow,
+                )
+            } else {
+                Modifier
+            },
         )
         .then(
             when {
-                useLiquidGlass && dynamicHighlight != null -> {
+                useLiquidGlass && !forBridge && dynamicHighlight != null -> {
                     Modifier.drawBackdrop(
                         backdrop = backdrop,
                         shape = { shape },
                         effects = {
-                            downscaleFactor = 4
                             vibrancy()
                             blur(6.dp.toPx(), 6.dp.toPx())
                             lens(
@@ -344,6 +352,17 @@ fun Modifier.glassPillSurface(
                             )
                         },
                         highlight = { dynamicHighlight.value },
+                        onDrawSurface = { drawRect(liquidFill) },
+                    )
+                }
+                useLiquidGlass && forBridge -> {
+                    Modifier.drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { shape },
+                        effects = {
+                            vibrancy()
+                            blur(6.dp.toPx(), 6.dp.toPx())
+                        },
                         onDrawSurface = { drawRect(liquidFill) },
                     )
                 }
@@ -356,13 +375,14 @@ fun Modifier.glassPillSurface(
                             backdrop = backdrop,
                             shape = { shape },
                             effects = {
-                                downscaleFactor = 4
                                 blur(GLASS_FROSTED_BLUR_DP.dp.toPx(), GLASS_FROSTED_BLUR_DP.dp.toPx())
                             },
                             onDrawSurface = { drawRect(frostedFill) },
                         )
                         .then(
-                            if (accentTint == null) {
+                            if (forBridge) {
+                                Modifier
+                            } else if (accentTint == null) {
                                 Modifier.border(0.55.dp, glassFrostedRimBrush(isDark), shape)
                             } else {
                                 Modifier.border(
@@ -384,7 +404,9 @@ fun Modifier.glassPillSurface(
                     }
                     Modifier
                         .background(fillColor, shape)
-                        .border(0.6.dp, borderColor, shape)
+                        .then(
+                            if (forBridge) Modifier else Modifier.border(0.6.dp, borderColor, shape),
+                        )
                 }
             },
         )
@@ -402,24 +424,28 @@ fun ComposerGlassSurface(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    Box(
+    DropletGlassMorphContainer(
+        restingShape = shape,
         modifier = modifier,
-        propagateMinConstraints = true,
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .glassPillSurface(
-                    shape = shape,
+        backdropSurface = { surfaceShape, surfaceModifier ->
+            Box(
+                modifier = surfaceModifier.glassPillSurface(
+                    shape = surfaceShape,
                     backdrop = backdrop,
                 ),
-        )
-        Box(
-            modifier = Modifier.clip(shape),
-            propagateMinConstraints = true,
-            content = content,
-        )
-    }
+            )
+        },
+        bridgeSurface = { bridgeShape, bridgeModifier ->
+            Box(
+                modifier = bridgeModifier.glassPillSurface(
+                    shape = bridgeShape,
+                    backdrop = backdrop,
+                    forBridge = true,
+                ),
+            )
+        },
+        content = content,
+    )
 }
 
 private val TopEdgeFadeMaskBrush = Brush.verticalGradient(

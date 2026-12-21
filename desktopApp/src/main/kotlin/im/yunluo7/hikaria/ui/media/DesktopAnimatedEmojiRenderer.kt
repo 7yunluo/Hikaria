@@ -21,7 +21,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -33,10 +32,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.ui.chat.LocalChatScrollMotion
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
 import java.util.zip.GZIPInputStream
+import kotlin.math.roundToLong
 
 private val desktopAnimatedEmojiJsonCache = ByteBudgetLruCache<String, ByteArray>(
     maxBytes = 16L * 1024L * 1024L,
@@ -67,6 +68,7 @@ fun DesktopAnimatedEmojiView(
     modifier: Modifier = Modifier,
     fallbackFontSizeSp: Float = 20f,
     replayToken: Int = 0,
+    playing: Boolean = true,
 ) {
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val scrollMotion = LocalChatScrollMotion.current
@@ -94,25 +96,35 @@ fun DesktopAnimatedEmojiView(
         }
     }
 
-    val shouldPlay = active != null && windowFocused && isVisibleOnScreen
+    val shouldPlay = playing && active != null && windowFocused && isVisibleOnScreen
 
     LaunchedEffect(active, replayToken, shouldPlay, scrollMotion) {
         val animation = active ?: return@LaunchedEffect
         if (!shouldPlay) return@LaunchedEffect
         val dur = animation.duration.coerceAtLeast(0.016f)
         val fps = animation.fPS
+        val targetFps = fps.takeIf { it.isFinite() && it in 10f..60f } ?: 30f
+        val frameIntervalMs = (1000f / targetFps).roundToLong().coerceAtLeast(16L)
         var resumeOffsetSec = currentTimeSec.floatValue
         if (scrollMotion?.isScrollingNow == true) {
             scrollMotion.awaitSettled()
         }
-        var startNs = withFrameNanos { it }
+        var startNs = System.nanoTime()
         while (isActive) {
             if (scrollMotion?.isScrollingNow == true) {
                 scrollMotion.awaitSettled()
                 resumeOffsetSec = currentTimeSec.floatValue
-                startNs = withFrameNanos { it }
+                startNs = System.nanoTime()
             }
-            val frameNs = withFrameNanos { it }
+            val nowMs = System.nanoTime() / 1_000_000L
+            delay(computeAlignedFrameDelayMs(frameIntervalMs, nowMs))
+            if (scrollMotion?.isScrollingNow == true) {
+                scrollMotion.awaitSettled()
+                resumeOffsetSec = currentTimeSec.floatValue
+                startNs = System.nanoTime()
+                continue
+            }
+            val frameNs = System.nanoTime()
             val elapsedSec = resumeOffsetSec + ((frameNs - startNs).coerceAtLeast(0L)) / 1_000_000_000f
             val quantized = quantizeSkottieTimeSec(elapsedSec, dur, fps)
             if (quantized != currentTimeSec.floatValue) {

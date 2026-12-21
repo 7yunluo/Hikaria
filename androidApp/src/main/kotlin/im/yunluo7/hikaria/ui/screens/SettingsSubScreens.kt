@@ -1712,6 +1712,14 @@ fun AppearanceSettingsScreen(
                     onCheckedChange = store::setLiquidGlassEnabled,
                     enabled = glassSupported,
                 )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "水滴动画效果",
+                    summary = "开启后浮窗、面板与菜单采用水滴凝结与液桥吸附形变；关闭后切换为传统缩放淡入动效",
+                    startAction = { SettingIcon(MiuixIcons.Theme) },
+                    checked = prefs.dropletAnimationEnabled,
+                    onCheckedChange = store::setDropletAnimationEnabled,
+                )
             }
         }
 

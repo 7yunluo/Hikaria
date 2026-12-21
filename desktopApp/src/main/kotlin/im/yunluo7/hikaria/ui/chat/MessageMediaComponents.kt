@@ -1304,7 +1304,6 @@ fun DesktopMessageRow(
                     val hitAvatar = currentCanOpenAvatarMenu &&
                         coordsHolder.avatarCoords?.takeIf { it.isAttached }?.boundsInRoot()?.contains(pointerInRoot) == true
                     if (hitAvatar) return@onPointerEvent
-                    change.consume()
                     val hitAttachmentFile = coordsHolder.fileCardCoordsByIndex?.entries
                         ?.firstOrNull { (_, coords) ->
                             coords.isAttached && coords.boundsInRoot().contains(pointerInRoot)
@@ -1312,6 +1311,12 @@ fun DesktopMessageRow(
                         ?.key
                         ?.let { currentMessage.files.getOrNull(it) }
                     val bubbleBoundsInRoot = coordsHolder.bubbleCoords?.takeIf { it.isAttached }?.boundsInRoot()
+                    val hitBubble = bubbleBoundsInRoot?.contains(pointerInRoot) == true
+                    // 仅在右键点击到真实消息气泡或附件卡片时弹出消息菜单；空白聊天背景区域不触发
+                    if (!hitBubble && hitAttachmentFile == null) {
+                        return@onPointerEvent
+                    }
+                    change.consume()
                     val boundsInRoot = bubbleBoundsInRoot
                         ?: coordsHolder.rowCoords?.takeIf { it.isAttached }?.boundsInRoot()
                         ?: Rect(
