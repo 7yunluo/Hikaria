@@ -85,7 +85,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -1421,19 +1420,6 @@ fun WindowScope.ChatPane(
             )
         } else {
         Box(modifier = Modifier.fillMaxSize()) {
-            // 聚焦消息时的柔和背景压暗层（位于消息列表下方，确保被聚焦气泡保持 100% 清晰通透）
-            val focusDimMaxAlpha = if (liuli.isDark) 0.24f else 0.14f
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        val a = messageFocusController.backdropDimAlpha(focusDimMaxAlpha)
-                        if (a > 0.001f) {
-                            drawRect(Color.Black.copy(alpha = a))
-                        }
-                    },
-            )
-
             // 第一层：全铺滚动消息列表（单趟录制完整清晰消息到 chatContentBackdrop，并以分带紧边界 saveLayer 执行边缘淡出）
             Box(
                 modifier = Modifier

@@ -2592,18 +2592,6 @@ fun ChatScreen(
                         .then(if (wallpaperBackdrop != null) Modifier.layerBackdrop(wallpaperBackdrop) else Modifier),
                 )
 
-                val focusDimMaxAlpha = if (LocalChatColors.current.isDark) 0.28f else 0.18f
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .drawBehind {
-                            val a = messageFocusController.backdropDimAlpha(focusDimMaxAlpha)
-                            if (a > 0.001f) {
-                                drawRect(Color.Black.copy(alpha = a))
-                            }
-                        },
-                )
-
                 val cacheRevisionProvider = remember(store) { { store.cacheRevision } }
                 CompositionLocalProvider(
                     LocalChatWallpaperStyle provides wallpaperStyle,
