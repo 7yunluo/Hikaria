@@ -33,10 +33,22 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuDropdownProvider
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.SelectionState
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -70,9 +82,13 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -82,6 +98,13 @@ import im.yunluo7.hikaria.ui.animation.DropletExpandDirection
 import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
 import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
+import im.yunluo7.hikaria.ui.menu.MessageFocusController
+import im.yunluo7.hikaria.ui.menu.MessageFocusMenuRequest
+import im.yunluo7.hikaria.ui.menu.MessageMenuHorizontalAnchorMode
+import im.yunluo7.hikaria.ui.menu.MessageMenuPlacementRegion
+import im.yunluo7.hikaria.ui.menu.buildClampedPointerAnchorRectInRoot
+import im.yunluo7.hikaria.ui.menu.computeMessageFocusMenuPlacement
+import im.yunluo7.hikaria.ui.menu.computeMessageMenuMaxHeightBudget
 import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
@@ -107,6 +130,7 @@ import im.yunluo7.hikaria.ui.media.AnimatedEmojiLottie
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -139,6 +163,293 @@ internal data class MessageMenuAnchor(
     val boundsInRoot: Rect,
     val pressPositionInRoot: Offset? = null,
 )
+
+/**
+ * Tracks root-space bounds of active Android message menu surfaces so the parent chat container
+ * can route touches cleanly between menu surfaces, selectable text inside the focused bubble,
+ * and outside dismissal without intercepting secondary long-presses on the focused message.
+ */
+internal class AndroidMessageMenuHitBounds {
+    var quickReactionRect: Rect? = null
+    var expandedReactionRect: Rect? = null
+    var actionMenuRect: Rect? = null
+    var selectionActionBarRect: Rect? = null
+    var isReactionExpanded: Boolean = false
+
+    fun contains(pointInRoot: Offset): Boolean =
+        if (isReactionExpanded) {
+            expandedReactionRect?.contains(pointInRoot) == true
+        } else {
+            quickReactionRect?.contains(pointInRoot) == true ||
+                actionMenuRect?.contains(pointInRoot) == true ||
+                selectionActionBarRect?.contains(pointInRoot) == true
+        }
+
+    fun clear() {
+        quickReactionRect = null
+        expandedReactionRect = null
+        actionMenuRect = null
+        selectionActionBarRect = null
+        isReactionExpanded = false
+    }
+}
+
+internal fun extractAndroidSelectedText(selectedTexts: List<String>): String? =
+    selectedTexts
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString("\n")
+        ?.takeIf { it.isNotEmpty() }
+
+internal fun isEntireAndroidSelectableTextSelected(
+    selectedText: String,
+    selectableTexts: List<String>,
+): Boolean {
+    if (selectedText.isEmpty() || selectableTexts.isEmpty()) return false
+    return selectedText == selectableTexts.joinToString("\n")
+}
+
+internal fun isPointerInFocusedSelectableArea(
+    pointerInRoot: Offset,
+    selectableTextBoundsInRoot: Rect?,
+    focusedBubbleBoundsInRoot: Rect?,
+    textTolerancePx: Float,
+    bubbleFallbackTolerancePx: Float,
+): Boolean {
+    val textBounds = selectableTextBoundsInRoot?.takeIf { it.width > 0f && it.height > 0f }
+    if (textBounds != null) {
+        return textBounds.inflate(textTolerancePx.coerceAtLeast(0f)).contains(pointerInRoot)
+    }
+    val bubbleBounds = focusedBubbleBoundsInRoot?.takeIf { it.width > 0f && it.height > 0f }
+        ?: return false
+    return bubbleBounds.inflate(bubbleFallbackTolerancePx.coerceAtLeast(0f)).contains(pointerInRoot)
+}
+
+internal enum class FocusedOverlayTouchAction {
+    PASS_TO_MENU,
+    PASS_TO_FOCUSED_TEXT,
+    CONSUME_AND_DISMISS,
+}
+
+internal fun resolveFocusedOverlayTouchAction(
+    pointerInRoot: Offset,
+    isReactionExpanded: Boolean,
+    hitsMenuSurface: Boolean,
+    hasSelectableFocusedText: Boolean,
+    selectableTextBoundsInRoot: Rect?,
+    focusedBubbleBoundsInRoot: Rect?,
+    textTolerancePx: Float,
+    bubbleFallbackTolerancePx: Float,
+): FocusedOverlayTouchAction {
+    if (hitsMenuSurface) return FocusedOverlayTouchAction.PASS_TO_MENU
+    if (!isReactionExpanded && hasSelectableFocusedText && isPointerInFocusedSelectableArea(
+            pointerInRoot = pointerInRoot,
+            selectableTextBoundsInRoot = selectableTextBoundsInRoot,
+            focusedBubbleBoundsInRoot = focusedBubbleBoundsInRoot,
+            textTolerancePx = textTolerancePx,
+            bubbleFallbackTolerancePx = bubbleFallbackTolerancePx,
+        )
+    ) {
+        return FocusedOverlayTouchAction.PASS_TO_FOCUSED_TEXT
+    }
+    return FocusedOverlayTouchAction.CONSUME_AND_DISMISS
+}
+
+internal data class AndroidTextSelectionBarPlacement(
+    val x: Int,
+    val y: Int,
+    val aboveBubble: Boolean,
+    val pivotX: Float,
+)
+
+internal fun computeAndroidTextSelectionBarPlacement(
+    overlayWidth: Int,
+    overlayHeight: Int,
+    effectiveBubbleLeft: Int,
+    effectiveBubbleTop: Int,
+    effectiveBubbleRight: Int,
+    effectiveBubbleBottom: Int,
+    barW: Int,
+    barH: Int,
+    sidePadPx: Int,
+    marginPx: Int,
+    gapPx: Int,
+    handleClearancePx: Int,
+): AndroidTextSelectionBarPlacement {
+    val safeLeft = sidePadPx.coerceAtLeast(0)
+    val safeRight = (overlayWidth - safeLeft).coerceAtLeast(safeLeft)
+    val safeTop = marginPx.coerceAtLeast(0)
+    val safeBottom = (overlayHeight - safeTop).coerceAtLeast(safeTop)
+    val maxX = (safeRight - barW).coerceAtLeast(safeLeft)
+    val maxY = (safeBottom - barH).coerceAtLeast(safeTop)
+
+    val hasBubbleX = effectiveBubbleRight > effectiveBubbleLeft
+    val bubbleCenterX = if (hasBubbleX) {
+        (effectiveBubbleLeft + effectiveBubbleRight) / 2
+    } else {
+        overlayWidth / 2
+    }
+    val x = (bubbleCenterX - barW / 2).coerceIn(safeLeft, maxX)
+
+    val desiredAboveY = effectiveBubbleTop - gapPx - barH
+    val desiredBelowY = effectiveBubbleBottom + gapPx + handleClearancePx
+    val y: Int
+    val aboveBubble: Boolean
+    when {
+        desiredAboveY >= safeTop -> {
+            y = desiredAboveY.coerceAtMost(maxY)
+            aboveBubble = true
+        }
+        desiredBelowY + barH <= safeBottom -> {
+            y = desiredBelowY.coerceIn(safeTop, maxY)
+            aboveBubble = false
+        }
+        else -> {
+            y = safeTop
+            aboveBubble = true
+        }
+    }
+    val pivotX = if (barW > 0) {
+        ((bubbleCenterX - x).toFloat() / barW.toFloat()).coerceIn(0.12f, 0.88f)
+    } else {
+        0.5f
+    }
+    return AndroidTextSelectionBarPlacement(
+        x = x,
+        y = y,
+        aboveBubble = aboveBubble,
+        pivotX = pivotX,
+    )
+}
+
+/**
+ * Coordinates partial text selection inside the currently focused message bubble on Android.
+ * Each focused message mounts its own local [SelectionState] and binds it here while active,
+ * guaranteeing that a [SelectionState] instance is never shared across two [SelectionContainer]s.
+ */
+@Stable
+internal class FocusedMessageTextSelectionHost {
+    var activeSelectionState: SelectionState? by mutableStateOf(null)
+        private set
+
+    var focusedBubbleCoords: LayoutCoordinates? = null
+    var selectableTextCoords: LayoutCoordinates? = null
+
+    val selectedText: String?
+        get() = activeSelectionState
+            ?.selectedTexts
+            ?.map { it.text }
+            ?.let(::extractAndroidSelectedText)
+
+    val hasSelection: Boolean
+        get() = !selectedText.isNullOrEmpty()
+
+    val canSelectAll: Boolean
+        get() {
+            val state = activeSelectionState ?: return false
+            val selected = selectedText ?: return false
+            return !isEntireAndroidSelectableTextSelected(
+                selectedText = selected,
+                selectableTexts = state.getSelectableTexts().map { it.text },
+            )
+        }
+
+    fun attach(state: SelectionState) {
+        activeSelectionState = state
+    }
+
+    fun detach(state: SelectionState) {
+        if (activeSelectionState === state) {
+            state.clear()
+            activeSelectionState = null
+            selectableTextCoords = null
+        }
+    }
+
+    fun selectAll() {
+        activeSelectionState?.selectAll()
+    }
+
+    fun clearSelection() {
+        activeSelectionState?.clear()
+    }
+
+    fun clearBounds() {
+        focusedBubbleCoords = null
+        selectableTextCoords = null
+    }
+
+    fun currentFocusedBubbleBoundsInRoot(): Rect? =
+        focusedBubbleCoords?.takeIf { it.isAttached }?.boundsInRoot()
+
+    fun currentSelectableTextBoundsInRoot(): Rect? =
+        selectableTextCoords?.takeIf { it.isAttached }?.boundsInRoot()
+}
+
+private object NoOpAndroidTextToolbar : TextToolbar {
+    override val status: TextToolbarStatus = TextToolbarStatus.Hidden
+
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?,
+    ) = Unit
+
+    override fun hide() = Unit
+}
+
+private object NoOpAndroidTextContextMenuProvider : TextContextMenuProvider {
+    override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+        // Keep the coroutine suspended until Compose cancels it on selection hide,
+        // avoiding duplicate native floating toolbars over Hikaria's glass selection bar.
+        awaitCancellation()
+    }
+}
+
+@Composable
+internal fun FocusedSelectableTextHost(
+    enabled: Boolean,
+    selectionHost: FocusedMessageTextSelectionHost?,
+    selectionKey: Any,
+    selectionColors: TextSelectionColors,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    if (!enabled || selectionHost == null) {
+        if (modifier === Modifier) {
+            content()
+        } else {
+            Box(modifier = modifier) { content() }
+        }
+        return
+    }
+    val selectionState = remember(selectionKey) { SelectionState() }
+    DisposableEffect(selectionHost, selectionState) {
+        selectionHost.attach(selectionState)
+        onDispose {
+            selectionHost.detach(selectionState)
+        }
+    }
+    Box(
+        modifier = modifier.onPlaced { coords ->
+            if (coords.isAttached) {
+                selectionHost.selectableTextCoords = coords
+            }
+        },
+    ) {
+        CompositionLocalProvider(
+            LocalTextSelectionColors provides selectionColors,
+            LocalTextToolbar provides NoOpAndroidTextToolbar,
+            LocalTextContextMenuToolbarProvider provides NoOpAndroidTextContextMenuProvider,
+            LocalTextContextMenuDropdownProvider provides NoOpAndroidTextContextMenuProvider,
+        ) {
+            SelectionContainer(state = selectionState) {
+                content()
+            }
+        }
+    }
+}
 
 internal class PressPositionTracker(
     var coords: LayoutCoordinates? = null,
@@ -183,119 +494,81 @@ internal data class AndroidMessageMenuPlacement(
     val reactionY: Int,
     val menuX: Int,
     val menuY: Int,
+    val menuMaxHeight: Int,
     val reactionAbove: Boolean,
     val menuAbove: Boolean,
     val reactionPivotX: Float,
     val menuPivotX: Float,
+    val focusShiftY: Int,
+    val pushAbovePx: Int,
+    val pushBelowPx: Int,
+    val menuRegion: MessageMenuPlacementRegion,
 )
 
 internal fun computeAndroidMessageMenuPlacement(
     overlayWidth: Int,
     overlayHeight: Int,
+    bubbleLeft: Int = 0,
+    bubbleTop: Int = 0,
+    bubbleRight: Int = 0,
+    bubbleBottom: Int = 0,
     pressX: Int,
     pressY: Int,
     reactionW: Int,
     reactionH: Int,
     menuW: Int,
     menuH: Int,
+    isSelf: Boolean = false,
     sidePadPx: Int,
     marginPx: Int,
     gapPx: Int,
+    pushBreathingPx: Int = gapPx,
+    minScrollableMenuHeightPx: Int = 180,
+    focusSafeTopPx: Int = marginPx,
+    focusSafeBottomPx: Int = overlayHeight - marginPx,
+    enableFocusShift: Boolean = true,
 ): AndroidMessageMenuPlacement {
-    val safeLeft = sidePadPx
-    val maxMenuX = (overlayWidth - menuW - sidePadPx).coerceAtLeast(safeLeft)
-    val maxReactionX = (overlayWidth - reactionW - sidePadPx).coerceAtLeast(safeLeft)
-    val menuX = (pressX - menuW / 2).coerceIn(safeLeft, maxMenuX)
-    val reactionX = if (reactionW > 0) {
-        (pressX - reactionW / 2).coerceIn(safeLeft, maxReactionX)
-    } else {
-        safeLeft
-    }
-
-    val safeTop = marginPx
-    val safeBottom = (overlayHeight - marginPx).coerceAtLeast(safeTop)
-    val maxMenuY = (safeBottom - menuH).coerceAtLeast(safeTop)
-    val spaceAbove = pressY - gapPx - safeTop
-    val spaceBelow = safeBottom - (pressY + gapPx)
-
-    val reactionY: Int
-    val menuY: Int
-    val reactionAbove: Boolean
-    val menuAbove: Boolean
-
-    if (reactionH <= 0) {
-        reactionY = safeTop
-        reactionAbove = true
-        when {
-            spaceBelow >= menuH -> {
-                menuY = pressY + gapPx
-                menuAbove = false
-            }
-            spaceAbove >= menuH -> {
-                menuY = pressY - gapPx - menuH
-                menuAbove = true
-            }
-            else -> {
-                val desired = if (spaceBelow >= spaceAbove) pressY + gapPx else pressY - gapPx - menuH
-                menuY = desired.coerceIn(safeTop, maxMenuY)
-                menuAbove = (menuY + menuH * 0.5f) < pressY
-            }
-        }
-    } else {
-        when {
-            // Case 1: 常规 — 表情回应在手指正上方，操作菜单在手指正下方
-            spaceAbove >= reactionH && spaceBelow >= menuH -> {
-                reactionY = pressY - gapPx - reactionH
-                menuY = pressY + gapPx
-                reactionAbove = true
-                menuAbove = false
-            }
-            // Case 2: 靠近底部 — 操作菜单在手指正上方，表情回应堆叠在菜单上方
-            spaceAbove >= menuH + gapPx + reactionH -> {
-                menuY = pressY - gapPx - menuH
-                reactionY = menuY - gapPx - reactionH
-                reactionAbove = true
-                menuAbove = true
-            }
-            // Case 3: 靠近顶部 — 表情回应在手指正下方，操作菜单堆叠在回应下方
-            spaceBelow >= reactionH + gapPx + menuH -> {
-                reactionY = pressY + gapPx
-                menuY = reactionY + reactionH + gapPx
-                reactionAbove = false
-                menuAbove = false
-            }
-            // Case 4: 兜底（矮视口等）— 上下安全区内排布，不互相遮挡
-            else -> {
-                val minMenuYWithReaction = (safeTop + reactionH + gapPx).coerceAtMost(maxMenuY)
-                val desiredMenuY = if (spaceBelow >= spaceAbove) pressY + gapPx else pressY - gapPx - menuH
-                menuY = desiredMenuY.coerceIn(minMenuYWithReaction, maxMenuY)
-                reactionY = (menuY - gapPx - reactionH).coerceAtLeast(safeTop)
-                menuAbove = (menuY + menuH * 0.5f) < pressY
-                reactionAbove = (reactionY + reactionH * 0.5f) < pressY
-            }
-        }
-    }
-
-    val menuPivotX = if (menuW > 0) {
-        ((pressX - menuX).toFloat() / menuW.toFloat()).coerceIn(0.06f, 0.94f)
-    } else {
-        0.5f
-    }
-    val reactionPivotX = if (reactionW > 0) {
-        ((pressX - reactionX).toFloat() / reactionW.toFloat()).coerceIn(0.06f, 0.94f)
-    } else {
-        0.5f
-    }
-
+    val resolved = computeMessageFocusMenuPlacement(
+        MessageFocusMenuRequest(
+            overlayWidth = overlayWidth,
+            overlayHeight = overlayHeight,
+            bubbleLeft = bubbleLeft,
+            bubbleTop = bubbleTop,
+            bubbleRight = bubbleRight,
+            bubbleBottom = bubbleBottom,
+            pointerX = pressX,
+            pointerY = pressY,
+            reactionW = reactionW,
+            reactionH = reactionH,
+            menuW = menuW,
+            menuH = menuH,
+            isSelf = isSelf,
+            sidePadPx = sidePadPx,
+            marginPx = marginPx,
+            gapPx = gapPx,
+            pushBreathingPx = pushBreathingPx,
+            minScrollableMenuHeightPx = minScrollableMenuHeightPx,
+            focusSafeTopPx = focusSafeTopPx,
+            focusSafeBottomPx = focusSafeBottomPx,
+            horizontalAnchorMode = MessageMenuHorizontalAnchorMode.CENTER_ON_POINTER,
+            preferSideForTallOrBottom = false,
+            enableFocusShift = enableFocusShift,
+        ),
+    )
     return AndroidMessageMenuPlacement(
-        reactionX = reactionX,
-        reactionY = reactionY,
-        menuX = menuX,
-        menuY = menuY,
-        reactionAbove = reactionAbove,
-        menuAbove = menuAbove,
-        reactionPivotX = reactionPivotX,
-        menuPivotX = menuPivotX,
+        reactionX = resolved.reactionX,
+        reactionY = resolved.reactionY,
+        menuX = resolved.menuX,
+        menuY = resolved.menuY,
+        menuMaxHeight = resolved.menuMaxHeight,
+        reactionAbove = resolved.reactionAbove,
+        menuAbove = resolved.menuAbove,
+        reactionPivotX = resolved.reactionPivotX,
+        menuPivotX = resolved.menuPivotX,
+        focusShiftY = resolved.focusShiftY,
+        pushAbovePx = resolved.pushAbovePx,
+        pushBelowPx = resolved.pushBelowPx,
+        menuRegion = resolved.menuRegion,
     )
 }
 
@@ -304,25 +577,26 @@ internal fun buildClampedFingerAnchorRectInRoot(
     originTop: Float,
     pressX: Int,
     pressY: Int,
+    panelX: Int = pressX,
     panelY: Int,
+    panelW: Int = 0,
     panelH: Int,
     radiusPx: Float,
+    maxHorizontalOffsetPx: Float = 0f,
     maxVerticalOffsetPx: Float,
-): Rect {
-    val safeRadius = radiusPx.coerceAtLeast(1f)
-    val safeMaxOffset = maxVerticalOffsetPx.coerceAtLeast(0f)
-    val minY = panelY.toFloat() - safeMaxOffset
-    val maxY = panelY.toFloat() + panelH.coerceAtLeast(0).toFloat() + safeMaxOffset
-    val localY = pressY.toFloat().coerceIn(minY, maxY)
-    val cx = originLeft + pressX.toFloat()
-    val cy = originTop + localY
-    return Rect(
-        left = cx - safeRadius,
-        top = cy - safeRadius,
-        right = cx + safeRadius,
-        bottom = cy + safeRadius,
-    )
-}
+): Rect = buildClampedPointerAnchorRectInRoot(
+    originLeft = originLeft,
+    originTop = originTop,
+    pointerX = pressX,
+    pointerY = pressY,
+    panelX = panelX,
+    panelY = panelY,
+    panelW = panelW,
+    panelH = panelH,
+    radiusPx = radiusPx,
+    maxHorizontalOffsetPx = maxHorizontalOffsetPx,
+    maxVerticalOffsetPx = maxVerticalOffsetPx,
+)
 
 internal fun rectsDifferByMoreThan(
     a: Rect?,
@@ -401,6 +675,7 @@ internal fun MessageContextMenu(
     onReply: (Message) -> Unit,
     onRepeat: (Message) -> Unit,
     onCopy: (Message, String) -> Unit,
+    onCopySelectedText: ((String) -> Unit)? = null,
     onSaveImage: (Message) -> Unit,
     onSaveFileToDownloads: (Message) -> Unit,
     onSaveToLocalStickers: ((Message) -> Unit)? = null,
@@ -416,6 +691,11 @@ internal fun MessageContextMenu(
     groupMembersById: Map<Long, GroupMember> = emptyMap(),
     resolveEssenceState: (Message) -> MessageEssenceState = { MessageEssenceState.UNKNOWN },
     backdrop: LayerBackdrop? = null,
+    hitBounds: AndroidMessageMenuHitBounds? = null,
+    textSelectionHost: FocusedMessageTextSelectionHost? = null,
+    focusController: MessageFocusController? = null,
+    focusSafeTopDp: Dp = 0.dp,
+    focusSafeBottomDp: Dp = 0.dp,
 ) {
     val sessionCache = remember {
         object {
@@ -450,11 +730,34 @@ internal fun MessageContextMenu(
     var reactionExpanded by remember(anchorKey) { mutableStateOf(false) }
     var selectedCategory by remember(anchorKey) { mutableStateOf(ReactionPickerCategory.ALL) }
 
-    BackHandler(enabled = anchor != null) {
-        if (reactionExpanded) {
+    val activeSelectedText by remember(textSelectionHost) {
+        derivedStateOf { textSelectionHost?.selectedText }
+    }
+    val canSelectAllText by remember(textSelectionHost) {
+        derivedStateOf { textSelectionHost?.canSelectAll == true }
+    }
+    val isSelectingText = anchor != null && !activeSelectedText.isNullOrEmpty()
+    val displayedSelectionCache = remember(anchorKey) {
+        object {
+            var lastSelectedText: String = ""
+            var lastCanSelectAll: Boolean = false
+        }
+    }
+    if (!activeSelectedText.isNullOrEmpty()) {
+        displayedSelectionCache.lastSelectedText = activeSelectedText!!
+        displayedSelectionCache.lastCanSelectAll = canSelectAllText
+    }
+    LaunchedEffect(isSelectingText) {
+        if (isSelectingText && reactionExpanded) {
             reactionExpanded = false
-        } else {
-            onDismiss()
+        }
+    }
+
+    BackHandler(enabled = anchor != null) {
+        when {
+            isSelectingText -> textSelectionHost?.clearSelection()
+            reactionExpanded -> reactionExpanded = false
+            else -> onDismiss()
         }
     }
 
@@ -463,21 +766,28 @@ internal fun MessageContextMenu(
         canShowAndroidMessageReactions(isGroup, currentAnchor.message, canSetMessageReaction)
 
     val reactionDropletState = rememberDropletAdhesionState(
-        targetOpen = anchor != null && canReactNow && !reactionExpanded,
+        targetOpen = anchor != null && canReactNow && !reactionExpanded && !isSelectingText,
         resetKey = anchorKey,
         config = DropletAdhesionConfig.ContextMenu,
         buttonRadiusDp = 16f,
         initialOpen = false,
     )
     val expandedDropletState = rememberDropletAdhesionState(
-        targetOpen = anchor != null && canReactNow && reactionExpanded,
+        targetOpen = anchor != null && canReactNow && reactionExpanded && !isSelectingText,
         resetKey = anchorKey,
         config = DropletAdhesionConfig.ContextMenu,
         buttonRadiusDp = 17f,
         initialOpen = false,
     )
     val menuDropletState = rememberDropletAdhesionState(
-        targetOpen = anchor != null && !reactionExpanded,
+        targetOpen = anchor != null && !reactionExpanded && !isSelectingText,
+        resetKey = anchorKey,
+        config = DropletAdhesionConfig.ContextMenu,
+        buttonRadiusDp = 16f,
+        initialOpen = false,
+    )
+    val selectionBarDropletState = rememberDropletAdhesionState(
+        targetOpen = isSelectingText,
         resetKey = anchorKey,
         config = DropletAdhesionConfig.ContextMenu,
         buttonRadiusDp = 16f,
@@ -487,18 +797,58 @@ internal fun MessageContextMenu(
     // Read granular boolean isVisible (NOT *.frame.isVisible) to eliminate 120Hz full-tree recomposition!
     val anyVisible = reactionDropletState.isVisible ||
         expandedDropletState.isVisible ||
-        menuDropletState.isVisible
+        menuDropletState.isVisible ||
+        selectionBarDropletState.isVisible
+
+    val measuredHitRects = remember(anchorKey) {
+        object {
+            var quickReaction: Rect? = null
+            var expandedReaction: Rect? = null
+            var actionMenu: Rect? = null
+            var selectionBar: Rect? = null
+        }
+    }
 
     SideEffect {
+        if (hitBounds != null) {
+            hitBounds.isReactionExpanded = anchor != null && reactionExpanded && !isSelectingText
+            when {
+                anchor == null -> hitBounds.clear()
+                isSelectingText -> {
+                    hitBounds.quickReactionRect = null
+                    hitBounds.expandedReactionRect = null
+                    hitBounds.actionMenuRect = null
+                    hitBounds.selectionActionBarRect = measuredHitRects.selectionBar
+                }
+                reactionExpanded -> {
+                    hitBounds.quickReactionRect = null
+                    hitBounds.actionMenuRect = null
+                    hitBounds.selectionActionBarRect = null
+                    hitBounds.expandedReactionRect = measuredHitRects.expandedReaction
+                }
+                else -> {
+                    hitBounds.expandedReactionRect = null
+                    hitBounds.selectionActionBarRect = null
+                    hitBounds.quickReactionRect = if (canReactNow) measuredHitRects.quickReaction else null
+                    hitBounds.actionMenuRect = measuredHitRects.actionMenu
+                }
+            }
+        }
         if (anchor == null && !anyVisible && sessionCache.displayed != null) {
             reactionExpanded = false
             sessionCache.displayed = null
         }
     }
 
+    DisposableEffect(hitBounds) {
+        onDispose {
+            hitBounds?.clear()
+        }
+    }
+
     val emojiScales = remember { List(QqReactionCatalog.QUICK_BAR_LIMIT) { Animatable(0f) } }
-    LaunchedEffect(anchor != null && canReactNow && !reactionExpanded, anchorKey) {
-        if (anchor != null && canReactNow && !reactionExpanded) {
+    LaunchedEffect(anchor != null && canReactNow && !reactionExpanded && !isSelectingText, anchorKey) {
+        if (anchor != null && canReactNow && !reactionExpanded && !isSelectingText) {
             emojiScales.forEach { it.snapTo(0.38f) }
             coroutineScope {
                 emojiScales.forEachIndexed { idx, anim ->
@@ -569,6 +919,8 @@ internal fun MessageContextMenu(
         object {
             var collapsedReactionSize: IntSize = IntSize.Zero
             var menuSize: IntSize = IntSize.Zero
+            var selectionBarSize: IntSize = IntSize.Zero
+            var lockedFocusShiftY: Int = 0
         }
     }
     val quickChoices = remember(recentReactionKeys) {
@@ -581,21 +933,38 @@ internal fun MessageContextMenu(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .drawBehind {
-                val p = maxOf(
-                    menuDropletState.frame.p,
-                    reactionDropletState.frame.p,
-                    expandedDropletState.frame.p,
-                ).coerceIn(0f, 1f)
-                val a = (0.14f * p).coerceIn(0f, 0.14f)
-                if (a > 0.001f) {
-                    drawRect(Color.Black.copy(alpha = a))
-                }
-            }
-            .clickable(
-                indication = null,
-                interactionSource = remember { MutableInteractionSource() },
-                onClick = { if (anchor != null) onDismiss() },
+            .then(
+                // When focusController is active, ChatScreen renders the spotlight dim scrim behind
+                // the message list so the focused bubble stays 100% crisp and unobstructed.
+                if (focusController == null) {
+                    Modifier.drawBehind {
+                        val p = maxOf(
+                            menuDropletState.frame.p,
+                            reactionDropletState.frame.p,
+                            expandedDropletState.frame.p,
+                            selectionBarDropletState.frame.p,
+                        ).coerceIn(0f, 1f)
+                        val a = (0.14f * p).coerceIn(0f, 0.14f)
+                        if (a > 0.001f) {
+                            drawRect(Color.Black.copy(alpha = a))
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .then(
+                // When hitBounds is provided, the parent chat container handles outside-tap dismissal
+                // and lets touches over the focused message flow into its SelectionContainer.
+                if (hitBounds == null) {
+                    Modifier.clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = { if (anchor != null) onDismiss() },
+                    )
+                } else {
+                    Modifier
+                },
             ),
     ) {
         var overlayBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
@@ -619,9 +988,15 @@ internal fun MessageContextMenu(
             val overlayMaxHeightPx = with(density) { overlayMaxHeight.roundToPx() }
             val marginPx = with(density) { 8.dp.roundToPx() }
             val sidePadPx = with(density) { 12.dp.roundToPx() }
-            val gapPx = with(density) { 8.dp.roundToPx() }
+            val gapPx = with(density) { 10.dp.roundToPx() }
+            val handleClearancePx = with(density) { 42.dp.roundToPx() }
+            val pushBreathingPx = with(density) { 12.dp.roundToPx() }
+            val minScrollableMenuHeightPx = with(density) { 184.dp.roundToPx() }
+            val focusSafeTopPx = maxOf(marginPx, with(density) { focusSafeTopDp.roundToPx() })
+            val focusSafeBottomPx = (overlayMaxHeightPx - maxOf(marginPx, with(density) { focusSafeBottomDp.roundToPx() }))
+                .coerceAtLeast(focusSafeTopPx)
             val spawnRadiusPx = with(density) { 16.dp.toPx() }
-            val maxSpawnOffsetPx = with(density) { 24.dp.toPx() }
+            val maxSpawnOffsetPx = with(density) { 28.dp.toPx() }
             val estMenuWPx = with(density) { 216.dp.roundToPx() }
             val estMenuHPx = with(density) { 308.dp.roundToPx() }
             val estReactionWPx = if (canReact) with(density) { 286.dp.roundToPx() } else 0
@@ -629,27 +1004,41 @@ internal fun MessageContextMenu(
             val estHasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
             val estOriginLeft = if (estHasOverlayBounds) overlayBoundsInRoot.left else fallbackOriginLeft
             val estOriginTop = if (estHasOverlayBounds) overlayBoundsInRoot.top else fallbackOriginTop
+            val enableFocusShift = focusController != null
             val initialPlacement = remember(anchorKey) {
                 val px = (resolvedPressInRoot.x - estOriginLeft).roundToInt()
                 val py = (resolvedPressInRoot.y - estOriginTop).roundToInt()
+                val msgBounds = currentAnchor.boundsInRoot
                 computeAndroidMessageMenuPlacement(
                     overlayWidth = overlayMaxWidthPx,
                     overlayHeight = overlayMaxHeightPx,
+                    bubbleLeft = (msgBounds.left - estOriginLeft).roundToInt(),
+                    bubbleTop = (msgBounds.top - estOriginTop).roundToInt(),
+                    bubbleRight = (msgBounds.right - estOriginLeft).roundToInt(),
+                    bubbleBottom = (msgBounds.bottom - estOriginTop).roundToInt(),
                     pressX = px,
                     pressY = py,
                     reactionW = estReactionWPx,
                     reactionH = estReactionHPx,
                     menuW = estMenuWPx,
                     menuH = estMenuHPx,
+                    isSelf = isSelf,
                     sidePadPx = sidePadPx,
                     marginPx = marginPx,
                     gapPx = gapPx,
+                    pushBreathingPx = pushBreathingPx,
+                    minScrollableMenuHeightPx = minScrollableMenuHeightPx,
+                    focusSafeTopPx = focusSafeTopPx,
+                    focusSafeBottomPx = focusSafeBottomPx,
+                    enableFocusShift = enableFocusShift,
                 )
             }
             var reactionAbove by remember(anchorKey) { mutableStateOf(initialPlacement.reactionAbove) }
             var menuAbove by remember(anchorKey) { mutableStateOf(initialPlacement.menuAbove) }
             var reactionPivotX by remember(anchorKey) { mutableFloatStateOf(initialPlacement.reactionPivotX) }
             var menuPivotX by remember(anchorKey) { mutableFloatStateOf(initialPlacement.menuPivotX) }
+            var selectionBarAbove by remember(anchorKey) { mutableStateOf(true) }
+            var selectionBarPivotX by remember(anchorKey) { mutableFloatStateOf(0.5f) }
             var reactionSpawnAnchorInRoot by remember(anchorKey) {
                 val px = (resolvedPressInRoot.x - estOriginLeft).roundToInt()
                 val py = (resolvedPressInRoot.y - estOriginTop).roundToInt()
@@ -659,9 +1048,12 @@ internal fun MessageContextMenu(
                         originTop = estOriginTop,
                         pressX = px,
                         pressY = py,
+                        panelX = initialPlacement.reactionX,
                         panelY = initialPlacement.reactionY,
+                        panelW = estReactionWPx,
                         panelH = estReactionHPx,
                         radiusPx = spawnRadiusPx,
+                        maxHorizontalOffsetPx = maxSpawnOffsetPx,
                         maxVerticalOffsetPx = maxSpawnOffsetPx,
                     ),
                 )
@@ -675,9 +1067,12 @@ internal fun MessageContextMenu(
                         originTop = estOriginTop,
                         pressX = px,
                         pressY = py,
+                        panelX = initialPlacement.menuX,
                         panelY = initialPlacement.menuY,
-                        panelH = estMenuHPx,
+                        panelW = estMenuWPx,
+                        panelH = initialPlacement.menuMaxHeight.coerceAtMost(estMenuHPx),
                         radiusPx = spawnRadiusPx,
+                        maxHorizontalOffsetPx = maxSpawnOffsetPx,
                         maxVerticalOffsetPx = maxSpawnOffsetPx,
                     ),
                 )
@@ -704,6 +1099,15 @@ internal fun MessageContextMenu(
                                 ComposerGlassSurface(
                                     shape = capsuleShape,
                                     backdrop = backdrop,
+                                    modifier = Modifier.onGloballyPositioned { coords ->
+                                        if (coords.isAttached) {
+                                            val rect = coords.boundsInRoot()
+                                            measuredHitRects.quickReaction = rect
+                                            if (hitBounds != null && anchor != null && !reactionExpanded && !isSelectingText) {
+                                                hitBounds.quickReactionRect = rect
+                                            }
+                                        }
+                                    },
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -799,7 +1203,16 @@ internal fun MessageContextMenu(
                                     backdrop = backdrop,
                                     modifier = Modifier
                                         .width(panelWidth)
-                                        .height(panelHeight),
+                                        .height(panelHeight)
+                                        .onGloballyPositioned { coords ->
+                                            if (coords.isAttached) {
+                                                val rect = coords.boundsInRoot()
+                                                measuredHitRects.expandedReaction = rect
+                                                if (hitBounds != null && anchor != null && reactionExpanded && !isSelectingText) {
+                                                    hitBounds.expandedReactionRect = rect
+                                                }
+                                            }
+                                        },
                                 ) {
                                     Column(
                                         modifier = Modifier
@@ -918,7 +1331,17 @@ internal fun MessageContextMenu(
                             ComposerGlassSurface(
                                 shape = menuShape,
                                 backdrop = backdrop,
-                                modifier = Modifier.width(216.dp),
+                                modifier = Modifier
+                                    .width(216.dp)
+                                    .onGloballyPositioned { coords ->
+                                        if (coords.isAttached) {
+                                            val rect = coords.boundsInRoot()
+                                            measuredHitRects.actionMenu = rect
+                                            if (hitBounds != null && anchor != null && !reactionExpanded && !isSelectingText) {
+                                                hitBounds.actionMenuRect = rect
+                                            }
+                                        }
+                                    },
                             ) {
                                 Column(
                                     modifier = Modifier
@@ -1111,6 +1534,110 @@ internal fun MessageContextMenu(
                         }
                         }
                     }
+
+                    // Slot 3: Focused partial text-selection glass capsule (Copy / Select All)
+                    Box {
+                        if (textSelectionHost != null && selectionBarDropletState.isVisible) {
+                            val showSelectAll = if (isSelectingText) canSelectAllText else displayedSelectionCache.lastCanSelectAll
+                            DropletAdhesionPanelHost(
+                                state = selectionBarDropletState,
+                                direction = if (selectionBarAbove) DropletExpandDirection.UP else DropletExpandDirection.DOWN,
+                                anchorPivotX = selectionBarPivotX,
+                                panelCornerRadius = 24.dp,
+                                anchorBelowGap = 0.dp,
+                                shadowBleed = 18.dp,
+                                includeButtonCap = false,
+                                enableBridge = false,
+                            ) {
+                                ComposerGlassSurface(
+                                    shape = ReactionCapsuleShape,
+                                    backdrop = backdrop,
+                                    modifier = Modifier.onGloballyPositioned { coords ->
+                                        if (coords.isAttached) {
+                                            val rect = coords.boundsInRoot()
+                                            measuredHitRects.selectionBar = rect
+                                            if (hitBounds != null && isSelectingText) {
+                                                hitBounds.selectionActionBarRect = rect
+                                            }
+                                        }
+                                    },
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    val textToCopy = activeSelectedText
+                                                        ?.takeIf { it.isNotEmpty() }
+                                                        ?: displayedSelectionCache.lastSelectedText
+                                                    if (anchor != null && textToCopy.isNotEmpty()) {
+                                                        if (onCopySelectedText != null) {
+                                                            onCopySelectedText(textToCopy)
+                                                        } else {
+                                                            onCopy(msg, textToCopy)
+                                                        }
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Icon(
+                                                imageVector = MiuixIcons.Copy,
+                                                contentDescription = "复制",
+                                                tint = MiuixTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                            Text(
+                                                text = "复制",
+                                                fontSize = 13.5.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MiuixTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        if (showSelectAll) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(0.75.dp)
+                                                    .height(18.dp)
+                                                    .background(MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.7f)),
+                                            )
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        if (anchor != null) {
+                                                            textSelectionHost.selectAll()
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Icon(
+                                                    imageVector = MiuixIcons.SelectAll,
+                                                    contentDescription = "全选",
+                                                    tint = MiuixTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.size(17.dp),
+                                                )
+                                                Text(
+                                                    text = "全选",
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MiuixTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 },
             ) { measurables, constraints ->
                 val loose = Constraints(
@@ -1121,6 +1648,10 @@ internal fun MessageContextMenu(
                 )
                 val quickReactionPlaceable = measurables[0].measure(loose)
                 val expandedReactionPlaceable = measurables[1].measure(loose)
+                val selectionBarPlaceable = measurables[3].measure(loose)
+                if (selectionBarPlaceable.width > 0 && selectionBarPlaceable.height > 0) {
+                    sizeCache.selectionBarSize = IntSize(selectionBarPlaceable.width, selectionBarPlaceable.height)
+                }
 
                 if (quickReactionPlaceable.width > 0 && quickReactionPlaceable.height > 0) {
                     sizeCache.collapsedReactionSize = IntSize(quickReactionPlaceable.width, quickReactionPlaceable.height)
@@ -1128,11 +1659,25 @@ internal fun MessageContextMenu(
                 val collapsedW = if (quickReactionPlaceable.width > 0) quickReactionPlaceable.width else sizeCache.collapsedReactionSize.width
                 val collapsedH = if (quickReactionPlaceable.height > 0) quickReactionPlaceable.height else sizeCache.collapsedReactionSize.height
 
-                val menuMaxH = (
-                    constraints.maxHeight -
-                        marginPx * 2 -
-                        if (collapsedH > 0) collapsedH + gapPx else 0
-                    ).coerceAtLeast(1)
+                val hasOverlayBoundsMeasure = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
+                val measureOriginLeft = if (hasOverlayBoundsMeasure) overlayBoundsInRoot.left else fallbackOriginLeft
+                val measureOriginTop = if (hasOverlayBoundsMeasure) overlayBoundsInRoot.top else fallbackOriginTop
+                val measureBounds = currentAnchor.boundsInRoot
+                val menuMaxH = computeMessageMenuMaxHeightBudget(
+                    overlayWidth = constraints.maxWidth,
+                    overlayHeight = constraints.maxHeight,
+                    bubbleLeft = (measureBounds.left - measureOriginLeft).roundToInt(),
+                    bubbleTop = (measureBounds.top - measureOriginTop).roundToInt(),
+                    bubbleRight = (measureBounds.right - measureOriginLeft).roundToInt(),
+                    bubbleBottom = (measureBounds.bottom - measureOriginTop).roundToInt(),
+                    reactionH = collapsedH,
+                    estimatedMenuW = estMenuWPx,
+                    sidePadPx = sidePadPx,
+                    marginPx = marginPx,
+                    gapPx = gapPx,
+                    minScrollableMenuHeightPx = minScrollableMenuHeightPx,
+                    enableFocusShift = enableFocusShift,
+                )
                 val menuLoose = loose.copy(maxHeight = menuMaxH)
                 val menuPlaceable = measurables[2].measure(menuLoose)
                 if (menuPlaceable.width > 0 && menuPlaceable.height > 0) {
@@ -1149,20 +1694,45 @@ internal fun MessageContextMenu(
                     val originTop = liveOrigin?.y ?: if (hasOverlayBounds) overlayBoundsInRoot.top else fallbackOriginTop
                     val pressX = (resolvedPressInRoot.x - originLeft).roundToInt()
                     val pressY = (resolvedPressInRoot.y - originTop).roundToInt()
+                    val msgBounds = currentAnchor.boundsInRoot
+                    val bubbleLeft = (msgBounds.left - originLeft).roundToInt()
+                    val bubbleTop = (msgBounds.top - originTop).roundToInt()
+                    val bubbleRight = (msgBounds.right - originLeft).roundToInt()
+                    val bubbleBottom = (msgBounds.bottom - originTop).roundToInt()
 
                     val placement = computeAndroidMessageMenuPlacement(
                         overlayWidth = constraints.maxWidth,
                         overlayHeight = constraints.maxHeight,
+                        bubbleLeft = bubbleLeft,
+                        bubbleTop = bubbleTop,
+                        bubbleRight = bubbleRight,
+                        bubbleBottom = bubbleBottom,
                         pressX = pressX,
                         pressY = pressY,
                         reactionW = collapsedW,
                         reactionH = collapsedH,
                         menuW = menuW,
                         menuH = menuH,
+                        isSelf = isSelf,
                         sidePadPx = sidePadPx,
                         marginPx = marginPx,
                         gapPx = gapPx,
+                        pushBreathingPx = pushBreathingPx,
+                        minScrollableMenuHeightPx = minScrollableMenuHeightPx,
+                        focusSafeTopPx = focusSafeTopPx,
+                        focusSafeBottomPx = (constraints.maxHeight - maxOf(marginPx, with(density) { focusSafeBottomDp.roundToPx() }))
+                            .coerceAtLeast(focusSafeTopPx),
+                        enableFocusShift = enableFocusShift,
                     )
+
+                    if (anchor != null && !isSelectingText) {
+                        sizeCache.lockedFocusShiftY = placement.focusShiftY
+                        focusController?.updateTargets(
+                            focusShiftYPx = placement.focusShiftY.toFloat(),
+                            pushAbovePx = placement.pushAbovePx.toFloat(),
+                            pushBelowPx = placement.pushBelowPx.toFloat(),
+                        )
+                    }
 
                     if (reactionAbove != placement.reactionAbove) {
                         reactionAbove = placement.reactionAbove
@@ -1181,9 +1751,12 @@ internal fun MessageContextMenu(
                         originTop = originTop,
                         pressX = pressX,
                         pressY = pressY,
+                        panelX = placement.reactionX,
                         panelY = placement.reactionY,
+                        panelW = collapsedW,
                         panelH = collapsedH,
                         radiusPx = spawnRadiusPx,
+                        maxHorizontalOffsetPx = maxSpawnOffsetPx,
                         maxVerticalOffsetPx = maxSpawnOffsetPx,
                     )
                     if (rectsDifferByMoreThan(reactionSpawnAnchorInRoot, nextReactionAnchor, 1f)) {
@@ -1194,9 +1767,12 @@ internal fun MessageContextMenu(
                         originTop = originTop,
                         pressX = pressX,
                         pressY = pressY,
+                        panelX = placement.menuX,
                         panelY = placement.menuY,
+                        panelW = menuW,
                         panelH = menuH,
                         radiusPx = spawnRadiusPx,
+                        maxHorizontalOffsetPx = maxSpawnOffsetPx,
                         maxVerticalOffsetPx = maxSpawnOffsetPx,
                     )
                     if (rectsDifferByMoreThan(menuSpawnAnchorInRoot, nextMenuAnchor, 1f)) {
@@ -1224,6 +1800,30 @@ internal fun MessageContextMenu(
                             marginPx = marginPx,
                         )
                         expandedReactionPlaceable.placeRelative(expandedBounds.x, expandedBounds.y)
+                    }
+                    if (selectionBarPlaceable.width > 0 && selectionBarPlaceable.height > 0) {
+                        val lockedShiftY = if (isSelectingText) sizeCache.lockedFocusShiftY else placement.focusShiftY
+                        val barPlacement = computeAndroidTextSelectionBarPlacement(
+                            overlayWidth = constraints.maxWidth,
+                            overlayHeight = constraints.maxHeight,
+                            effectiveBubbleLeft = bubbleLeft,
+                            effectiveBubbleTop = bubbleTop + lockedShiftY,
+                            effectiveBubbleRight = bubbleRight,
+                            effectiveBubbleBottom = bubbleBottom + lockedShiftY,
+                            barW = selectionBarPlaceable.width,
+                            barH = selectionBarPlaceable.height,
+                            sidePadPx = sidePadPx,
+                            marginPx = marginPx,
+                            gapPx = gapPx,
+                            handleClearancePx = handleClearancePx,
+                        )
+                        if (selectionBarAbove != barPlacement.aboveBubble) {
+                            selectionBarAbove = barPlacement.aboveBubble
+                        }
+                        if (abs(selectionBarPivotX - barPlacement.pivotX) > 0.02f) {
+                            selectionBarPivotX = barPlacement.pivotX
+                        }
+                        selectionBarPlaceable.placeRelative(barPlacement.x, barPlacement.y)
                     }
                 }
             }

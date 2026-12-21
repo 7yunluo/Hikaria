@@ -21,6 +21,8 @@ import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
+import im.yunluo7.hikaria.ui.menu.MessageFocusController
+import im.yunluo7.hikaria.ui.menu.rememberMessageFocusController
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.animation.AnimatedVisibility
@@ -83,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
@@ -585,6 +588,7 @@ fun WindowScope.ChatPane(
     val readyRoomIdState = remember(room.roomId) { mutableStateOf<Long?>(null) }
     val isProgrammaticScrollingState = remember(room.roomId) { mutableStateOf(false) }
     val menuAnchorState = remember(room.roomId) { mutableStateOf<DesktopMessageMenuAnchor?>(null) }
+    val messageFocusController = rememberMessageFocusController(resetKey = room.roomId)
     val pendingDeleteMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val pendingScreenshotMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val senderHistoryTargetState = remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
@@ -1036,8 +1040,80 @@ fun WindowScope.ChatPane(
             currentOnOpenForwardTargets(ForwardTargetRequest(listOf(msg), merged = false))
         }
     }
-    val onOpenContextMenuFromRow = remember(room.roomId) {
-        { anchor: DesktopMessageMenuAnchor -> menuAnchorState.value = anchor }
+    val onOpenContextMenuFromRow = remember(room.roomId, messageFocusController) {
+        { anchor: DesktopMessageMenuAnchor ->
+            val inSenderHistory = senderHistoryTargetState.value != null
+            val isMessageMode = resolveDesktopMessageMenuMode(anchor.selectedText) == DesktopMessageMenuMode.MESSAGE
+            if (!inSenderHistory && isMessageMode) {
+                val list = messagesState.value
+                val metas = messageItemMetasState.value
+                val targetStableKey = store.stableMessageKey(anchor.message).ifBlank { anchor.message.id }
+                val chronoIdx = list.indexOfLast { candidate ->
+                    val candidateKey = store.stableMessageKey(candidate).ifBlank { candidate.id }
+                    candidateKey == targetStableKey || MessageIdMatcher.isEquivalent(candidate.id, anchor.message.id)
+                }
+                val liveShiftY = if (chronoIdx >= 0) messageFocusController.translationYForItem(chronoIdx) else 0f
+                val restingAnchor = if (liveShiftY != 0f) {
+                    anchor.copy(
+                        messageBoundsInRoot = anchor.messageBoundsInRoot.translate(0f, -liveShiftY),
+                        pointerInRoot = Offset(anchor.pointerInRoot.x, anchor.pointerInRoot.y - liveShiftY),
+                    )
+                } else {
+                    anchor
+                }
+                if (chronoIdx >= 0) {
+                    val focusKey = metas.getOrNull(chronoIdx)?.stableKey?.ifBlank { targetStableKey } ?: targetStableKey
+                    messageFocusController.beginFocus(focusKey, chronoIdx)
+                }
+                menuAnchorState.value = restingAnchor
+            } else {
+                messageFocusController.endFocus()
+                menuAnchorState.value = anchor
+            }
+        }
+    }
+
+    LaunchedEffect(room.roomId, messageFocusController) {
+        snapshotFlow {
+            Triple(
+                menuAnchorState.value,
+                messagesState.value,
+                senderHistoryTargetState.value != null,
+            )
+        }.collect { (anchor, list, inSenderHistory) ->
+            if (anchor == null ||
+                inSenderHistory ||
+                resolveDesktopMessageMenuMode(anchor.selectedText) != DesktopMessageMenuMode.MESSAGE
+            ) {
+                messageFocusController.endFocus()
+            } else {
+                val metas = messageItemMetasState.value
+                val targetStableKey = store.stableMessageKey(anchor.message).ifBlank { anchor.message.id }
+                val chronoIdx = list.indexOfLast { candidate ->
+                    val candidateKey = store.stableMessageKey(candidate).ifBlank { candidate.id }
+                    candidateKey == targetStableKey || MessageIdMatcher.isEquivalent(candidate.id, anchor.message.id)
+                }
+                if (chronoIdx >= 0) {
+                    val focusKey = metas.getOrNull(chronoIdx)?.stableKey?.ifBlank { targetStableKey } ?: targetStableKey
+                    if (!messageFocusController.targetFocused || messageFocusController.focusedMessageKey != focusKey) {
+                        messageFocusController.beginFocus(focusKey, chronoIdx)
+                    } else {
+                        messageFocusController.updateFocusedChronoIndex(chronoIdx)
+                    }
+                } else {
+                    messageFocusController.endFocus()
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(room.roomId, listState) {
+        snapshotFlow { listState.isScrollInProgress }
+            .collect { scrolling ->
+                if (scrolling && menuAnchorState.value != null) {
+                    menuAnchorState.value = null
+                }
+            }
     }
     val onDoubleClickReplyFromRow = remember(room.roomId, store) {
         { msg: Message -> startReplyInRoom(msg) }
@@ -1193,6 +1269,7 @@ fun WindowScope.ChatPane(
         stickerDisplacement,
         attachDisplacement,
         replyDisplacement,
+        messageFocusController,
     ) {
         if (rootSinglePassBackdrop != null || chatContentBackdrop != null) {
             GlassBackdropRegionSources(
@@ -1218,13 +1295,16 @@ fun WindowScope.ChatPane(
                         selectedCount = selectedIdsState.value.size,
                         highlightedMessageId = highlightedMessageIdState.value,
                         settledBottomPaddingDp = currentSettledBottomPaddingDpState.value.value.toInt(),
+                        focusedMessageKey = messageFocusController.focusedMessageKey,
+                        isFocusSettled = messageFocusController.isActive && !messageFocusController.isAnimating,
                     )
                 },
                 bypassCacheProvider = {
                     listState.isScrollInProgress ||
                         stickerDisplacement.isAnimating ||
                         attachDisplacement.isAnimating ||
-                        replyDisplacement.isAnimating
+                        replyDisplacement.isAnimating ||
+                        messageFocusController.isAnimating
                 },
             )
         } else {
@@ -1341,6 +1421,19 @@ fun WindowScope.ChatPane(
             )
         } else {
         Box(modifier = Modifier.fillMaxSize()) {
+            // 聚焦消息时的柔和背景压暗层（位于消息列表下方，确保被聚焦气泡保持 100% 清晰通透）
+            val focusDimMaxAlpha = if (liuli.isDark) 0.24f else 0.14f
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawBehind {
+                        val a = messageFocusController.backdropDimAlpha(focusDimMaxAlpha)
+                        if (a > 0.001f) {
+                            drawRect(Color.Black.copy(alpha = a))
+                        }
+                    },
+            )
+
             // 第一层：全铺滚动消息列表（单趟录制完整清晰消息到 chatContentBackdrop，并以分带紧边界 saveLayer 执行边缘淡出）
             Box(
                 modifier = Modifier
@@ -1394,7 +1487,13 @@ fun WindowScope.ChatPane(
                                 else -> "点击加载更新消息"
                             }
                             Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = messageFocusController.translationYForBelowOfFocused()
+                                        alpha = messageFocusController.unfocusedAlpha()
+                                    }
+                                    .padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -1428,6 +1527,7 @@ fun WindowScope.ChatPane(
                         val prev = messages.getOrNull(idx - 1)
                         val next = messages.getOrNull(idx + 1)
                         val suppressPlacementAnim = suppressPlacementAnimState.value
+                        val isFocusedRow = messageFocusController.isFocusedItem(idx)
 
                         ChatMessageListItem(
                             store = store,
@@ -1449,6 +1549,9 @@ fun WindowScope.ChatPane(
                             selectedIdsState = selectedIdsState,
                             plusOneMessageIdsState = plusOneMessageIdsState,
                             transitionController = transitionController,
+                            focusController = messageFocusController,
+                            chronoIndex = idx,
+                            isFocusedRow = isFocusedRow,
                             onMentionMember = onMentionMemberFromRow,
                             onFilterBySender = onFilterBySenderFromRow,
                             onManageGroupMember = onManageGroupMember,
@@ -1472,6 +1575,7 @@ fun WindowScope.ChatPane(
                             onReEditRecalled = onReEditRecalledFromRow,
                             onPreviewMessageImage = onPreviewMessageImageFromRow,
                             modifier = Modifier
+                                .zIndex(if (isFocusedRow) 10f else 0f)
                                 .messageDissolveCapture(
                                     stableKey = meta.stableKey,
                                     controller = dissolveController,
@@ -1481,14 +1585,27 @@ fun WindowScope.ChatPane(
                                     placementSpec = if (suppressPlacementAnim) null else ChatMessagePlacementAnimSpec,
                                     fadeOutSpec = null,
                                 )
-                                .fillMaxWidth(),
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    translationY = messageFocusController.translationYForItem(idx)
+                                    alpha = messageFocusController.alphaForItem(idx)
+                                    val s = messageFocusController.scaleForItem(idx)
+                                    scaleX = s
+                                    scaleY = s
+                                },
                         )
                     }
 
                     if (windowState.isLoadingOlder || isLoadingHistoryForRoom) {
                         item(key = "loading_older", contentType = "loading_older") {
                             Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = messageFocusController.translationYForAboveOfFocused()
+                                        alpha = messageFocusController.unfocusedAlpha()
+                                    }
+                                    .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -1501,7 +1618,13 @@ fun WindowScope.ChatPane(
                     } else if (windowState.hasMoreOlder && messages.isNotEmpty()) {
                         item(key = "load_older_btn", contentType = "load_older_btn") {
                             Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = messageFocusController.translationYForAboveOfFocused()
+                                        alpha = messageFocusController.unfocusedAlpha()
+                                    }
+                                    .padding(vertical = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
@@ -1678,6 +1801,9 @@ fun WindowScope.ChatPane(
                     onClick = onOpenDateCalendarCallback,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .graphicsLayer {
+                            alpha = messageFocusController.unfocusedAlpha(0.32f)
+                        }
                         .padding(top = topOverlayHeightDp + 10.dp),
                 )
 
@@ -1699,6 +1825,9 @@ fun WindowScope.ChatPane(
                     onJumpToNextMention = onJumpToNextMentionCallback,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
+                        .graphicsLayer {
+                            alpha = messageFocusController.unfocusedAlpha(0.32f)
+                        }
                         .padding(top = topOverlayHeightDp + 10.dp, end = 16.dp),
                 )
 
@@ -1713,6 +1842,7 @@ fun WindowScope.ChatPane(
                         .align(Alignment.BottomEnd)
                         .graphicsLayer {
                             translationY = computeAllBottomPanelsListTranslationPx()
+                            alpha = messageFocusController.unfocusedAlpha(0.32f)
                         }
                         .padding(end = 16.dp, bottom = settledListBottomPaddingDp + 10.dp),
                 )
@@ -2056,6 +2186,9 @@ fun WindowScope.ChatPane(
                 scope = scope,
                 menuAnchorState = menuAnchorState,
                 menuHitBounds = menuHitBounds,
+                focusController = if (activeSenderHistory == null) messageFocusController else null,
+                focusSafeTopDp = topFadeHeightDp,
+                focusSafeBottomDp = bottomFadeHeightDp,
                 selectionModeState = selectionModeState,
                 selectedIdsState = selectedIdsState,
                 pendingDeleteMessagesState = pendingDeleteMessagesState,
@@ -2619,6 +2752,9 @@ private fun ChatMessageListItem(
     selectedIdsState: State<Set<String>>,
     plusOneMessageIdsState: State<Set<String>>,
     transitionController: MessageEnterTransitionController,
+    focusController: MessageFocusController,
+    chronoIndex: Int,
+    isFocusedRow: Boolean,
     onMentionMember: (GroupMember) -> Unit,
     onFilterBySender: (Long, String) -> Unit,
     onManageGroupMember: (Long, GroupMember) -> Unit,
@@ -2667,6 +2803,15 @@ private fun ChatMessageListItem(
                 enabled = !selectionMode,
                 onClick = {
                     onOpenDateCalendar(meta.dayKey.takeIf { it != Long.MIN_VALUE })
+                },
+                modifier = if (isFocusedRow) {
+                    Modifier.graphicsLayer {
+                        translationY = focusController.translationYForAboveOfFocused() -
+                            focusController.translationYForItem(chronoIndex)
+                        alpha = focusController.unfocusedAlpha()
+                    }
+                } else {
+                    Modifier
                 },
             )
         }
@@ -2908,6 +3053,8 @@ private data class ChatBackdropRegionSnapshotKey(
     val selectedCount: Int = 0,
     val highlightedMessageId: String? = null,
     val settledBottomPaddingDp: Int = 0,
+    val focusedMessageKey: String? = null,
+    val isFocusSettled: Boolean = false,
 )
 
 @Composable
@@ -3391,6 +3538,9 @@ private fun ChatMessageContextMenuHost(
     scope: kotlinx.coroutines.CoroutineScope,
     menuAnchorState: MutableState<DesktopMessageMenuAnchor?>,
     menuHitBounds: DesktopMessageMenuHitBounds? = null,
+    focusController: MessageFocusController? = null,
+    focusSafeTopDp: Dp = 0.dp,
+    focusSafeBottomDp: Dp = 0.dp,
     selectionModeState: MutableState<Boolean>,
     selectedIdsState: MutableState<Set<String>>,
     pendingDeleteMessagesState: MutableState<List<Message>?>,
@@ -3425,6 +3575,9 @@ private fun ChatMessageContextMenuHost(
         selfRole = selfGroupRole,
         groupMembersById = groupMembersById,
         hitBounds = menuHitBounds,
+        focusController = focusController,
+        focusSafeTopDp = focusSafeTopDp,
+        focusSafeBottomDp = focusSafeBottomDp,
         resolveEssenceState = { msg ->
             GroupManagementPolicy.resolveMessageEssenceState(roomId, msg, roomEssenceIndex)
         },
@@ -4159,12 +4312,13 @@ internal fun DesktopInlineDateDivider(
     label: String,
     enabled: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
     var hovered by remember { mutableStateOf(false) }
     val baseAlpha = if (liuli.hasWallpaper) 0.62f else 0.85f
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp),
         contentAlignment = Alignment.Center,

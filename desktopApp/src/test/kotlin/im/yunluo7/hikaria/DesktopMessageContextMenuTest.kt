@@ -34,6 +34,7 @@ import im.yunluo7.hikaria.ui.chat.resolveMentionTargetFromMessage
 import im.yunluo7.hikaria.ui.chat.resolveTargetGenericFile
 import im.yunluo7.hikaria.ui.chat.shouldDismissMenuOnBackdropPress
 import im.yunluo7.hikaria.ui.components.buildGroupMuteMenuItems
+import im.yunluo7.hikaria.ui.menu.MessageMenuPlacementRegion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -42,15 +43,16 @@ import org.junit.Test
 class DesktopMessageContextMenuTest {
 
     @Test
-    fun reactionAppearsAboveBubbleAndMenuAppearsAtCursor() {
+    fun reactionAppearsAboveBubbleAndMenuAvoidsBubbleBelowFromCursorX() {
         val placement = computeDesktopMenuPlacement(
             overlayWidth = 1000,
             overlayHeight = 800,
             bubbleLeft = 100,
             bubbleTop = 260,
             bubbleRight = 360,
+            bubbleBottom = 316,
             cursorX = 240,
-            cursorY = 340,
+            cursorY = 292,
             reactionW = 280,
             reactionH = 44,
             menuW = 204,
@@ -66,22 +68,26 @@ class DesktopMessageContextMenuTest {
         assertEquals(260 - 8 - 44, placement.reactionY)
         assertTrue(placement.reactionAbove)
 
-        // Menu opens directly at pointer coordinates
+        // Menu opens below the bubble aligned horizontally to cursorX — zero bubble overlap
+        assertEquals(MessageMenuPlacementRegion.BELOW, placement.menuRegion)
         assertEquals(240, placement.menuX)
-        assertEquals(340, placement.menuY)
+        assertEquals(316 + 8, placement.menuY)
         assertFalse(placement.menuAbove)
+        assertTrue(placement.pushAbovePx > 0)
+        assertTrue(placement.pushBelowPx > 0)
     }
 
     @Test
-    fun flipsMenuLeftAndUpNearEdgesAndAlignsSelfReactionToBubbleRight() {
+    fun selfBubbleNearBottomOpensSideMenuLeftOfBubbleWithoutOverlappingReaction() {
         val placement = computeDesktopMenuPlacement(
             overlayWidth = 1000,
             overlayHeight = 800,
             bubbleLeft = 650,
-            bubbleTop = 480,
+            bubbleTop = 640,
             bubbleRight = 920,
-            cursorX = 910,
-            cursorY = 740,
+            bubbleBottom = 710,
+            cursorX = 820,
+            cursorY = 675,
             reactionW = 280,
             reactionH = 44,
             menuW = 204,
@@ -92,23 +98,28 @@ class DesktopMessageContextMenuTest {
             gapPx = 8,
         )
 
-        assertEquals(920 - 280, placement.reactionX)
-        assertEquals(480 - 8 - 44, placement.reactionY)
-        assertEquals(910 - 204, placement.menuX)
-        assertEquals(740 - 260, placement.menuY)
+        assertEquals(MessageMenuPlacementRegion.LEFT, placement.menuRegion)
+        assertEquals(640 - 8 - 44, placement.reactionY)
+        assertEquals(650 - 8 - 204, placement.menuX)
         assertTrue(placement.menuAbove)
+        // Menu stays cleanly left of bubble with zero overlap
+        assertTrue(placement.menuX + 204 <= 650 - 8)
+        // Reaction bar automatically shifts clear of the left-side menu while staying within safe bounds
+        assertTrue(placement.reactionX >= placement.menuX + 204 + 8)
+        assertTrue(placement.reactionX + 280 <= 1000 - 10)
     }
 
     @Test
-    fun preventsOverlapWhenCursorIsClickedAboveTopOfShortBubble() {
+    fun preventsOverlapWhenBubbleIsNearTopEdgeByNudgingBubbleDown() {
         val placement = computeDesktopMenuPlacement(
             overlayWidth = 1000,
             overlayHeight = 800,
             bubbleLeft = 120,
-            bubbleTop = 100,
+            bubbleTop = 24,
             bubbleRight = 400,
+            bubbleBottom = 80,
             cursorX = 200,
-            cursorY = 70,
+            cursorY = 52,
             reactionW = 280,
             reactionH = 44,
             menuW = 204,
@@ -119,18 +130,23 @@ class DesktopMessageContextMenuTest {
             gapPx = 8,
         )
 
-        val reactionBottom = placement.reactionY + 44
-        assertTrue("Expected menuY (${placement.menuY}) below reactionBottom ($reactionBottom)", placement.menuY >= reactionBottom + 8)
+        assertTrue(placement.focusShiftY > 0)
+        assertTrue(placement.reactionY >= 8)
+        val effTop = 24 + placement.focusShiftY
+        val effBottom = 80 + placement.focusShiftY
+        assertTrue(placement.reactionY + 44 <= effTop - 8)
+        assertTrue(placement.menuY >= effBottom + 8)
     }
 
     @Test
-    fun deletedMessageWithZeroSizedReactionPlacesMenuDirectlyAtCursor() {
+    fun selectedTextModePlacesMenuDirectlyAtCursorWithoutFocusPush() {
         val placement = computeDesktopMenuPlacement(
             overlayWidth = 1000,
             overlayHeight = 800,
             bubbleLeft = 120,
             bubbleTop = 200,
             bubbleRight = 320,
+            bubbleBottom = 260,
             cursorX = 260,
             cursorY = 230,
             reactionW = 0,
@@ -141,10 +157,15 @@ class DesktopMessageContextMenuTest {
             sidePadPx = 10,
             marginPx = 8,
             gapPx = 8,
+            avoidBubble = false,
+            enableFocusShift = false,
         )
 
         assertEquals(260, placement.menuX)
         assertEquals(230, placement.menuY)
+        assertEquals(0, placement.focusShiftY)
+        assertEquals(0, placement.pushAbovePx)
+        assertEquals(0, placement.pushBelowPx)
     }
 
     @Test

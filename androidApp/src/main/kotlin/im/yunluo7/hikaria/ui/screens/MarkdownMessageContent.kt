@@ -30,6 +30,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.DisableSelection
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -133,6 +136,10 @@ internal fun MarkdownMessageContent(
     content: String,
     textColor: Color,
     previewMode: Boolean = false,
+    focusedForTextSelection: Boolean = false,
+    focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
+    selectionKey: Any = content,
+    selectionColors: TextSelectionColors = LocalTextSelectionColors.current,
     onLinkClick: (String) -> Unit = {},
     onImageClick: (url: String, alt: String) -> Unit = { _, _ -> },
     onLongClick: () -> Unit = {},
@@ -148,18 +155,26 @@ internal fun MarkdownMessageContent(
     } else {
         MiuixTheme.colorScheme.primary
     }
+    val disableInteractions = previewMode || focusedForTextSelection
 
-    MarkdownBlockColumn(
-        blocks = blocks,
-        textColor = textColor,
-        linkColor = linkColor,
-        baseFontSizeSp = chatFontSizeSp,
-        previewMode = previewMode,
-        onLinkClick = onLinkClick,
-        onImageClick = onImageClick,
-        onLongClick = onLongClick,
+    FocusedSelectableTextHost(
+        enabled = focusedForTextSelection && !previewMode && focusedTextSelectionHost != null,
+        selectionHost = focusedTextSelectionHost,
+        selectionKey = selectionKey,
+        selectionColors = selectionColors,
         modifier = modifier,
-    )
+    ) {
+        MarkdownBlockColumn(
+            blocks = blocks,
+            textColor = textColor,
+            linkColor = linkColor,
+            baseFontSizeSp = chatFontSizeSp,
+            previewMode = disableInteractions,
+            onLinkClick = onLinkClick,
+            onImageClick = onImageClick,
+            onLongClick = onLongClick,
+        )
+    }
 }
 
 @Composable
@@ -521,12 +536,14 @@ private fun MarkdownImageBlock(
                 MediaLoadingSpinner(size = 36.dp)
             }
         } else {
-            Text(
-                text = image.alt.ifBlank { "[图片加载失败，点击重试]" },
-                fontSize = 12.sp,
-                color = placeholderFg,
-                modifier = Modifier.padding(12.dp),
-            )
+            DisableSelection {
+                Text(
+                    text = image.alt.ifBlank { "[图片加载失败，点击重试]" },
+                    fontSize = 12.sp,
+                    color = placeholderFg,
+                    modifier = Modifier.padding(12.dp),
+                )
+            }
         }
     }
 }
@@ -610,37 +627,39 @@ private fun MarkdownCodeBlock(
             .background(textColor.copy(alpha = 0.08f))
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = block.language.ifBlank { "code" },
-                fontSize = 11.sp,
-                color = textColor.copy(alpha = 0.6f),
-                fontFamily = FontFamily.Monospace,
-            )
-            Box(
-                modifier = Modifier
-                    .clip(MarkdownPillShape)
-                    .background(textColor.copy(alpha = 0.10f))
-                    .clickable(enabled = !previewMode) {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("code", block.code))
-                        copied = true
-                        scope.launch {
-                            delay(1200L)
-                            copied = false
-                        }
-                    }
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+        DisableSelection {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = if (copied) "已复制" else "复制",
+                    text = block.language.ifBlank { "code" },
                     fontSize = 11.sp,
-                    color = textColor.copy(alpha = 0.85f),
+                    color = textColor.copy(alpha = 0.6f),
+                    fontFamily = FontFamily.Monospace,
                 )
+                Box(
+                    modifier = Modifier
+                        .clip(MarkdownPillShape)
+                        .background(textColor.copy(alpha = 0.10f))
+                        .clickable(enabled = !previewMode) {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(ClipData.newPlainText("code", block.code))
+                            copied = true
+                            scope.launch {
+                                delay(1200L)
+                                copied = false
+                            }
+                        }
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (copied) "已复制" else "复制",
+                        fontSize = 11.sp,
+                        color = textColor.copy(alpha = 0.85f),
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(6.dp))

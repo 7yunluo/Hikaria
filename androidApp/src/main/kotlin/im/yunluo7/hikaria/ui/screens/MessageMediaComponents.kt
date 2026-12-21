@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -548,6 +549,8 @@ internal fun MessageVisualContent(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
     previewMode: Boolean = false,
+    isFocusedForTextSelection: Boolean = false,
+    focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
     grouping: MessageBubbleGrouping = MessageBubbleGrouping(),
     senderHeader: BubbleSenderHeader? = null,
     onTextPositioned: ((LayoutCoordinates) -> Unit)? = null,
@@ -651,7 +654,24 @@ internal fun MessageVisualContent(
         else -> MessageVisualMode.STANDARD_BUBBLE
     }
 
-    val currentPreviewMode by rememberUpdatedState(previewMode)
+    val suppressBubbleInteractions = previewMode || isFocusedForTextSelection
+    val primaryColor = MiuixTheme.colorScheme.primary
+    val bubbleSelectionColors = remember(message.isSelf, effectiveBubbleBg, bubbleFg, primaryColor) {
+        val accent = if (
+            message.isSelf &&
+            kotlin.math.abs(effectiveBubbleBg.luminance() - primaryColor.luminance()) < 0.16f
+        ) {
+            bubbleFg
+        } else {
+            primaryColor
+        }
+        TextSelectionColors(
+            handleColor = accent,
+            backgroundColor = accent.copy(alpha = 0.30f),
+        )
+    }
+
+    val currentSuppressBubbleInteractions by rememberUpdatedState(suppressBubbleInteractions)
     val currentMultiSelectMode by rememberUpdatedState(multiSelectMode)
     val currentIsSearchActive by rememberUpdatedState(isSearchActive)
     val currentOnToggleSelect by rememberUpdatedState(onToggleSelect)
@@ -660,7 +680,7 @@ internal fun MessageVisualContent(
 
     val onPassiveClick: () -> Unit = remember {
         {
-            if (!currentPreviewMode) {
+            if (!currentSuppressBubbleInteractions) {
                 when {
                     currentMultiSelectMode -> currentOnToggleSelect()
                     currentIsSearchActive -> currentOnLocateInContext()
@@ -670,7 +690,7 @@ internal fun MessageVisualContent(
     }
     val onLongPressAction: () -> Unit = remember {
         {
-            if (!currentPreviewMode && !currentMultiSelectMode) currentOnLongClick()
+            if (!currentSuppressBubbleInteractions && !currentMultiSelectMode) currentOnLongClick()
         }
     }
 
@@ -1164,7 +1184,7 @@ internal fun MessageVisualContent(
                                         }
                                     },
                                     onClick = {
-                                        if (previewMode) return@ChatVideoItem
+                                        if (suppressBubbleInteractions) return@ChatVideoItem
                                         when {
                                             multiSelectMode -> onToggleSelect()
                                             isSending -> Unit
@@ -1213,9 +1233,15 @@ internal fun MessageVisualContent(
                                 else -> Modifier
                             },
                         )
-                        .combinedClickable(
-                            onClick = onPassiveClick,
-                            onLongClick = onLongPressAction,
+                        .then(
+                            if (!isFocusedForTextSelection) {
+                                Modifier.combinedClickable(
+                                    onClick = onPassiveClick,
+                                    onLongClick = onLongPressAction,
+                                )
+                            } else {
+                                Modifier
+                            },
                         ),
                 ) {
                 val hasHeader = senderHeader != null
@@ -1238,7 +1264,7 @@ internal fun MessageVisualContent(
                                     bubbleFg = bubbleFg,
                                     cacheRevision = cacheRevision,
                                     onAutoRenewReplyImage = { if (!previewMode) onAutoRenewReplyImage() },
-                                    onClick = { if (!previewMode) onJumpToReply(resolvedReplyTo.messageId) },
+                                    onClick = { if (!suppressBubbleInteractions) onJumpToReply(resolvedReplyTo.messageId) },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
@@ -1267,7 +1293,7 @@ internal fun MessageVisualContent(
                                                 isSending = isSending,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                                 onClick = {
-                                                    if (previewMode) return@ChatStickerItem
+                                                    if (suppressBubbleInteractions) return@ChatStickerItem
                                                     when {
                                                         multiSelectMode -> onToggleSelect()
                                                         isSearchActive -> onLocateInContext()
@@ -1293,7 +1319,7 @@ internal fun MessageVisualContent(
                                                 isSending = isSending,
                                                 onDecoded = { w, h, anim -> onMediaDecoded(idx, file, w, h, anim) },
                                                 onClick = {
-                                                    if (previewMode) return@ChatPhotoItem
+                                                    if (suppressBubbleInteractions) return@ChatPhotoItem
                                                     when {
                                                         multiSelectMode -> onToggleSelect()
                                                         isSearchActive -> onLocateInContext()
@@ -1336,7 +1362,7 @@ internal fun MessageVisualContent(
                                         }
                                     },
                                     onClick = {
-                                        if (previewMode) return@ChatVideoItem
+                                        if (suppressBubbleInteractions) return@ChatVideoItem
                                         when {
                                             multiSelectMode -> onToggleSelect()
                                             isSending -> Unit
@@ -1362,7 +1388,7 @@ internal fun MessageVisualContent(
                                     isSending = isSending,
                                     onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
                                     onClick = {
-                                        if (previewMode) return@ChatPhotoItem
+                                        if (suppressBubbleInteractions) return@ChatPhotoItem
                                         when {
                                             multiSelectMode -> onToggleSelect()
                                             isSearchActive -> onLocateInContext()
@@ -1401,7 +1427,7 @@ internal fun MessageVisualContent(
                                                 }
                                             },
                                             onClick = {
-                                                if (previewMode) return@ChatVideoItem
+                                                if (suppressBubbleInteractions) return@ChatVideoItem
                                                 when {
                                                     multiSelectMode -> onToggleSelect()
                                                     isSending -> Unit
@@ -1423,7 +1449,7 @@ internal fun MessageVisualContent(
                                     isSending = isSending,
                                     onDecoded = { idx, f, w, h, anim -> onMediaDecoded(idx, f, w, h, anim) },
                                     onClickFile = { idx, f ->
-                                        if (previewMode) return@PhotoAlbumGrid
+                                        if (suppressBubbleInteractions) return@PhotoAlbumGrid
                                         when {
                                             multiSelectMode -> onToggleSelect()
                                             isSearchActive -> onLocateInContext()
@@ -1441,18 +1467,26 @@ internal fun MessageVisualContent(
                         ) {
                             BubbleContentWithInlineTimestamp(
                                 textContent = { onTextLayout ->
-                                    RichMessageText(
-                                        displayBody = displayBody,
-                                        textColor = bubbleFg,
-                                        onTextLayout = onTextLayout,
-                                    )
+                                    FocusedSelectableTextHost(
+                                        enabled = isFocusedForTextSelection && !previewMode,
+                                        selectionHost = focusedTextSelectionHost,
+                                        selectionKey = "${message.id}_caption",
+                                        selectionColors = bubbleSelectionColors,
+                                    ) {
+                                        RichMessageText(
+                                            displayBody = displayBody,
+                                            textColor = bubbleFg,
+                                            linksEnabled = !isFocusedForTextSelection,
+                                            onTextLayout = onTextLayout,
+                                        )
+                                    }
                                 },
                                 timestampContent = {
                                     BubbleTimestampRow(
                                         message = message,
                                         bubbleFg = bubbleFg,
                                         showSendingSpinner = false,
-                                        onRetryPending = { if (!previewMode) onRetryPending() },
+                                        onRetryPending = { if (!suppressBubbleInteractions) onRetryPending() },
                                     )
                                 },
                             )
@@ -1564,7 +1598,7 @@ internal fun MessageVisualContent(
                                 bubbleFg = bubbleFg,
                                 cacheRevision = cacheRevision,
                                 onAutoRenewReplyImage = { if (!previewMode) onAutoRenewReplyImage() },
-                                onClick = { if (!previewMode) onJumpToReply(reply.messageId) },
+                                onClick = { if (!suppressBubbleInteractions) onJumpToReply(reply.messageId) },
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
@@ -1928,9 +1962,15 @@ internal fun MessageVisualContent(
                                 else -> Modifier
                             },
                         )
-                        .combinedClickable(
-                            onClick = onPassiveClick,
-                            onLongClick = onLongPressAction,
+                        .then(
+                            if (!isFocusedForTextSelection) {
+                                Modifier.combinedClickable(
+                                    onClick = onPassiveClick,
+                                    onLongClick = onLongPressAction,
+                                )
+                            } else {
+                                Modifier
+                            },
                         )
                         .padding(
                             start = if (message.isSelf) 11.dp else 17.dp,
@@ -1946,18 +1986,26 @@ internal fun MessageVisualContent(
                             attachmentsContent = attachmentsSlot,
                             modifier = if (onTextPositioned != null) Modifier.onGloballyPositioned(onTextPositioned) else Modifier,
                             textContent = { onTextLayout ->
-                                RichMessageText(
-                                    displayBody = displayBody,
-                                    textColor = bubbleFg,
-                                    onTextLayout = onTextLayout,
-                                )
+                                FocusedSelectableTextHost(
+                                    enabled = isFocusedForTextSelection && !previewMode,
+                                    selectionHost = focusedTextSelectionHost,
+                                    selectionKey = "${message.id}_inline",
+                                    selectionColors = bubbleSelectionColors,
+                                ) {
+                                    RichMessageText(
+                                        displayBody = displayBody,
+                                        textColor = bubbleFg,
+                                        linksEnabled = !isFocusedForTextSelection,
+                                        onTextLayout = onTextLayout,
+                                    )
+                                }
                             },
                             timestampContent = {
                                 BubbleTimestampRow(
                                     message = message,
                                     bubbleFg = bubbleFg,
                                     showSendingSpinner = !message.files.any { !it.isAudio },
-                                    onRetryPending = { if (!previewMode) onRetryPending() },
+                                    onRetryPending = { if (!suppressBubbleInteractions) onRetryPending() },
                                 )
                             },
                         )
@@ -1973,13 +2021,17 @@ internal fun MessageVisualContent(
                                             content = displayBody,
                                             textColor = bubbleFg,
                                             previewMode = previewMode,
+                                            focusedForTextSelection = isFocusedForTextSelection,
+                                            focusedTextSelectionHost = focusedTextSelectionHost,
+                                            selectionKey = "${message.id}_md",
+                                            selectionColors = bubbleSelectionColors,
                                             onLinkClick = { url ->
-                                                if (!previewMode) {
+                                                if (!suppressBubbleInteractions) {
                                                     if (multiSelectMode) onToggleSelect() else onMarkdownLinkClick(url)
                                                 }
                                             },
                                             onImageClick = { url, alt ->
-                                                if (!previewMode) {
+                                                if (!suppressBubbleInteractions) {
                                                     when {
                                                         multiSelectMode -> onToggleSelect()
                                                         isSearchActive -> onLocateInContext()
@@ -1997,10 +2049,18 @@ internal fun MessageVisualContent(
                                             onLongClick = onLongPressAction,
                                         )
                                     } else {
-                                        RichMessageText(
-                                            displayBody = displayBody,
-                                            textColor = bubbleFg,
-                                        )
+                                        FocusedSelectableTextHost(
+                                            enabled = isFocusedForTextSelection && !previewMode,
+                                            selectionHost = focusedTextSelectionHost,
+                                            selectionKey = "${message.id}_rich",
+                                            selectionColors = bubbleSelectionColors,
+                                        ) {
+                                            RichMessageText(
+                                                displayBody = displayBody,
+                                                textColor = bubbleFg,
+                                                linksEnabled = !isFocusedForTextSelection,
+                                            )
+                                        }
                                     }
                                 }
 
@@ -2009,9 +2069,9 @@ internal fun MessageVisualContent(
                                         messageId = message.id,
                                         rows = message.buttonRows,
                                         bubbleFg = bubbleFg,
-                                        previewMode = previewMode,
+                                        previewMode = suppressBubbleInteractions,
                                         onButtonClick = { btn ->
-                                            if (!previewMode) {
+                                            if (!suppressBubbleInteractions) {
                                                 if (multiSelectMode) onToggleSelect() else onButtonClick(btn)
                                             }
                                         },
@@ -2666,6 +2726,7 @@ private fun BubbleTimestampRow(
 internal fun RichMessageText(
     displayBody: String,
     textColor: Color,
+    linksEnabled: Boolean = true,
     onTextLayout: (TextLayoutResult) -> Unit = {},
 ) {
     val primaryAccent = MiuixTheme.colorScheme.primary
@@ -2680,7 +2741,7 @@ internal fun RichMessageText(
             textOptions,
         )
     }
-    val richText = remember(segments, primaryAccent) {
+    val richText = remember(segments, primaryAccent, linksEnabled) {
         buildAnnotatedString {
             segments.forEach { seg ->
                 when (seg) {
@@ -2700,18 +2761,25 @@ internal fun RichMessageText(
                     is FormattedSegment.UnicodeEmoji -> {
                         appendInlineContent("uemoji_${seg.codepoint}", seg.emoji)
                     }
-                    is FormattedSegment.Link -> withLink(
-                        LinkAnnotation.Url(
-                            url = seg.url,
-                            styles = TextLinkStyles(
-                                SpanStyle(
-                                    color = primaryAccent,
-                                    textDecoration = TextDecoration.Underline,
+                    is FormattedSegment.Link -> {
+                        val linkStyle = SpanStyle(
+                            color = primaryAccent,
+                            textDecoration = TextDecoration.Underline,
+                        )
+                        if (linksEnabled) {
+                            withLink(
+                                LinkAnnotation.Url(
+                                    url = seg.url,
+                                    styles = TextLinkStyles(linkStyle),
                                 ),
-                            ),
-                        ),
-                    ) {
-                        append(seg.url)
+                            ) {
+                                append(seg.url)
+                            }
+                        } else {
+                            withStyle(linkStyle) {
+                                append(seg.url)
+                            }
+                        }
                     }
                 }
             }

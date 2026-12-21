@@ -28,8 +28,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -70,6 +72,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -103,6 +106,13 @@ import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.liquid.WithCachedRegionBackdrop
+import im.yunluo7.hikaria.ui.menu.MessageFocusController
+import im.yunluo7.hikaria.ui.menu.MessageFocusMenuRequest
+import im.yunluo7.hikaria.ui.menu.MessageMenuHorizontalAnchorMode
+import im.yunluo7.hikaria.ui.menu.MessageMenuPlacementRegion
+import im.yunluo7.hikaria.ui.menu.buildClampedPointerAnchorRectInRoot
+import im.yunluo7.hikaria.ui.menu.computeMessageFocusMenuPlacement
+import im.yunluo7.hikaria.ui.menu.computeMessageMenuMaxHeightBudget
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
@@ -270,8 +280,15 @@ internal data class DesktopMenuPlacement(
     val reactionY: Int,
     val menuX: Int,
     val menuY: Int,
+    val menuMaxHeight: Int,
     val reactionAbove: Boolean,
     val menuAbove: Boolean,
+    val reactionPivotX: Float,
+    val menuPivotX: Float,
+    val focusShiftY: Int,
+    val pushAbovePx: Int,
+    val pushBelowPx: Int,
+    val menuRegion: MessageMenuPlacementRegion,
 )
 
 internal fun computeDesktopMenuPlacement(
@@ -280,6 +297,7 @@ internal fun computeDesktopMenuPlacement(
     bubbleLeft: Int,
     bubbleTop: Int,
     bubbleRight: Int,
+    bubbleBottom: Int = bubbleTop,
     cursorX: Int,
     cursorY: Int,
     reactionW: Int,
@@ -290,68 +308,68 @@ internal fun computeDesktopMenuPlacement(
     sidePadPx: Int,
     marginPx: Int,
     gapPx: Int,
+    pushBreathingPx: Int = gapPx,
+    minScrollableMenuHeightPx: Int = 180,
+    focusSafeTopPx: Int = marginPx,
+    focusSafeBottomPx: Int = overlayHeight - marginPx,
+    avoidBubble: Boolean = true,
+    enableFocusShift: Boolean = true,
 ): DesktopMenuPlacement {
-    val safeLeft = sidePadPx
-    val maxReactionX = (overlayWidth - reactionW - sidePadPx).coerceAtLeast(safeLeft)
-    val maxMenuX = (overlayWidth - menuW - sidePadPx).coerceAtLeast(safeLeft)
-    val safeTop = marginPx
-    val maxMenuY = (overlayHeight - menuH - marginPx).coerceAtLeast(safeTop)
-    val maxReactionY = (overlayHeight - reactionH - marginPx).coerceAtLeast(safeTop)
-
-    // 1. 回应胶囊固定在消息上方（靠自己右对齐 / 他人左对齐）
-    var reactionX = if (reactionW > 0) {
-        (if (isSelf) bubbleRight - reactionW else bubbleLeft).coerceIn(safeLeft, maxReactionX)
-    } else {
-        safeLeft
-    }
-    var reactionY = if (reactionH > 0) {
-        (bubbleTop - gapPx - reactionH).coerceIn(safeTop, maxReactionY)
-    } else {
-        safeTop
-    }
-    var reactionAbove = reactionY < bubbleTop
-
-    // 2. 操作菜单出现在鼠标指针位置（近右边缘或下边缘时自动向左上翻转）
-    val rawMenuX = if (cursorX + menuW <= overlayWidth - sidePadPx) cursorX else cursorX - menuW
-    val menuX = rawMenuX.coerceIn(safeLeft, maxMenuX)
-
-    var menuAbove = false
-    val rawMenuY = if (cursorY + menuH <= overlayHeight - marginPx) {
-        menuAbove = false
-        cursorY
-    } else {
-        menuAbove = true
-        cursorY - menuH
-    }
-    var menuY = rawMenuY.coerceIn(safeTop, maxMenuY)
-
-    // 3. 避免操作菜单与上方回应胶囊发生视觉重叠
-    if (reactionW > 0 && reactionH > 0) {
-        val overlapX = menuX < reactionX + reactionW + 4 && menuX + menuW > reactionX - 4
-        val overlapY = menuY < reactionY + reactionH + gapPx && menuY + menuH > reactionY - gapPx
-        if (overlapX && overlapY) {
-            val belowReactionY = reactionY + reactionH + gapPx
-            if (belowReactionY + menuH <= overlayHeight - marginPx) {
-                menuY = belowReactionY
-                menuAbove = false
-            } else {
-                val aboveMenuY = menuY - gapPx - reactionH
-                if (aboveMenuY >= safeTop) {
-                    reactionY = aboveMenuY
-                    reactionAbove = true
-                }
-            }
-        }
-    }
-
-    return DesktopMenuPlacement(
-        reactionX = reactionX,
-        reactionY = reactionY,
-        menuX = menuX,
-        menuY = menuY,
-        reactionAbove = reactionAbove,
-        menuAbove = menuAbove,
+    val resolved = computeMessageFocusMenuPlacement(
+        MessageFocusMenuRequest(
+            overlayWidth = overlayWidth,
+            overlayHeight = overlayHeight,
+            bubbleLeft = bubbleLeft,
+            bubbleTop = bubbleTop,
+            bubbleRight = bubbleRight,
+            bubbleBottom = bubbleBottom,
+            pointerX = cursorX,
+            pointerY = cursorY,
+            reactionW = reactionW,
+            reactionH = reactionH,
+            menuW = menuW,
+            menuH = menuH,
+            isSelf = isSelf,
+            sidePadPx = sidePadPx,
+            marginPx = marginPx,
+            gapPx = gapPx,
+            pushBreathingPx = pushBreathingPx,
+            minScrollableMenuHeightPx = minScrollableMenuHeightPx,
+            focusSafeTopPx = focusSafeTopPx,
+            focusSafeBottomPx = focusSafeBottomPx,
+            horizontalAnchorMode = MessageMenuHorizontalAnchorMode.START_AT_POINTER,
+            preferSideForTallOrBottom = true,
+            avoidBubble = avoidBubble,
+            enableFocusShift = enableFocusShift,
+        ),
     )
+    return DesktopMenuPlacement(
+        reactionX = resolved.reactionX,
+        reactionY = resolved.reactionY,
+        menuX = resolved.menuX,
+        menuY = resolved.menuY,
+        menuMaxHeight = resolved.menuMaxHeight,
+        reactionAbove = resolved.reactionAbove,
+        menuAbove = resolved.menuAbove,
+        reactionPivotX = resolved.reactionPivotX,
+        menuPivotX = resolved.menuPivotX,
+        focusShiftY = resolved.focusShiftY,
+        pushAbovePx = resolved.pushAbovePx,
+        pushBelowPx = resolved.pushBelowPx,
+        menuRegion = resolved.menuRegion,
+    )
+}
+
+private fun desktopRectsDifferByMoreThan(
+    a: Rect?,
+    b: Rect,
+    thresholdPx: Float,
+): Boolean {
+    if (a == null) return true
+    return kotlin.math.abs(a.left - b.left) > thresholdPx ||
+        kotlin.math.abs(a.top - b.top) > thresholdPx ||
+        kotlin.math.abs(a.right - b.right) > thresholdPx ||
+        kotlin.math.abs(a.bottom - b.bottom) > thresholdPx
 }
 
 internal fun shouldDismissMenuOnBackdropPress(
@@ -495,6 +513,9 @@ internal fun DesktopMessageContextMenu(
     groupMembersById: Map<Long, GroupMember> = emptyMap(),
     resolveEssenceState: (Message) -> MessageEssenceState = { MessageEssenceState.UNKNOWN },
     hitBounds: DesktopMessageMenuHitBounds? = null,
+    focusController: MessageFocusController? = null,
+    focusSafeTopDp: Dp = 0.dp,
+    focusSafeBottomDp: Dp = 0.dp,
 ) {
     var overlayBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
     val anchorCache = remember { object { var displayed: DesktopMessageMenuAnchor? = null } }
@@ -673,12 +694,16 @@ internal fun DesktopMessageContextMenu(
             reactionExpanded = false
         }
     }
-    val reactionPivotX = if (isSelf) 0.88f else 0.12f
     val expandedPivotX = if (isSelf) 0.88f else 0.65f
+    val avoidBubble = menuMode == DesktopMessageMenuMode.MESSAGE
+    val enableFocusShift = focusController != null && avoidBubble
 
     var reactionAbove by remember(anchorKey) { mutableStateOf(true) }
     var menuAbove by remember(anchorKey) { mutableStateOf(false) }
+    var reactionPivotX by remember(anchorKey) { mutableFloatStateOf(if (isSelf) 0.88f else 0.12f) }
     var menuPivotX by remember(anchorKey) { mutableFloatStateOf(0.15f) }
+    var reactionSpawnAnchorInRoot by remember(anchorKey) { mutableStateOf<Rect?>(null) }
+    var menuSpawnAnchorInRoot by remember(anchorKey) { mutableStateOf<Rect?>(null) }
     val sizeCache = remember(anchorKey) {
         object {
             var collapsedReactionSize: IntSize = IntSize.Zero
@@ -748,7 +773,14 @@ internal fun DesktopMessageContextMenu(
             val overlayMaxHeight = maxHeight
             val marginPx = with(density) { 8.dp.roundToPx() }
             val sidePadPx = with(density) { 10.dp.roundToPx() }
-            val gapPx = with(density) { 8.dp.roundToPx() }
+            val gapPx = with(density) { 10.dp.roundToPx() }
+            val pushBreathingPx = with(density) { 12.dp.roundToPx() }
+            val minScrollableMenuHeightPx = with(density) { 180.dp.roundToPx() }
+            val estMenuWPx = with(density) { 204.dp.roundToPx() }
+            val focusSafeTopPx = maxOf(marginPx, with(density) { focusSafeTopDp.roundToPx() })
+            val focusSafeBottomPadPx = maxOf(marginPx, with(density) { focusSafeBottomDp.roundToPx() })
+            val spawnRadiusPx = with(density) { 14.dp.toPx() }
+            val maxSpawnOffsetPx = with(density) { 30.dp.toPx() }
 
             Layout(
                 modifier = Modifier.fillMaxSize(),
@@ -770,6 +802,7 @@ internal fun DesktopMessageContextMenu(
                                     panelCornerRadius = 22.dp,
                                     anchorBelowGap = 0.dp,
                                     shadowBleed = 18.dp,
+                                    anchorBoundsInRoot = reactionSpawnAnchorInRoot,
                                     includeButtonCap = false,
                                     enableBridge = false,
                                 ) {
@@ -996,6 +1029,7 @@ internal fun DesktopMessageContextMenu(
                             panelCornerRadius = 14.dp,
                             anchorBelowGap = 0.dp,
                             shadowBleed = 20.dp,
+                            anchorBoundsInRoot = menuSpawnAnchorInRoot,
                             includeButtonCap = false,
                             enableBridge = false,
                         ) {
@@ -1020,9 +1054,12 @@ internal fun DesktopMessageContextMenu(
                                         }
                                     },
                             ) {
+                                val menuScrollState = rememberScrollState()
+                                Box {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .verticalScroll(menuScrollState)
                                         .onPointerEvent(PointerEventType.Press) { ev ->
                                             ev.changes.forEach { it.consume() }
                                         }
@@ -1392,6 +1429,8 @@ internal fun DesktopMessageContextMenu(
                         }
                         }
                         }
+                        DesktopVerticalScrollbarOverlay(scrollState = menuScrollState, compact = true)
+                        }
                         }
                         }
                         }
@@ -1406,7 +1445,6 @@ internal fun DesktopMessageContextMenu(
                 )
                 val quickReactionPlaceable = measurables[0].measure(loose)
                 val expandedReactionPlaceable = measurables[1].measure(loose)
-                val menuPlaceable = measurables[2].measure(loose)
 
                 val hasOverlayBounds = overlayBoundsInRoot.width > 0f && overlayBoundsInRoot.height > 0f
                 val originLeft = if (hasOverlayBounds) overlayBoundsInRoot.left else 0f
@@ -1416,17 +1454,35 @@ internal fun DesktopMessageContextMenu(
                 val bubbleLeft = (msgBounds.left - originLeft).roundToInt()
                 val bubbleTop = (msgBounds.top - originTop).roundToInt()
                 val bubbleRight = (msgBounds.right - originLeft).roundToInt()
+                val bubbleBottom = (msgBounds.bottom - originTop).roundToInt()
                 val cursorX = (currentAnchor.pointerInRoot.x - originLeft).roundToInt()
                 val cursorY = (currentAnchor.pointerInRoot.y - originTop).roundToInt()
 
                 if (quickReactionPlaceable.width > 0 && quickReactionPlaceable.height > 0) {
                     sizeCache.collapsedReactionSize = IntSize(quickReactionPlaceable.width, quickReactionPlaceable.height)
                 }
+                val collapsedW = if (quickReactionPlaceable.width > 0) quickReactionPlaceable.width else sizeCache.collapsedReactionSize.width
+                val collapsedH = if (quickReactionPlaceable.height > 0) quickReactionPlaceable.height else sizeCache.collapsedReactionSize.height
+
+                val menuMaxH = computeMessageMenuMaxHeightBudget(
+                    overlayWidth = constraints.maxWidth,
+                    overlayHeight = constraints.maxHeight,
+                    bubbleLeft = bubbleLeft,
+                    bubbleTop = bubbleTop,
+                    bubbleRight = bubbleRight,
+                    bubbleBottom = bubbleBottom,
+                    reactionH = collapsedH,
+                    estimatedMenuW = estMenuWPx,
+                    sidePadPx = sidePadPx,
+                    marginPx = marginPx,
+                    gapPx = gapPx,
+                    minScrollableMenuHeightPx = minScrollableMenuHeightPx,
+                    enableFocusShift = enableFocusShift,
+                )
+                val menuPlaceable = measurables[2].measure(loose.copy(maxHeight = menuMaxH))
                 if (menuPlaceable.width > 0 && menuPlaceable.height > 0) {
                     sizeCache.menuSize = IntSize(menuPlaceable.width, menuPlaceable.height)
                 }
-                val collapsedW = if (quickReactionPlaceable.width > 0) quickReactionPlaceable.width else sizeCache.collapsedReactionSize.width
-                val collapsedH = if (quickReactionPlaceable.height > 0) quickReactionPlaceable.height else sizeCache.collapsedReactionSize.height
                 val effectiveMenuW = if (menuPlaceable.width > 0) menuPlaceable.width else sizeCache.menuSize.width
                 val effectiveMenuH = if (menuPlaceable.height > 0) menuPlaceable.height else sizeCache.menuSize.height
 
@@ -1436,6 +1492,7 @@ internal fun DesktopMessageContextMenu(
                     bubbleLeft = bubbleLeft,
                     bubbleTop = bubbleTop,
                     bubbleRight = bubbleRight,
+                    bubbleBottom = bubbleBottom,
                     cursorX = cursorX,
                     cursorY = cursorY,
                     reactionW = collapsedW,
@@ -1446,7 +1503,21 @@ internal fun DesktopMessageContextMenu(
                     sidePadPx = sidePadPx,
                     marginPx = marginPx,
                     gapPx = gapPx,
+                    pushBreathingPx = pushBreathingPx,
+                    minScrollableMenuHeightPx = minScrollableMenuHeightPx,
+                    focusSafeTopPx = focusSafeTopPx,
+                    focusSafeBottomPx = (constraints.maxHeight - focusSafeBottomPadPx).coerceAtLeast(focusSafeTopPx),
+                    avoidBubble = avoidBubble,
+                    enableFocusShift = enableFocusShift,
                 )
+
+                if (anchor != null && avoidBubble && focusController != null) {
+                    focusController.updateTargets(
+                        focusShiftYPx = placement.focusShiftY.toFloat(),
+                        pushAbovePx = placement.pushAbovePx.toFloat(),
+                        pushBelowPx = placement.pushBelowPx.toFloat(),
+                    )
+                }
 
                 if (reactionAbove != placement.reactionAbove) {
                     reactionAbove = placement.reactionAbove
@@ -1454,11 +1525,46 @@ internal fun DesktopMessageContextMenu(
                 if (menuAbove != placement.menuAbove) {
                     menuAbove = placement.menuAbove
                 }
-                if (menuPlaceable.width > 0) {
-                    val computedPivot = ((cursorX - placement.menuX).toFloat() / menuPlaceable.width.toFloat())
-                        .coerceIn(0.06f, 0.94f)
-                    if (kotlin.math.abs(menuPivotX - computedPivot) > 0.02f) {
-                        menuPivotX = computedPivot
+                if (kotlin.math.abs(reactionPivotX - placement.reactionPivotX) > 0.02f) {
+                    reactionPivotX = placement.reactionPivotX
+                }
+                if (kotlin.math.abs(menuPivotX - placement.menuPivotX) > 0.02f) {
+                    menuPivotX = placement.menuPivotX
+                }
+                if (collapsedW > 0 && collapsedH > 0) {
+                    val nextReactionAnchor = buildClampedPointerAnchorRectInRoot(
+                        originLeft = originLeft,
+                        originTop = originTop,
+                        pointerX = cursorX,
+                        pointerY = cursorY,
+                        panelX = placement.reactionX,
+                        panelY = placement.reactionY,
+                        panelW = collapsedW,
+                        panelH = collapsedH,
+                        radiusPx = spawnRadiusPx,
+                        maxHorizontalOffsetPx = maxSpawnOffsetPx,
+                        maxVerticalOffsetPx = maxSpawnOffsetPx,
+                    )
+                    if (desktopRectsDifferByMoreThan(reactionSpawnAnchorInRoot, nextReactionAnchor, 1f)) {
+                        reactionSpawnAnchorInRoot = nextReactionAnchor
+                    }
+                }
+                if (effectiveMenuW > 0 && effectiveMenuH > 0) {
+                    val nextMenuAnchor = buildClampedPointerAnchorRectInRoot(
+                        originLeft = originLeft,
+                        originTop = originTop,
+                        pointerX = cursorX,
+                        pointerY = cursorY,
+                        panelX = placement.menuX,
+                        panelY = placement.menuY,
+                        panelW = effectiveMenuW,
+                        panelH = effectiveMenuH,
+                        radiusPx = spawnRadiusPx,
+                        maxHorizontalOffsetPx = maxSpawnOffsetPx,
+                        maxVerticalOffsetPx = maxSpawnOffsetPx,
+                    )
+                    if (desktopRectsDifferByMoreThan(menuSpawnAnchorInRoot, nextMenuAnchor, 1f)) {
+                        menuSpawnAnchorInRoot = nextMenuAnchor
                     }
                 }
 

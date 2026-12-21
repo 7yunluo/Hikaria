@@ -300,6 +300,8 @@ import im.yunluo7.hikaria.ui.components.ComposerAttachAction
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionGrid
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionKind
 import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
+import im.yunluo7.hikaria.ui.menu.MessageFocusController
+import im.yunluo7.hikaria.ui.menu.rememberMessageFocusController
 import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.LocalChatWallpaperStyle
@@ -675,8 +677,11 @@ fun ChatScreen(
     var managingMember by remember { mutableStateOf<GroupMember?>(null) }
     var customMuteMember by remember(room.roomId) { mutableStateOf<GroupMember?>(null) }
     var userProfileTarget by remember(room.roomId) { mutableStateOf<UserProfileTarget?>(null) }
-    val menuAnchorState = remember { mutableStateOf<MessageMenuAnchor?>(null) }
+    val menuAnchorState = remember(room.roomId) { mutableStateOf<MessageMenuAnchor?>(null) }
     val avatarMenuAnchorState = remember(room.roomId) { mutableStateOf<AvatarMenuAnchor?>(null) }
+    val messageFocusController = rememberMessageFocusController(resetKey = room.roomId)
+    val menuHitBounds = remember(room.roomId) { AndroidMessageMenuHitBounds() }
+    val focusedTextSelectionHost = remember(room.roomId) { FocusedMessageTextSelectionHost() }
     var forwardMessage by remember { mutableStateOf<Message?>(null) }
     var pendingMultiForward by remember { mutableStateOf<Pair<List<Message>, Boolean>?>(null) }
     var pendingScreenshotMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
@@ -2288,13 +2293,55 @@ fun ChatScreen(
                 }
             },
             onLongClick = { msg, bounds, pressInRoot ->
+                val list = displayedMessagesState.value
+                val stableKey = store.stableMessageKey(msg).ifBlank { msg.id }
+                val chronoIdx = list.indexOfLast { candidate ->
+                    val candidateKey = store.stableMessageKey(candidate).ifBlank { candidate.id }
+                    candidateKey == stableKey || MessageIdMatcher.isEquivalent(candidate.id, msg.id)
+                }
+                val liveShiftY = if (chronoIdx >= 0) messageFocusController.translationYForItem(chronoIdx) else 0f
+                val restingBounds = if (liveShiftY != 0f) bounds.translate(0f, -liveShiftY) else bounds
+                val restingPress = if (liveShiftY != 0f) Offset(pressInRoot.x, pressInRoot.y - liveShiftY) else pressInRoot
+                if (chronoIdx >= 0) {
+                    messageFocusController.beginFocus(stableKey, chronoIdx)
+                }
                 menuAnchorState.value = MessageMenuAnchor(
                     message = msg,
-                    boundsInRoot = bounds,
-                    pressPositionInRoot = pressInRoot,
+                    boundsInRoot = restingBounds,
+                    pressPositionInRoot = restingPress,
                 )
             },
         )
+    }
+
+    LaunchedEffect(room.roomId, messageFocusController, focusedTextSelectionHost, menuHitBounds) {
+        snapshotFlow { menuAnchorState.value to displayedMessagesState.value }
+            .collect { (anchor, list) ->
+                if (anchor == null) {
+                    focusedTextSelectionHost.clearSelection()
+                    focusedTextSelectionHost.clearBounds()
+                    menuHitBounds.clear()
+                    messageFocusController.endFocus()
+                } else {
+                    val stableKey = store.stableMessageKey(anchor.message).ifBlank { anchor.message.id }
+                    val chronoIdx = list.indexOfLast { candidate ->
+                        val candidateKey = store.stableMessageKey(candidate).ifBlank { candidate.id }
+                        candidateKey == stableKey || MessageIdMatcher.isEquivalent(candidate.id, anchor.message.id)
+                    }
+                    if (chronoIdx >= 0) {
+                        if (!messageFocusController.targetFocused || messageFocusController.focusedMessageKey != stableKey) {
+                            messageFocusController.beginFocus(stableKey, chronoIdx)
+                        } else {
+                            messageFocusController.updateFocusedChronoIndex(chronoIdx)
+                        }
+                    } else {
+                        focusedTextSelectionHost.clearSelection()
+                        focusedTextSelectionHost.clearBounds()
+                        menuHitBounds.clear()
+                        messageFocusController.endFocus()
+                    }
+                }
+            }
     }
 
     val viewConfiguration = LocalViewConfiguration.current
@@ -2444,6 +2491,66 @@ fun ChatScreen(
                 dissolveController.updateContainerCoords(it)
                 dissolveController.updateListTop(it, with(density) { listTopPadding.toPx() })
             }
+            .pointerInput(room.roomId, viewConfiguration, menuHitBounds, focusedTextSelectionHost, messageFocusController) {
+                val touchSlop = viewConfiguration.touchSlop
+                val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+                val textTolerancePx = 14.dp.toPx()
+                val bubbleFallbackTolerancePx = 8.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    if (menuAnchorState.value == null) return@awaitEachGesture
+                    val rootCoords = rootLayoutCoordsHolder.coords?.takeIf { it.isAttached }
+                    val downInRoot = rootCoords?.localToRoot(down.position) ?: down.position
+                    val action = resolveFocusedOverlayTouchAction(
+                        pointerInRoot = downInRoot,
+                        isReactionExpanded = menuHitBounds.isReactionExpanded,
+                        hitsMenuSurface = menuHitBounds.contains(downInRoot),
+                        hasSelectableFocusedText = focusedTextSelectionHost.activeSelectionState != null,
+                        selectableTextBoundsInRoot = focusedTextSelectionHost.currentSelectableTextBoundsInRoot(),
+                        focusedBubbleBoundsInRoot = focusedTextSelectionHost.currentFocusedBubbleBoundsInRoot(),
+                        textTolerancePx = textTolerancePx,
+                        bubbleFallbackTolerancePx = bubbleFallbackTolerancePx,
+                    )
+                    when (action) {
+                        FocusedOverlayTouchAction.PASS_TO_MENU -> Unit
+                        FocusedOverlayTouchAction.CONSUME_AND_DISMISS -> {
+                            down.consume()
+                            focusedTextSelectionHost.clearSelection()
+                            messageFocusController.endFocus()
+                            menuAnchorState.value = null
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                event.changes.forEach { it.consume() }
+                                if (event.changes.none { it.pressed }) break
+                            }
+                        }
+                        FocusedOverlayTouchAction.PASS_TO_FOCUSED_TEXT -> {
+                            val hadSelectionAtDown = focusedTextSelectionHost.hasSelection
+                            val startPos = down.position
+                            val startTimeMs = down.uptimeMillis
+                            var moved = false
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                    ?: break
+                                if (hypot(change.position.x - startPos.x, change.position.y - startPos.y) > touchSlop) {
+                                    moved = true
+                                }
+                                if (!change.pressed) {
+                                    val elapsedMs = change.uptimeMillis - startTimeMs
+                                    val hasSelectionNow = focusedTextSelectionHost.hasSelection
+                                    if (!hadSelectionAtDown && !hasSelectionNow && !moved && elapsedMs < longPressTimeoutMs) {
+                                        messageFocusController.endFocus()
+                                        menuAnchorState.value = null
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             .background(pageBg),
     ) {
         Box(
@@ -2485,6 +2592,18 @@ fun ChatScreen(
                         .then(if (wallpaperBackdrop != null) Modifier.layerBackdrop(wallpaperBackdrop) else Modifier),
                 )
 
+                val focusDimMaxAlpha = if (LocalChatColors.current.isDark) 0.28f else 0.18f
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val a = messageFocusController.backdropDimAlpha(focusDimMaxAlpha)
+                            if (a > 0.001f) {
+                                drawRect(Color.Black.copy(alpha = a))
+                            }
+                        },
+                )
+
                 val cacheRevisionProvider = remember(store) { { store.cacheRevision } }
                 CompositionLocalProvider(
                     LocalChatWallpaperStyle provides wallpaperStyle,
@@ -2494,6 +2613,7 @@ fun ChatScreen(
                 if (isRemoteSearchMode) {
                     LazyColumn(
                         state = searchListState,
+                        userScrollEnabled = !messageFocusController.isActive,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
@@ -2509,7 +2629,8 @@ fun ChatScreen(
                                 msg.id.ifBlank { "remote_blank_${index}_${msg.time}_${msg.senderId}" }
                             },
                             contentType = { _, msg -> classifyMessageRowContentType(msg, antiRecallEnabled) },
-                        ) { _, msg ->
+                        ) { index, msg ->
+                            val isFocusedRow = messageFocusController.isFocusedItem(index)
                             val showIncomingAvatarSlot = (room.isGroup || showSelfAvatarInChat) && !msg.isSelf
                             val isSelected by remember(msg.id) {
                                 derivedStateOf { selectedMessageIds.containsKey(msg.id) }
@@ -2531,6 +2652,18 @@ fun ChatScreen(
                             val isVoicePlayed by remember(msg.id, hasAudio, store) {
                                 derivedStateOf { if (hasAudio) store.isVoicePlayed(msg.id) else true }
                             }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .zIndex(if (isFocusedRow) 10f else 0f)
+                                    .graphicsLayer {
+                                        translationY = messageFocusController.translationYForItem(index)
+                                        alpha = messageFocusController.alphaForItem(index)
+                                        val s = messageFocusController.scaleForItem(index)
+                                        scaleX = s
+                                        scaleY = s
+                                    },
+                            ) {
                             ChatMessageListRow(
                                 message = msg,
                                 originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { roomMessagesById[it] },
@@ -2559,7 +2692,7 @@ fun ChatScreen(
                                 canSwipeReply = canSwipeToReply(
                                     message = msg,
                                     multiSelectMode = multiSelectMode,
-                                    isMenuOpen = false,
+                                    isMenuOpen = isFocusedRow,
                                 ),
                                 isVoicePreparing = isVoicePreparing,
                                 isVoicePlaying = isVoicePlaying,
@@ -2569,7 +2702,10 @@ fun ChatScreen(
                                 isVoicePlayed = isVoicePlayed,
                                 cacheRevision = 0,
                                 callbacks = rowCallbacks,
+                                isFocusedForTextSelection = isFocusedRow && messageFocusController.targetFocused,
+                                focusedTextSelectionHost = if (isFocusedRow) focusedTextSelectionHost else null,
                             )
+                            }
                         }
                         if (store.remoteSearchHasMore) {
                             item(key = "remote_search_more", contentType = "remote_search_more") {
@@ -2711,6 +2847,7 @@ fun ChatScreen(
                     LazyColumn(
                         state = listState,
                         reverseLayout = true,
+                        userScrollEnabled = !messageFocusController.isActive,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
@@ -2731,6 +2868,10 @@ fun ChatScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .graphicsLayer {
+                                            translationY = messageFocusController.translationYForBelowOfFocused()
+                                            alpha = messageFocusController.unfocusedAlpha()
+                                        }
                                         .padding(vertical = 6.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -2793,8 +2934,10 @@ fun ChatScreen(
                             val dateLabel = meta.dateLabel
                             val grouping = meta.grouping
                             val stableKey = store.stableMessageKey(msg)
+                            val isFocusedRow = messageFocusController.isFocusedItem(chronoIdx)
                             Column(
                                 modifier = Modifier
+                                    .zIndex(if (isFocusedRow) 10f else 0f)
                                     .messageDissolveCapture(
                                         stableKey = stableKey,
                                         controller = dissolveController,
@@ -2809,12 +2952,30 @@ fun ChatScreen(
                                         fadeOutSpec = null,
                                     )
                                     .fillMaxWidth()
+                                    .graphicsLayer {
+                                        translationY = messageFocusController.translationYForItem(chronoIdx)
+                                        alpha = messageFocusController.alphaForItem(chronoIdx)
+                                        val s = messageFocusController.scaleForItem(chronoIdx)
+                                        scaleX = s
+                                        scaleY = s
+                                    }
                                     .padding(top = if (grouping.sameSenderAsPrev || showDateHeader) 0.dp else 6.dp),
                             ) {
                                 if (showDateHeader && dateLabel.isNotBlank()) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .then(
+                                                if (isFocusedRow) {
+                                                    Modifier.graphicsLayer {
+                                                        translationY = messageFocusController.translationYForAboveOfFocused() -
+                                                            messageFocusController.translationYForItem(chronoIdx)
+                                                        alpha = messageFocusController.unfocusedAlpha()
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
                                             .padding(vertical = 6.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
@@ -2895,7 +3056,7 @@ fun ChatScreen(
                                     canSwipeReply = canSwipeToReply(
                                         message = msg,
                                         multiSelectMode = multiSelectMode,
-                                        isMenuOpen = false,
+                                        isMenuOpen = isFocusedRow,
                                     ),
                                     isVoicePreparing = isVoicePreparing,
                                     isVoicePlaying = isVoicePlaying,
@@ -2906,6 +3067,8 @@ fun ChatScreen(
                                     showPlusOne = showPlusOne,
                                     cacheRevision = 0,
                                     callbacks = rowCallbacks,
+                                    isFocusedForTextSelection = isFocusedRow && messageFocusController.targetFocused,
+                                    focusedTextSelectionHost = if (isFocusedRow) focusedTextSelectionHost else null,
                                 )
                             }
                         }
@@ -2914,6 +3077,10 @@ fun ChatScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .graphicsLayer {
+                                            translationY = messageFocusController.translationYForAboveOfFocused()
+                                            alpha = messageFocusController.unfocusedAlpha()
+                                        }
                                         .padding(vertical = 6.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -2957,6 +3124,10 @@ fun ChatScreen(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .graphicsLayer {
+                                            translationY = messageFocusController.translationYForAboveOfFocused()
+                                            alpha = messageFocusController.unfocusedAlpha()
+                                        }
                                         .padding(vertical = 8.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -3041,7 +3212,11 @@ fun ChatScreen(
                         calendarInitialEpochDay = focusedDay
                         showDateCalendar = true
                     },
-                    modifier = Modifier.align(Alignment.TopCenter),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer {
+                            alpha = messageFocusController.unfocusedAlpha(0.32f)
+                        },
                 )
 
                 Column(
@@ -3049,6 +3224,9 @@ fun ChatScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
+                        .graphicsLayer {
+                            alpha = messageFocusController.unfocusedAlpha(0.32f)
+                        }
                         .padding(top = listTopPadding + 4.dp, end = 12.dp),
                 ) {
                     ChatUnreadAboveBannerOverlay(
@@ -3495,6 +3673,7 @@ fun ChatScreen(
                     .windowInsetsPadding(bottomSystemInsets)
                     .graphicsLayer {
                         translationY = computeAllComposerPanelsListTranslationPx()
+                        alpha = messageFocusController.unfocusedAlpha(0.32f)
                     }
                     .padding(end = 14.dp, bottom = settledBottomDockDp + 12.dp),
             )
@@ -4052,6 +4231,11 @@ fun ChatScreen(
             menuAnchorState = menuAnchorState,
             avatarMenuAnchorState = avatarMenuAnchorState,
             backdrop = backdrop,
+            menuHitBounds = menuHitBounds,
+            focusedTextSelectionHost = focusedTextSelectionHost,
+            focusController = messageFocusController,
+            focusSafeTopDp = if (showTopBar) 56.dp else 0.dp,
+            focusSafeBottomDp = composerChromeOnlyDp,
             clipboard = clipboard,
             scope = scope,
             onTriggerReply = { msg -> triggerReply(msg) },
@@ -5895,6 +6079,11 @@ private fun ChatContextMenusHost(
     menuAnchorState: androidx.compose.runtime.MutableState<MessageMenuAnchor?>,
     avatarMenuAnchorState: androidx.compose.runtime.MutableState<AvatarMenuAnchor?>,
     backdrop: LayerBackdrop?,
+    menuHitBounds: AndroidMessageMenuHitBounds? = null,
+    focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
+    focusController: MessageFocusController? = null,
+    focusSafeTopDp: Dp = 0.dp,
+    focusSafeBottomDp: Dp = 0.dp,
     clipboard: ClipboardManager?,
     scope: kotlinx.coroutines.CoroutineScope,
     onTriggerReply: (Message) -> Unit,
@@ -5948,23 +6137,44 @@ private fun ChatContextMenusHost(
         resolveEssenceState = { msg ->
             GroupManagementPolicy.resolveMessageEssenceState(roomId, msg, roomEssenceIndex)
         },
-        onDismiss = { menuAnchorState.value = null },
+        onDismiss = {
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
+            menuAnchorState.value = null
+        },
         onReact = { msg, choice ->
             store.toggleReaction(roomId, msg.id, choice)
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
             menuAnchorState.value = null
         },
         onReply = { msg ->
             onTriggerReply(msg)
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
             menuAnchorState.value = null
         },
         onRepeat = { msg ->
             store.repeatMessage(roomId, msg)
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
             menuAnchorState.value = null
         },
         onCopy = { msg, copyText ->
             val plain = copyText.ifBlank { msg.content }
             clipboard?.setPrimaryClip(ClipData.newPlainText("message", plain))
             Toast.makeText(context, "已复制消息文本", Toast.LENGTH_SHORT).show()
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
+            menuAnchorState.value = null
+        },
+        onCopySelectedText = { selectedText ->
+            if (selectedText.isNotEmpty()) {
+                clipboard?.setPrimaryClip(ClipData.newPlainText("message_selection", selectedText))
+                Toast.makeText(context, "已复制选中文本", Toast.LENGTH_SHORT).show()
+            }
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
             menuAnchorState.value = null
         },
         onSaveImage = { targetMsg ->
@@ -6042,6 +6252,11 @@ private fun ChatContextMenusHost(
             menuAnchorState.value = null
         },
         backdrop = backdrop,
+        hitBounds = menuHitBounds,
+        textSelectionHost = focusedTextSelectionHost,
+        focusController = focusController,
+        focusSafeTopDp = focusSafeTopDp,
+        focusSafeBottomDp = focusSafeBottomDp,
     )
 
     AvatarContextMenu(
@@ -6238,6 +6453,8 @@ private fun ChatMessageListRow(
     stableKey: String = message.id,
     pendingCreatedAtMs: Long? = null,
     transitionController: MessageEnterTransitionController? = null,
+    isFocusedForTextSelection: Boolean = false,
+    focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
 ) {
     val handlers = remember(message.id, callbacks) { BoundMessageRowHandlers(message, callbacks) }
     handlers.message = message
@@ -6246,6 +6463,8 @@ private fun ChatMessageListRow(
         stableKey = stableKey,
         pendingCreatedAtMs = pendingCreatedAtMs,
         transitionController = transitionController,
+        isFocusedForTextSelection = isFocusedForTextSelection,
+        focusedTextSelectionHost = focusedTextSelectionHost,
         originalReplyMessage = originalReplyMessage,
         isGroup = isGroup,
         canSetMessageReaction = canSetMessageReaction,
@@ -6372,6 +6591,8 @@ internal fun MessageRow(
     stableKey: String = message.id,
     pendingCreatedAtMs: Long? = null,
     transitionController: MessageEnterTransitionController? = null,
+    isFocusedForTextSelection: Boolean = false,
+    focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
 ) {
     val haptics = LocalHapticFeedback.current
     val showAsRecalledBubble = shouldRenderAsRecalledBubble(message, antiRecallEnabled)
@@ -6721,9 +6942,22 @@ internal fun MessageRow(
                 onJumpToReply = onJumpToReply,
                 onRetryPending = onRetryPending,
                 onLongClick = onBubbleLongClick,
+                isFocusedForTextSelection = isFocusedForTextSelection,
+                focusedTextSelectionHost = focusedTextSelectionHost,
                 modifier = Modifier
                     .then(bottomEnterModifier)
                     .trackPressPositionInRoot(bubblePressTracker)
+                    .then(
+                        if (isFocusedForTextSelection && focusedTextSelectionHost != null) {
+                            Modifier.onGloballyPositioned { coords ->
+                                if (coords.isAttached) {
+                                    focusedTextSelectionHost.focusedBubbleCoords = coords
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .then(
                         if (isTrackingGeometry) {
                             Modifier
