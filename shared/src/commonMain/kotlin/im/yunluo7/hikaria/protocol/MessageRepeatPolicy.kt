@@ -54,7 +54,7 @@ object MediaContentHashCache : MediaContentHashLookup {
         ) {
             return null
         }
-        return MediaCacheKey.stableUrlIdentity(trimmed).takeIf { it.isNotBlank() }
+        return MediaCacheKey.strictUrlIdentity(trimmed).takeIf { it.isNotBlank() }
     }
 
     private fun trimIfNeeded(target: ConcurrentHashMap<String, String>) {
@@ -418,7 +418,7 @@ object MessageRepeatPolicy {
     }
 
     private fun normalizeStaticUrlKey(url: String): String? {
-        val identity = MediaCacheKey.stableUrlIdentity(url).trim()
+        val identity = MediaCacheKey.strictUrlIdentity(url).trim()
         if (identity.isEmpty()) return null
         return if (identity.startsWith("http://")) {
             "https://${identity.substring(7)}"

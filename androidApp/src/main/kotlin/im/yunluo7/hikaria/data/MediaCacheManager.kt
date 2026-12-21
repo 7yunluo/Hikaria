@@ -294,10 +294,11 @@ class MediaCacheManager(
 
     private fun stableIdentityForUrl(url: String): String {
         if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return ""
-        return MediaCacheKey.stableUrlIdentity(url)
+        return MediaCacheKey.strictUrlIdentity(url)
     }
 
     private fun indexEntryByIdentity(entry: MediaCacheEntry) {
+        if (!isHashIndexedImageCategory(entry.category)) return
         val identity = stableIdentityForUrl(entry.sourceUrl)
         if (identity.isEmpty()) return
         if (entry.cacheKey.endsWith(":thumb720")) {
@@ -308,12 +309,22 @@ class MediaCacheManager(
     }
 
     private fun unindexEntryByIdentity(entry: MediaCacheEntry) {
+        if (!isHashIndexedImageCategory(entry.category)) return
         val identity = stableIdentityForUrl(entry.sourceUrl)
         if (identity.isEmpty()) return
         if (entry.cacheKey.endsWith(":thumb720")) {
             thumbnailIdentityToCacheKey.remove(identity, entry.cacheKey)
         } else if (!entry.cacheKey.endsWith(":vposter")) {
             originalIdentityToCacheKey.remove(identity, entry.cacheKey)
+        }
+    }
+
+    private fun recordUrlMapping(cleanUrl: String, cacheKey: String) {
+        if (cleanUrl.isBlank()) return
+        if (!isDerivedPreviewCacheKey(cacheKey)) {
+            urlToCacheKey[cleanUrl] = cacheKey
+        } else {
+            urlToCacheKey.putIfAbsent(cleanUrl, cacheKey)
         }
     }
 
@@ -332,9 +343,13 @@ class MediaCacheManager(
                     decrementLocalPathRef(previous.localPath)
                     incrementLocalPathRef(tracked.localPath)
                 }
-                if (cleanUrl.isNotBlank()) {
-                    urlToCacheKey[cleanUrl] = tracked.cacheKey
+                if (previous != null && previous.sourceUrl != cleanUrl) {
+                    if (previous.sourceUrl.isNotBlank()) {
+                        urlToCacheKey.remove(previous.sourceUrl, tracked.cacheKey)
+                    }
+                    unindexEntryByIdentity(previous)
                 }
+                recordUrlMapping(cleanUrl, tracked.cacheKey)
                 indexEntryByIdentity(tracked)
             }
             val probes = store.listAllMediaProbes()
@@ -357,9 +372,13 @@ class MediaCacheManager(
             decrementLocalPathRef(previous.localPath)
             incrementLocalPathRef(tracked.localPath)
         }
-        if (cleanUrl.isNotBlank()) {
-            urlToCacheKey[cleanUrl] = tracked.cacheKey
+        if (previous != null && previous.sourceUrl != cleanUrl) {
+            if (previous.sourceUrl.isNotBlank()) {
+                urlToCacheKey.remove(previous.sourceUrl, tracked.cacheKey)
+            }
+            unindexEntryByIdentity(previous)
         }
+        recordUrlMapping(cleanUrl, tracked.cacheKey)
         indexEntryByIdentity(tracked)
         if (!tracked.cacheKey.endsWith(":thumb720") && !tracked.cacheKey.endsWith(":vposter")) {
             val identity = stableIdentityForUrl(cleanUrl)
@@ -485,7 +504,9 @@ class MediaCacheManager(
         val orig = QqImageUrlPolicy.toOriginalUrl(url)
         val candidates = if (orig != url) listOf(orig, url) else listOf(url)
         for (candidate in candidates) {
-            val hit = urlToCacheKey[candidate]?.let { memoryIndex[it] }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+            val hit = urlToCacheKey[candidate]?.let { memoryIndex[it] }
+                ?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+                ?.takeIf { isHashIndexedImageCategory(it.category) }
             if (hit != null && getCachedFile(hit.cacheKey, touchAccess = false) != null) {
                 return hit
             }
@@ -494,6 +515,7 @@ class MediaCacheManager(
         if (identity.isNotEmpty()) {
             val idHit = originalIdentityToCacheKey[identity]?.let { memoryIndex[it] }
                 ?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+                ?.takeIf { isHashIndexedImageCategory(it.category) }
             if (idHit != null && getCachedFile(idHit.cacheKey, touchAccess = false) != null) {
                 return idHit
             }
@@ -507,6 +529,7 @@ class MediaCacheManager(
         val thumb = QqImageUrlPolicy.toThumbnailUrl(url)
         if (thumb != url) {
             val hit = urlToCacheKey[thumb]?.let { memoryIndex[it] }
+                ?.takeIf { isHashIndexedImageCategory(it.category) }
             if (hit != null && getCachedFile(hit.cacheKey, touchAccess = false) != null) {
                 return hit
             }
@@ -514,6 +537,7 @@ class MediaCacheManager(
         val identity = stableIdentityForUrl(url)
         if (identity.isNotEmpty()) {
             val idHit = thumbnailIdentityToCacheKey[identity]?.let { memoryIndex[it] }
+                ?.takeIf { isHashIndexedImageCategory(it.category) }
             if (idHit != null && getCachedFile(idHit.cacheKey, touchAccess = false) != null) {
                 return idHit
             }
@@ -1085,31 +1109,33 @@ class MediaCacheManager(
             }
         }
 
-        // Reuse any already-cached original matching this URL or stable URL identity (across messages / rotated rkeys).
-        val existingOriginalEntry = withContext(Dispatchers.IO) {
-            findCachedOriginalEntryByUrl(url)
-        }
-        if (existingOriginalEntry != null) {
-            val existingOriginalFile = getCachedFile(existingOriginalEntry.cacheKey, touchAccess = true)
-            if (existingOriginalFile != null) {
-                if (existingOriginalEntry.cacheKey != cacheKey) {
-                    aliasCachedEntry(
-                        fromKey = existingOriginalEntry.cacheKey,
-                        toKey = cacheKey,
-                        roomId = roomId,
-                        messageId = messageId,
-                        sourceUrl = url,
-                    )
-                }
-                if (isHashIndexedImageCategory(category)) {
+        val allowCrossMessageDedup = isHashIndexedImageCategory(category)
+
+        // Reuse any already-cached original image matching this URL or strict URL identity (across messages / rotated rkeys).
+        if (allowCrossMessageDedup) {
+            val existingOriginalEntry = withContext(Dispatchers.IO) {
+                findCachedOriginalEntryByUrl(url)
+            }
+            if (existingOriginalEntry != null) {
+                val existingOriginalFile = getCachedFile(existingOriginalEntry.cacheKey, touchAccess = true)
+                if (existingOriginalFile != null) {
+                    if (existingOriginalEntry.cacheKey != cacheKey) {
+                        aliasCachedEntry(
+                            fromKey = existingOriginalEntry.cacheKey,
+                            toKey = cacheKey,
+                            roomId = roomId,
+                            messageId = messageId,
+                            sourceUrl = url,
+                        )
+                    }
                     scheduleLazyContentHash(cacheKey, url, existingOriginalFile)
+                    onProgress?.invoke(1f)
+                    return Result.success(existingOriginalFile)
                 }
-                onProgress?.invoke(1f)
-                return Result.success(existingOriginalFile)
             }
         }
 
-        val identity = stableIdentityForUrl(url)
+        val identity = if (allowCrossMessageDedup) stableIdentityForUrl(url) else ""
         var useThumb = preferThumbnail && QqImageUrlPolicy.shouldUseThumbnail(
             url = url,
             category = category,
@@ -1184,7 +1210,7 @@ class MediaCacheManager(
             } else {
                 initialUrl
             }
-            val flightKey = if (identity.isNotEmpty()) "orig:$identity" else cacheKey
+            val flightKey = if (allowCrossMessageDedup && identity.isNotEmpty()) "orig:$identity" else cacheKey
             val waiterProgressObserver: (Float) -> Unit = { ratio ->
                 activeProgress[cacheKey] = ratio
                 progressBus.tryEmit(cacheKey to ratio)
@@ -1198,10 +1224,12 @@ class MediaCacheManager(
                     onProgress = waiterProgressObserver,
                 ) { listeners ->
                     // Re-check cache in case an earlier flight for the same identity just completed.
-                    findCachedOriginalEntryByUrl(url)?.let { alreadyEntry ->
-                        getCachedFile(alreadyEntry.cacheKey, touchAccess = true)?.let { alreadyFile ->
-                            listeners.forEach { it(1f) }
-                            return@run Result.success(alreadyFile)
+                    if (allowCrossMessageDedup) {
+                        findCachedOriginalEntryByUrl(url)?.let { alreadyEntry ->
+                            getCachedFile(alreadyEntry.cacheKey, touchAccess = true)?.let { alreadyFile ->
+                                listeners.forEach { it(1f) }
+                                return@run Result.success(alreadyFile)
+                            }
                         }
                     }
                     var result = executeDownload(
@@ -1267,7 +1295,7 @@ class MediaCacheManager(
 
             if (originalResult.isSuccess) {
                 // If another message's flight downloaded this identity, alias our cacheKey to share the same localPath.
-                if (memoryIndex[cacheKey] == null) {
+                if (allowCrossMessageDedup && memoryIndex[cacheKey] == null) {
                     val canonical = findCachedOriginalEntryByUrl(url)
                     if (canonical != null && canonical.cacheKey != cacheKey) {
                         aliasCachedEntry(
@@ -1356,7 +1384,7 @@ class MediaCacheManager(
                 onProgress?.invoke(1f)
                 return Result.success(existingFallback)
             }
-            val fallbackIdentity = stableIdentityForUrl(cleanFallback)
+            val fallbackIdentity = if (isHashIndexedImageCategory(category)) stableIdentityForUrl(cleanFallback) else ""
             val flightKey = if (fallbackIdentity.isNotEmpty()) "thumb720:$fallbackIdentity" else thumbKey
             val fallbackRes = downloadCoordinator.run(
                 key = flightKey,
@@ -1391,43 +1419,44 @@ class MediaCacheManager(
         allowOriginalFallback: Boolean,
         onProgress: ((Float) -> Unit)?,
     ): Result<File> {
+        val allowCrossMessageDedup = isHashIndexedImageCategory(category)
         val thumbKey = MediaCacheKey.thumbnailKeyFor(cacheKey)
         val existingThumb = getCachedFile(thumbKey, touchAccess = true)
         if (existingThumb != null) {
-            if (isHashIndexedImageCategory(category)) {
+            if (allowCrossMessageDedup) {
                 scheduleLazyContentHash(thumbKey, url, existingThumb)
             }
             onProgress?.invoke(1f)
             return Result.success(existingThumb)
         }
-        val existingThumbEntry = withContext(Dispatchers.IO) {
-            findCachedThumbnailEntryByUrl(url)
-        }
-        if (existingThumbEntry != null) {
-            val existingThumbFile = getCachedFile(existingThumbEntry.cacheKey, touchAccess = true)
-            if (existingThumbFile != null) {
-                if (existingThumbEntry.cacheKey != thumbKey) {
-                    aliasCachedEntry(
-                        fromKey = existingThumbEntry.cacheKey,
-                        toKey = thumbKey,
-                        roomId = roomId,
-                        messageId = messageId,
-                        sourceUrl = QqImageUrlPolicy.toThumbnailUrl(url),
-                    )
-                }
-                if (isHashIndexedImageCategory(category)) {
+        if (allowCrossMessageDedup) {
+            val existingThumbEntry = withContext(Dispatchers.IO) {
+                findCachedThumbnailEntryByUrl(url)
+            }
+            if (existingThumbEntry != null) {
+                val existingThumbFile = getCachedFile(existingThumbEntry.cacheKey, touchAccess = true)
+                if (existingThumbFile != null) {
+                    if (existingThumbEntry.cacheKey != thumbKey) {
+                        aliasCachedEntry(
+                            fromKey = existingThumbEntry.cacheKey,
+                            toKey = thumbKey,
+                            roomId = roomId,
+                            messageId = messageId,
+                            sourceUrl = QqImageUrlPolicy.toThumbnailUrl(url),
+                        )
+                    }
                     scheduleLazyContentHash(thumbKey, url, existingThumbFile)
+                    onProgress?.invoke(1f)
+                    return Result.success(existingThumbFile)
                 }
-                onProgress?.invoke(1f)
-                return Result.success(existingThumbFile)
             }
         }
 
         val defaultAppId = if (roomId > 0L) "1406" else "1407"
-        val identity = stableIdentityForUrl(url)
+        val identity = if (allowCrossMessageDedup) stableIdentityForUrl(url) else ""
         val baseOriginalUrl = lookupFreshNtUrl(url, roomId)
         val initialThumbUrl = QqImageUrlPolicy.toThumbnailUrl(baseOriginalUrl)
-        val thumbFlightKey = if (identity.isNotEmpty()) "thumb720:$identity" else thumbKey
+        val thumbFlightKey = if (allowCrossMessageDedup && identity.isNotEmpty()) "thumb720:$identity" else thumbKey
         val waiterProgressObserver: (Float) -> Unit = { ratio ->
             activeProgress[thumbKey] = ratio
             progressBus.tryEmit(thumbKey to ratio)
@@ -1440,10 +1469,12 @@ class MediaCacheManager(
                 key = thumbFlightKey,
                 onProgress = waiterProgressObserver,
             ) { listeners ->
-                findCachedThumbnailEntryByUrl(url)?.let { alreadyEntry ->
-                    getCachedFile(alreadyEntry.cacheKey, touchAccess = true)?.let { alreadyFile ->
-                        listeners.forEach { it(1f) }
-                        return@run Result.success(alreadyFile)
+                if (allowCrossMessageDedup) {
+                    findCachedThumbnailEntryByUrl(url)?.let { alreadyEntry ->
+                        getCachedFile(alreadyEntry.cacheKey, touchAccess = true)?.let { alreadyFile ->
+                            listeners.forEach { it(1f) }
+                            return@run Result.success(alreadyFile)
+                        }
                     }
                 }
                 var effectiveOriginalUrl = baseOriginalUrl
@@ -1521,7 +1552,7 @@ class MediaCacheManager(
             progressBus.tryEmit(thumbKey to null)
         }
 
-        if (thumbResult.isSuccess && memoryIndex[thumbKey] == null) {
+        if (allowCrossMessageDedup && thumbResult.isSuccess && memoryIndex[thumbKey] == null) {
             val canonical = findCachedThumbnailEntryByUrl(url)
             if (canonical != null && canonical.cacheKey != thumbKey) {
                 aliasCachedEntry(

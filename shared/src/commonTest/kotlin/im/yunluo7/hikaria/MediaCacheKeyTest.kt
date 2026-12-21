@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.MediaCacheEntry
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
@@ -153,6 +154,212 @@ class MediaCacheKeyTest {
                 fileSizeBytes = limit + 1L,
                 maxAutoDownloadGifBytes = limit,
             ),
+        )
+    }
+
+    @Test
+    fun ntVideoAndRkeyOnlyUrlsNeverCollideInUrlIdentities() {
+        val groupVideoA = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=CAIS_VIDEO_A"
+        val groupVideoB = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=CAIS_VIDEO_B"
+        assertNotEquals(MediaCacheKey.strictUrlIdentity(groupVideoA), MediaCacheKey.strictUrlIdentity(groupVideoB))
+        assertNotEquals(MediaCacheKey.stableUrlIdentity(groupVideoA), MediaCacheKey.stableUrlIdentity(groupVideoB))
+        assertNotEquals(
+            MediaCacheKey.forMessageFile(-1001L, "m-vid", MessageFile(type = "video/mp4", url = groupVideoA, order = 0)),
+            MediaCacheKey.forMessageFile(-1001L, "m-vid", MessageFile(type = "video/mp4", url = groupVideoB, order = 0)),
+        )
+
+        val privateVideoA = "https://multimedia.nt.qq.com.cn/download?appid=1413&rkey=CAIS_PRIVATE_1&spec=0"
+        val privateVideoB = "https://multimedia.nt.qq.com.cn/download?appid=1413&rkey=CAIS_PRIVATE_2&spec=0"
+        assertNotEquals(MediaCacheKey.strictUrlIdentity(privateVideoA), MediaCacheKey.strictUrlIdentity(privateVideoB))
+        assertNotEquals(MediaCacheKey.stableUrlIdentity(privateVideoA), MediaCacheKey.stableUrlIdentity(privateVideoB))
+
+        val rkeyImageA = "https://multimedia.nt.qq.com.cn/download?appid=1407&rkey=CAIS_IMG_1&spec=0"
+        val rkeyImageB = "https://multimedia.nt.qq.com.cn/download?appid=1407&rkey=CAIS_IMG_2&spec=0"
+        assertNotEquals(MediaCacheKey.strictUrlIdentity(rkeyImageA), MediaCacheKey.strictUrlIdentity(rkeyImageB))
+        assertNotEquals(MediaCacheKey.stableUrlIdentity(rkeyImageA), MediaCacheKey.stableUrlIdentity(rkeyImageB))
+        assertNotEquals(MediaCacheKey.forSticker(rkeyImageA), MediaCacheKey.forSticker(rkeyImageB))
+
+        val tokenFileA = "https://files.example.com/download?token=aaa111"
+        val tokenFileB = "https://files.example.com/download?token=bbb222"
+        assertNotEquals(MediaCacheKey.strictUrlIdentity(tokenFileA), MediaCacheKey.strictUrlIdentity(tokenFileB))
+        assertNotEquals(MediaCacheKey.stableUrlIdentity(tokenFileA), MediaCacheKey.stableUrlIdentity(tokenFileB))
+        assertNotEquals(MediaCacheKey.forSticker(tokenFileA), MediaCacheKey.forSticker(tokenFileB))
+
+        val thirdPartySigA = "https://img.example.org/p/photo.jpg?sig=aaa&t=1"
+        val thirdPartySigB = "https://img.example.org/p/photo.jpg?sig=bbb&t=2"
+        assertNotEquals(MediaCacheKey.strictUrlIdentity(thirdPartySigA), MediaCacheKey.strictUrlIdentity(thirdPartySigB))
+        assertNotEquals(MediaCacheKey.forSticker(thirdPartySigA), MediaCacheKey.forSticker(thirdPartySigB))
+
+        val malformedA = "https://cdn.example.com/media [1].jpg?id=first"
+        val malformedB = "https://cdn.example.com/media [1].jpg?id=second"
+        assertNotEquals(MediaCacheKey.strictUrlIdentity(malformedA), MediaCacheKey.strictUrlIdentity(malformedB))
+        assertNotEquals(MediaCacheKey.stableUrlIdentity(malformedA), MediaCacheKey.stableUrlIdentity(malformedB))
+    }
+
+    @Test
+    fun canonicalQqImagesStillDeduplicateStrictly() {
+        val ntGroup1 = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EH_GROUP_1&rkey=old_key&spec=0"
+        val ntGroup2 = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EH_GROUP_1&rkey=new_key&spec=720"
+        assertEquals(MediaCacheKey.strictUrlIdentity(ntGroup1), MediaCacheKey.strictUrlIdentity(ntGroup2))
+
+        val ntGroupDiffFormat = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=EH_GROUP_1&format=origin&orgfmt=png&rkey=new_key&spec=0"
+        assertNotEquals(MediaCacheKey.strictUrlIdentity(ntGroup1), MediaCacheKey.strictUrlIdentity(ntGroupDiffFormat))
+
+        val ntC2c1 = "https://c2cpicdw.qpic.cn/download?appid=1406&fileid=EH_C2C_1&rkey=k1&spec=0"
+        val ntC2c2 = "https://c2cpicdw.qpic.cn/download?appid=1406&fileid=EH_C2C_1&rkey=k2&spec=720"
+        assertEquals(MediaCacheKey.strictUrlIdentity(ntC2c1), MediaCacheKey.strictUrlIdentity(ntC2c2))
+
+        val legacyGroup1 = "https://gchat.qpic.cn/gchatpic_new/123/456-HASH/0?term=2&is_origin=1"
+        val legacyGroup2 = "https://gchat.qpic.cn/gchatpic_new/123/456-HASH/720?term=3"
+        assertEquals(MediaCacheKey.strictUrlIdentity(legacyGroup1), MediaCacheKey.strictUrlIdentity(legacyGroup2))
+
+        val legacyGroupExtraParam = "https://gchat.qpic.cn/gchatpic_new/123/456-HASH/0?term=2&extra=1"
+        assertNotEquals(MediaCacheKey.strictUrlIdentity(legacyGroup1), MediaCacheKey.strictUrlIdentity(legacyGroupExtraParam))
+
+        val legacyC2c1 = "https://c2cpicdw.qpic.cn/offpic_new/123//123-456-HASH/0?term=2"
+        val legacyC2c2 = "https://c2cpicdw.qpic.cn/offpic_new/123//123-456-HASH/720?term=255"
+        assertEquals(MediaCacheKey.strictUrlIdentity(legacyC2c1), MediaCacheKey.strictUrlIdentity(legacyC2c2))
+    }
+
+    @Test
+    fun forwardMessageFilesWithoutUrlOrFidDoNotCollide() {
+        val videoA = MessageFile(type = "video/mp4", url = "", name = "video.mp4", order = 0)
+        val videoB = MessageFile(type = "video/mp4", url = "", name = "video.mp4", order = 0)
+        val keyA = MediaCacheKey.forMessageFile(roomId = 0L, messageId = "fwd_res1_0_100_1", file = videoA)
+        val keyB = MediaCacheKey.forMessageFile(roomId = 0L, messageId = "fwd_res2_0_200_2", file = videoB)
+        assertNotEquals(keyA, keyB)
+    }
+
+    @Test
+    fun selectPoisonedAliasKeysCleansCollidingAliasesAndPreservesValidEntries() {
+        fun ownedPath(category: MediaCacheCategory, cacheKey: String, name: String?, mime: String, url: String): String =
+            "${category.dirName}/${MediaCacheKey.buildLocalFileName(cacheKey, name, mime, url)}"
+
+        fun makeEntry(
+            cacheKey: String,
+            category: MediaCacheCategory,
+            localPath: String,
+            sourceUrl: String,
+            createdAt: Long,
+        ): MediaCacheEntry = MediaCacheEntry(
+            cacheKey = cacheKey,
+            roomId = -1001L,
+            messageId = cacheKey,
+            category = category,
+            localPath = localPath,
+            fileName = localPath.substringAfterLast('/'),
+            mimeType = if (category == MediaCacheCategory.VIDEOS) "video/mp4" else "image/jpeg",
+            sourceUrl = sourceUrl,
+            sizeBytes = 1024L,
+            createdAt = createdAt,
+            lastAccessedAt = createdAt,
+        )
+
+        // 1. Poisoned NT video alias sharing disk file with owner video (+ both have :vposter entries)
+        val vidOwnerKey = "msg:-1001:vid1:fid_owner"
+        val vidOwnerUrl = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=VID_A"
+        val vidOwnerPath = ownedPath(MediaCacheCategory.VIDEOS, vidOwnerKey, "a.mp4", "video/mp4", vidOwnerUrl)
+        val vidOwner = makeEntry(vidOwnerKey, MediaCacheCategory.VIDEOS, vidOwnerPath, vidOwnerUrl, 100L)
+        val vidOwnerPosterKey = MediaCacheKey.videoPosterKeyFor(vidOwnerKey)
+        val vidOwnerPoster = makeEntry(
+            vidOwnerPosterKey,
+            MediaCacheCategory.VIDEOS,
+            ownedPath(MediaCacheCategory.VIDEOS, vidOwnerPosterKey, "p1.jpg", "image/jpeg", ""),
+            "",
+            101L,
+        )
+
+        val vidAliasKey = "msg:-1001:vid2:fid_alias"
+        val vidAliasUrl = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=VID_B"
+        val vidAlias = makeEntry(vidAliasKey, MediaCacheCategory.VIDEOS, vidOwnerPath, vidAliasUrl, 200L)
+        val vidAliasPosterKey = MediaCacheKey.videoPosterKeyFor(vidAliasKey)
+        val vidAliasPoster = makeEntry(
+            vidAliasPosterKey,
+            MediaCacheCategory.VIDEOS,
+            ownedPath(MediaCacheCategory.VIDEOS, vidAliasPosterKey, "p2.jpg", "image/jpeg", ""),
+            "",
+            201L,
+        )
+
+        // 2. Orphaned poisoned video alias (owner was evicted, only non-owner row remains)
+        val orphanAliasKey = "msg:-1001:vid3:fid_orphan"
+        val orphanUrl = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=VID_C"
+        val evictedOwnerPath = ownedPath(MediaCacheCategory.VIDEOS, "msg:-1001:evicted:fid_old", "old.mp4", "video/mp4", orphanUrl)
+        val orphanAlias = makeEntry(orphanAliasKey, MediaCacheCategory.VIDEOS, evictedOwnerPath, orphanUrl, 300L)
+        val orphanPosterKey = MediaCacheKey.videoPosterKeyFor(orphanAliasKey)
+        val orphanPoster = makeEntry(
+            orphanPosterKey,
+            MediaCacheCategory.VIDEOS,
+            ownedPath(MediaCacheCategory.VIDEOS, orphanPosterKey, "p3.jpg", "image/jpeg", ""),
+            "",
+            301L,
+        )
+
+        // 3. Poisoned non-canonical image alias (rkey-only without fileid=)
+        val rkeyImgOwnerKey = "msg:-1001:img1:ord_0"
+        val rkeyImgOwnerUrl = "https://multimedia.nt.qq.com.cn/download?appid=1407&rkey=IMG_A&spec=0"
+        val rkeyImgOwnerPath = ownedPath(MediaCacheCategory.PHOTOS, rkeyImgOwnerKey, null, "image/jpeg", rkeyImgOwnerUrl)
+        val rkeyImgOwner = makeEntry(rkeyImgOwnerKey, MediaCacheCategory.PHOTOS, rkeyImgOwnerPath, rkeyImgOwnerUrl, 400L)
+        val rkeyImgAliasKey = "msg:-1001:img2:ord_0"
+        val rkeyImgAliasUrl = "https://multimedia.nt.qq.com.cn/download?appid=1407&rkey=IMG_B&spec=0"
+        val rkeyImgAlias = makeEntry(rkeyImgAliasKey, MediaCacheCategory.PHOTOS, rkeyImgOwnerPath, rkeyImgAliasUrl, 500L)
+
+        // 4. Legitimate canonical NT image alias (same fileid=, rotated rkey) -> keep both
+        val canonOwnerKey = "msg:-1001:img3:ord_0"
+        val canonOwnerUrl = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=VALID_FID&rkey=R1&spec=0"
+        val canonOwnerPath = ownedPath(MediaCacheCategory.PHOTOS, canonOwnerKey, null, "image/jpeg", canonOwnerUrl)
+        val canonOwner = makeEntry(canonOwnerKey, MediaCacheCategory.PHOTOS, canonOwnerPath, canonOwnerUrl, 600L)
+        val canonAliasKey = "msg:-1001:img4:ord_0"
+        val canonAliasUrl = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=VALID_FID&rkey=R2&spec=0"
+        val canonAlias = makeEntry(canonAliasKey, MediaCacheCategory.PHOTOS, canonOwnerPath, canonAliasUrl, 700L)
+
+        // 5. Legitimate canonical repeat/forward image alias (two distinct explicit fileid=s) -> keep both
+        val repeatOwnerKey = "msg:-1001:img5:ord_0"
+        val repeatOwnerUrl = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=REPEAT_1&rkey=R1&spec=0"
+        val repeatOwnerPath = ownedPath(MediaCacheCategory.PHOTOS, repeatOwnerKey, null, "image/jpeg", repeatOwnerUrl)
+        val repeatOwner = makeEntry(repeatOwnerKey, MediaCacheCategory.PHOTOS, repeatOwnerPath, repeatOwnerUrl, 800L)
+        val repeatAliasKey = "msg:-1001:img6:ord_0"
+        val repeatAliasUrl = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=REPEAT_2&rkey=R2&spec=0"
+        val repeatAlias = makeEntry(repeatAliasKey, MediaCacheCategory.PHOTOS, repeatOwnerPath, repeatAliasUrl, 900L)
+
+        // 6. Legitimate standalone NT video (owns its file) -> keep
+        val cleanVidKey = "msg:-1001:vid4:fid_clean"
+        val cleanVidUrl = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=VID_CLEAN"
+        val cleanVid = makeEntry(
+            cleanVidKey,
+            MediaCacheCategory.VIDEOS,
+            ownedPath(MediaCacheCategory.VIDEOS, cleanVidKey, "clean.mp4", "video/mp4", cleanVidUrl),
+            cleanVidUrl,
+            1000L,
+        )
+
+        val poisoned = MediaCacheKey.selectPoisonedAliasKeys(
+            listOf(
+                vidOwner,
+                vidOwnerPoster,
+                vidAlias,
+                vidAliasPoster,
+                orphanAlias,
+                orphanPoster,
+                rkeyImgOwner,
+                rkeyImgAlias,
+                canonOwner,
+                canonAlias,
+                repeatOwner,
+                repeatAlias,
+                cleanVid,
+            ),
+        ).toSet()
+
+        assertEquals(
+            setOf(
+                vidAliasKey,
+                vidAliasPosterKey,
+                orphanAliasKey,
+                orphanPosterKey,
+                rkeyImgAliasKey,
+            ),
+            poisoned,
         )
     }
 }

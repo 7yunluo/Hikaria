@@ -651,6 +651,30 @@ class LocalCacheStore(
         if (oldVersion < 7) {
             runCatching { createMediaProbeTable(db) }
         }
+        if (oldVersion < 8) {
+            runCatching { repairPoisonedMediaAliases(db) }
+        }
+    }
+
+    private fun repairPoisonedMediaAliases(db: SQLiteDatabase) {
+        val entries = ArrayList<MediaCacheEntry>()
+        db.rawQuery(
+            "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                entries.add(readMediaEntry(cursor))
+            }
+        }
+        val poisonedKeys = MediaCacheKey.selectPoisonedAliasKeys(entries)
+        if (poisonedKeys.isNotEmpty()) {
+            for (chunk in poisonedKeys.chunked(200)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                db.delete("media_cache_index", "cache_key IN ($placeholders)", chunk.toTypedArray())
+            }
+        }
+        // Clear probe rows indexed under legacy volatile-query stripping so probes rebuild under strictUrlIdentity.
+        db.delete("media_probe_cache", null, null)
     }
 
     private fun createMediaProbeTable(db: SQLiteDatabase) {
@@ -1905,7 +1929,7 @@ class LocalCacheStore(
 
     companion object {
         const val DB_NAME = "hikaria_cache.db"
-        private const val DB_VERSION = 7
+        private const val DB_VERSION = 8
         private const val MAX_MEDIA_PROBE_ROWS = 4096
         private const val MAX_MESSAGE_PAYLOAD_LENGTH = 524_288
         private const val KEY_ROOMS = "rooms"

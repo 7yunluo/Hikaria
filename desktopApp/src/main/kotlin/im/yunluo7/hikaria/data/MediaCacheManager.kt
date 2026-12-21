@@ -199,7 +199,11 @@ class MediaCacheManager(
             urlToCacheKey.remove(previous.sourceUrl, tracked.cacheKey)
         }
         if (cleanUrl.isNotBlank()) {
-            urlToCacheKey[cleanUrl] = tracked.cacheKey
+            if (!isDerivedPreviewCacheKey(tracked.cacheKey)) {
+                urlToCacheKey[cleanUrl] = tracked.cacheKey
+            } else {
+                urlToCacheKey.putIfAbsent(cleanUrl, tracked.cacheKey)
+            }
         }
     }
 

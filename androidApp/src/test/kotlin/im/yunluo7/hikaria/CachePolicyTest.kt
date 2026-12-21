@@ -15,6 +15,7 @@ import im.yunluo7.hikaria.data.BoundedReadLimitException
 import im.yunluo7.hikaria.data.copyBoundedStreamToFile
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.protocol.MediaContentHashCache
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -498,6 +499,36 @@ class CachePolicyTest {
             assertEquals(ProbeHttpOutcome.RETRY_URL_REFRESH, expired.outcome)
         } finally {
             server.stop(0)
+        }
+    }
+
+    @Test
+    fun matchesOwnedLocalFileNameRecognizesNamedUnnamedAndExtensionUpdatedFiles() {
+        val key = "msg:-1001:m-video:fid_abc123"
+        val named = MediaCacheKey.buildLocalFileName(key, "clip.mp4", "video/mp4", "https://example.com/v")
+        val unnamed = MediaCacheKey.buildLocalFileName(key, null, "image/jpeg", "https://example.com/p")
+        val converted = MediaCacheKey.replaceFileExtension(unnamed, "gif")
+        assertTrue(MediaCacheKey.matchesOwnedLocalFileName(key, "videos/$named"))
+        assertTrue(MediaCacheKey.matchesOwnedLocalFileName(key, "photos/$unnamed"))
+        assertTrue(MediaCacheKey.matchesOwnedLocalFileName(key, "photos/$converted"))
+        assertFalse(MediaCacheKey.matchesOwnedLocalFileName("msg:-1001:other:fid_xyz", "videos/$named"))
+    }
+
+    @Test
+    fun contentHashCacheDoesNotCollideAcrossNonCanonicalQueryUrls() {
+        MediaContentHashCache.clear()
+        try {
+            val rkeyImg1 = "https://multimedia.nt.qq.com.cn/download?appid=1407&rkey=ONLY_RKEY_1&spec=0"
+            val rkeyImg2 = "https://multimedia.nt.qq.com.cn/download?appid=1407&rkey=ONLY_RKEY_2&spec=0"
+            MediaContentHashCache.putOriginalMd5("msg:-1:a:ord_0", rkeyImg1, "11111111111111111111111111111111")
+            assertEquals(null, MediaContentHashCache.getOriginalMd5("msg:-1:b:ord_0", rkeyImg2))
+
+            val canon1 = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=SAME_FID&rkey=R1&spec=0"
+            val canon2 = "https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=SAME_FID&rkey=R2&spec=720"
+            MediaContentHashCache.putOriginalMd5("msg:-1:c:ord_0", canon1, "22222222222222222222222222222222")
+            assertEquals("22222222222222222222222222222222", MediaContentHashCache.getOriginalMd5("msg:-1:d:ord_0", canon2))
+        } finally {
+            MediaContentHashCache.clear()
         }
     }
 

@@ -257,7 +257,7 @@ fun VideoPlayerDialog(
     }
 
     // Load cached poster and download video locally if needed
-    LaunchedEffect(videoUrl, roomId, messageId) {
+    LaunchedEffect(videoUrl, roomId, messageId, file?.fid, file?.order, file?.url) {
         val resolvedLocal = if (videoUrl.startsWith("file://", ignoreCase = true)) {
             withContext(Dispatchers.IO) {
                 Uri.parse(videoUrl).path?.let(::File)?.takeIf { it.exists() }?.let { f -> f to f.length() }

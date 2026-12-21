@@ -270,7 +270,23 @@ object MediaCacheKey {
                 }
             return "msg:$roomId:$messageId:$suffix"
         }
-        return forUrl(file.url.ifBlank { "${file.fid.orEmpty()}:${file.name.orEmpty()}" })
+        val fallbackSource = file.url.takeIf { it.isNotBlank() }
+            ?: file.fid?.takeIf { it.isNotBlank() }?.let { "$it:${file.name.orEmpty()}" }
+            ?: messageId.takeIf { it.isNotBlank() }?.let { "msg0:$it:${file.order ?: 0}:${file.name.orEmpty()}" }
+            ?: "${file.fid.orEmpty()}:${file.name.orEmpty()}"
+        return forUrl(fallbackSource)
+    }
+
+    fun strictUrlIdentity(rawUrl: String): String {
+        val url = rawUrl.trim()
+        if (url.isEmpty()) return ""
+        strictUrlIdentityCache[url]?.let { return it }
+        val computed = computeStrictUrlIdentity(url)
+        if (strictUrlIdentityCache.size >= MAX_URL_IDENTITY_CACHE) {
+            strictUrlIdentityCache.clear()
+        }
+        strictUrlIdentityCache[url] = computed
+        return computed
     }
 
     fun stableUrlIdentity(rawUrl: String): String {
@@ -285,19 +301,60 @@ object MediaCacheKey {
         return computed
     }
 
-    private fun computeStableUrlIdentity(url: String): String {
-        BridgeJsonMapper.extractNtPicParams(url)?.let { params ->
-            return "nt:${params.appid}:${params.fileId}"
-        }
+    private fun computeStrictUrlIdentity(url: String): String {
+        extractCanonicalNtDownloadIdentity(url)?.let { return it }
         if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
             return url.substringBefore('#')
         }
         val uri = runCatching { URI(url) }.getOrNull()
-            ?: return url.substringBefore('?').substringBefore('#')
+            ?: return url.substringBefore('#')
         val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
         val authority = uri.rawAuthority?.lowercase(Locale.US).orEmpty()
         val rawPath = uri.rawPath.orEmpty()
+        if (!isLegacyQpicAuthorityAndPath(authority, rawPath)) {
+            return url.substringBefore('#')
+        }
         val path = normalizeLegacyQpicPath(authority, rawPath)
+        val rawQuery = uri.rawQuery
+        if (rawQuery.isNullOrEmpty()) {
+            return "$scheme://$authority$path"
+        }
+        val keptParts = ArrayList<String>(4)
+        var start = 0
+        val qLen = rawQuery.length
+        while (start < qLen) {
+            var end = rawQuery.indexOf('&', start)
+            if (end < 0) end = qLen
+            if (end > start) {
+                val eq = rawQuery.indexOf('=', start)
+                val keyEnd = if (eq in start until end) eq else end
+                if (!isLegacyQpicVolatileQueryKey(rawQuery, start, keyEnd)) {
+                    keptParts.add(rawQuery.substring(start, end))
+                }
+            }
+            start = end + 1
+        }
+        return buildNormalizedUrl(scheme, authority, path, keptParts, rawQuery.length)
+    }
+
+    private fun computeStableUrlIdentity(url: String): String {
+        extractCanonicalNtDownloadIdentity(url)?.let { return it }
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            return url.substringBefore('#')
+        }
+        val uri = runCatching { URI(url) }.getOrNull()
+            ?: return url.substringBefore('#')
+        val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
+        val authority = uri.rawAuthority?.lowercase(Locale.US).orEmpty()
+        val rawPath = uri.rawPath.orEmpty()
+        val isLegacyQpic = isLegacyQpicAuthorityAndPath(authority, rawPath)
+        if (!isLegacyQpic && isQqMediaAuthority(authority)) {
+            // QQ/Tencent media URLs without an explicit `fileid=` or legacy qpic hash path
+            // (e.g. NT short video `appid=1415`/`1413` or rkey-only download links) encode the
+            // per-file resource identity inside `rkey`/query params and must not strip them.
+            return url.substringBefore('#')
+        }
+        val path = if (isLegacyQpic) normalizeLegacyQpicPath(authority, rawPath) else rawPath
         val rawQuery = uri.rawQuery
         if (rawQuery.isNullOrEmpty()) {
             return "$scheme://$authority$path"
@@ -317,17 +374,101 @@ object MediaCacheKey {
             }
             start = end + 1
         }
-        return if (keptParts.isEmpty()) {
-            "$scheme://$authority$path"
-        } else {
-            if (keptParts.size > 1) keptParts.sort()
-            val sb = StringBuilder(scheme.length + 3 + authority.length + path.length + 1 + rawQuery.length)
-            sb.append(scheme).append("://").append(authority).append(path).append('?')
-            for (i in keptParts.indices) {
-                if (i > 0) sb.append('&')
-                sb.append(keptParts[i])
+        if (keptParts.isEmpty() && !isLegacyQpic && isGenericMediaEndpointPath(path)) {
+            return url.substringBefore('#')
+        }
+        return buildNormalizedUrl(scheme, authority, path, keptParts, rawQuery.length)
+    }
+
+    private fun buildNormalizedUrl(
+        scheme: String,
+        authority: String,
+        path: String,
+        keptParts: ArrayList<String>,
+        rawQueryLen: Int,
+    ): String {
+        if (keptParts.isEmpty()) {
+            return "$scheme://$authority$path"
+        }
+        if (keptParts.size > 1) keptParts.sort()
+        val sb = StringBuilder(scheme.length + 3 + authority.length + path.length + 1 + rawQueryLen)
+        sb.append(scheme).append("://").append(authority).append(path).append('?')
+        for (i in keptParts.indices) {
+            if (i > 0) sb.append('&')
+            sb.append(keptParts[i])
+        }
+        return sb.toString()
+    }
+
+    private fun extractCanonicalNtDownloadIdentity(url: String): String? {
+        val params = BridgeJsonMapper.extractNtPicParams(url)
+            ?: extractC2cNtDownloadParams(url)
+            ?: return null
+        val qIdx = url.indexOf('?')
+        if (qIdx < 0 || qIdx + 1 >= url.length) {
+            return "nt:${params.appid}:${params.fileId}"
+        }
+        val hashIdx = url.indexOf('#', qIdx + 1)
+        val queryEnd = if (hashIdx >= 0) hashIdx else url.length
+        var format: String? = null
+        var orgfmt: String? = null
+        var cursor = qIdx + 1
+        while (cursor < queryEnd) {
+            val amp = url.indexOf('&', cursor)
+            val pairEnd = if (amp in 0 until queryEnd) amp else queryEnd
+            val eq = url.indexOf('=', cursor)
+            if (eq in (cursor + 1) until pairEnd) {
+                val keyLen = eq - cursor
+                if (format == null && keyLen == 6 && url.regionMatches(cursor, "format", 0, 6, ignoreCase = true)) {
+                    format = url.substring(eq + 1, pairEnd).trim().takeIf { it.isNotEmpty() }
+                } else if (orgfmt == null && keyLen == 6 && url.regionMatches(cursor, "orgfmt", 0, 6, ignoreCase = true)) {
+                    orgfmt = url.substring(eq + 1, pairEnd).trim().takeIf { it.isNotEmpty() }
+                }
+                if (format != null && orgfmt != null) break
             }
-            sb.toString()
+            cursor = pairEnd + 1
+        }
+        return if (format == null && orgfmt == null) {
+            "nt:${params.appid}:${params.fileId}"
+        } else {
+            "nt:${params.appid}:${params.fileId}:fmt=${format.orEmpty()}:orgfmt=${orgfmt.orEmpty()}"
+        }
+    }
+
+    private fun extractC2cNtDownloadParams(url: String): BridgeJsonMapper.NtPicUrlParams? {
+        if (!url.startsWith("https://c2cpicdw.qpic.cn/download", ignoreCase = true) &&
+            !url.startsWith("http://c2cpicdw.qpic.cn/download", ignoreCase = true)
+        ) {
+            return null
+        }
+        val fileId = BridgeJsonMapper.extractNtFileId(url)?.takeIf { it.isNotBlank() } ?: return null
+        val qIdx = url.indexOf('?')
+        val hashIdx = if (qIdx >= 0) url.indexOf('#', qIdx + 1) else -1
+        val queryEnd = if (hashIdx >= 0) hashIdx else url.length
+        var appId: String? = null
+        var cursor = qIdx + 1
+        while (qIdx >= 0 && cursor < queryEnd) {
+            val amp = url.indexOf('&', cursor)
+            val pairEnd = if (amp in 0 until queryEnd) amp else queryEnd
+            val eq = url.indexOf('=', cursor)
+            if (eq in (cursor + 1) until pairEnd &&
+                eq - cursor == 5 &&
+                url.regionMatches(cursor, "appid", 0, 5, ignoreCase = true)
+            ) {
+                appId = url.substring(eq + 1, pairEnd).trim().takeIf { it.isNotEmpty() }
+                break
+            }
+            cursor = pairEnd + 1
+        }
+        return BridgeJsonMapper.NtPicUrlParams(fileId = fileId, appid = appId ?: "1406")
+    }
+
+    private fun isLegacyQpicVolatileQueryKey(query: String, start: Int, end: Int): Boolean {
+        val len = end - start
+        return when (len) {
+            4 -> matchesLowerAscii(query, start, "term")
+            9 -> matchesLowerAscii(query, start, "is_origin")
+            else -> false
         }
     }
 
@@ -357,6 +498,58 @@ object MediaCacheKey {
         }
     }
 
+    private fun extractAuthorityHost(authority: String): String {
+        val atIdx = authority.lastIndexOf('@')
+        val hostStart = if (atIdx >= 0) atIdx + 1 else 0
+        val colonIdx = authority.indexOf(':', hostStart)
+        val hostEnd = if (colonIdx >= 0) colonIdx else authority.length
+        return authority.substring(hostStart, hostEnd)
+    }
+
+    private fun isQqMediaAuthority(authority: String): Boolean {
+        val host = extractAuthorityHost(authority)
+        return host == "qq.com" ||
+            host.endsWith(".qq.com") ||
+            host == "qq.com.cn" ||
+            host.endsWith(".qq.com.cn") ||
+            host == "qpic.cn" ||
+            host.endsWith(".qpic.cn") ||
+            host == "gtimg.cn" ||
+            host.endsWith(".gtimg.cn")
+    }
+
+    private fun isGenericMediaEndpointPath(path: String): Boolean {
+        val clean = path.trimEnd('/').lowercase(Locale.US)
+        return clean.isEmpty() ||
+            clean == "/download" ||
+            clean == "/get" ||
+            clean == "/file" ||
+            clean == "/media" ||
+            clean == "/video" ||
+            clean == "/image" ||
+            clean == "/img" ||
+            clean == "/pic" ||
+            clean.endsWith("/download") ||
+            clean.endsWith("/stddownload_common_file")
+    }
+
+    private fun isLegacyQpicAuthorityAndPath(authority: String, rawPath: String): Boolean {
+        val atIdx = authority.lastIndexOf('@')
+        val hostStart = if (atIdx >= 0) atIdx + 1 else 0
+        val colonIdx = authority.indexOf(':', hostStart)
+        val hostEnd = if (colonIdx >= 0) colonIdx else authority.length
+        val hostLen = hostEnd - hostStart
+        return (
+            hostLen == 13 &&
+                authority.regionMatches(hostStart, "gchat.qpic.cn", 0, 13) &&
+                rawPath.startsWith("/gchatpic_new/")
+            ) || (
+            hostLen == 16 &&
+                authority.regionMatches(hostStart, "c2cpicdw.qpic.cn", 0, 16) &&
+                rawPath.startsWith("/offpic_new/")
+            )
+    }
+
     private fun matchesLowerAscii(s: String, start: Int, lowerTarget: String): Boolean {
         for (i in lowerTarget.indices) {
             val c = s[start + i]
@@ -367,21 +560,7 @@ object MediaCacheKey {
     }
 
     private fun normalizeLegacyQpicPath(authority: String, rawPath: String): String {
-        val atIdx = authority.lastIndexOf('@')
-        val hostStart = if (atIdx >= 0) atIdx + 1 else 0
-        val colonIdx = authority.indexOf(':', hostStart)
-        val hostEnd = if (colonIdx >= 0) colonIdx else authority.length
-        val hostLen = hostEnd - hostStart
-        val isLegacyQpic = (
-            hostLen == 13 &&
-                authority.regionMatches(hostStart, "gchat.qpic.cn", 0, 13) &&
-                rawPath.startsWith("/gchatpic_new/")
-            ) || (
-            hostLen == 16 &&
-                authority.regionMatches(hostStart, "c2cpicdw.qpic.cn", 0, 16) &&
-                rawPath.startsWith("/offpic_new/")
-            )
-        if (!isLegacyQpic) return rawPath
+        if (!isLegacyQpicAuthorityAndPath(authority, rawPath)) return rawPath
         return when {
             rawPath.endsWith("/0") -> rawPath.substring(0, rawPath.length - 2) + "/spec"
             rawPath.endsWith("/720") -> rawPath.substring(0, rawPath.length - 4) + "/spec"
@@ -392,13 +571,127 @@ object MediaCacheKey {
 
     private const val MAX_URL_IDENTITY_CACHE = 2048
     private val urlIdentityCache = ConcurrentHashMap<String, String>(256)
+    private val strictUrlIdentityCache = ConcurrentHashMap<String, String>(256)
 
     fun forAvatar(entityId: Long, url: String): String =
         "avatar:$entityId:${sha256Short(url)}"
 
     fun forSticker(url: String): String {
-        val identity = stableUrlIdentity(url).ifBlank { url.trim() }
+        val identity = strictUrlIdentity(url).ifBlank { url.trim() }
         return "sticker:${sha256Short(identity)}"
+    }
+
+    fun matchesOwnedLocalFileName(cacheKey: String, localPath: String): Boolean {
+        if (cacheKey.isBlank() || localPath.isBlank()) return false
+        val fileName = localPath.substringAfterLast('/').substringAfterLast('\\')
+        if (fileName.length < 9) return false
+        val hash20 = sha256Short(cacheKey, 20)
+        return fileName.startsWith("${hash20.take(8)}_", ignoreCase = true) ||
+            fileName.startsWith("$hash20.", ignoreCase = true)
+    }
+
+    fun isCanonicalQqImageUrl(rawUrl: String): Boolean {
+        val url = rawUrl.trim()
+        if (url.isEmpty()) return false
+        if (extractCanonicalNtDownloadIdentity(url) != null) return true
+        if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
+            return false
+        }
+        val uri = runCatching { URI(url) }.getOrNull() ?: return false
+        val authority = uri.rawAuthority?.lowercase(Locale.US).orEmpty()
+        val rawPath = uri.rawPath.orEmpty()
+        return isLegacyQpicAuthorityAndPath(authority, rawPath)
+    }
+
+    /**
+     * Identifies `media_cache_index` rows that were previously aliased to another entry's
+     * `localPath` due to overly aggressive query-parameter stripping in cross-message cache dedup.
+     *
+     * Owner rows (and their underlying disk files) are preserved; only poisoned alias rows
+     * (plus any `:vposter` derived from a poisoned video alias) are returned for index deletion.
+     */
+    fun selectPoisonedAliasKeys(entries: List<MediaCacheEntry>): List<String> {
+        if (entries.isEmpty()) return emptyList()
+        val allKeys = entries.mapTo(HashSet(entries.size)) { it.cacheKey }
+        val byLocalPath = LinkedHashMap<String, MutableList<MediaCacheEntry>>(entries.size)
+        for (entry in entries) {
+            if (entry.localPath.isNotBlank()) {
+                byLocalPath.getOrPut(entry.localPath) { ArrayList(2) }.add(entry)
+            }
+        }
+        val poisoned = LinkedHashSet<String>()
+
+        fun markPoisoned(entry: MediaCacheEntry) {
+            poisoned.add(entry.cacheKey)
+            if (!entry.cacheKey.endsWith(":vposter")) {
+                val posterKey = videoPosterKeyFor(entry.cacheKey)
+                if (posterKey in allKeys) {
+                    poisoned.add(posterKey)
+                }
+            }
+        }
+
+        fun couldHaveBeenPoisonedByLegacyQueryStripping(url: String): Boolean {
+            val clean = url.trim()
+            if (clean.isEmpty()) return false
+            if (!clean.startsWith("http://", ignoreCase = true) && !clean.startsWith("https://", ignoreCase = true)) {
+                return false
+            }
+            if (isCanonicalQqImageUrl(clean)) return false
+            return clean.indexOf('?') >= 0
+        }
+
+        fun isSafeImageAliasPair(ownerUrl: String, aliasUrl: String): Boolean {
+            val cleanOwner = ownerUrl.trim()
+            val cleanAlias = aliasUrl.trim()
+            if (cleanOwner.isEmpty() && cleanAlias.isEmpty()) return true
+            if (cleanOwner.isEmpty() || cleanAlias.isEmpty()) return false
+            val ownerStrict = strictUrlIdentity(cleanOwner)
+            val aliasStrict = strictUrlIdentity(cleanAlias)
+            if (ownerStrict.isNotEmpty() && ownerStrict == aliasStrict) return true
+            // Two distinct canonical QQ image URLs (both with explicit NT fileid or legacy qpic path)
+            // could not have collided under the legacy query-stripping bug; they come from intentional
+            // repeat/forward aliasing of identical image bytes.
+            return isCanonicalQqImageUrl(cleanOwner) && isCanonicalQqImageUrl(cleanAlias)
+        }
+
+        for ((_, group) in byLocalPath) {
+            if (group.size == 1) {
+                val entry = group[0]
+                if (!entry.cacheKey.endsWith(":vposter") &&
+                    !matchesOwnedLocalFileName(entry.cacheKey, entry.localPath) &&
+                    couldHaveBeenPoisonedByLegacyQueryStripping(entry.sourceUrl)
+                ) {
+                    markPoisoned(entry)
+                }
+                continue
+            }
+
+            val owner = group.firstOrNull { matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
+                ?: group.minWith(compareBy<MediaCacheEntry>({ it.createdAt }, { it.cacheKey }))
+            val ownerIsImage = owner.category == MediaCacheCategory.PHOTOS ||
+                owner.category == MediaCacheCategory.STICKERS
+
+            for (entry in group) {
+                if (entry === owner) continue
+                if (entry.category != owner.category) {
+                    markPoisoned(entry)
+                    continue
+                }
+                if (!ownerIsImage) {
+                    val cleanOwner = owner.sourceUrl.trim()
+                    val cleanEntry = entry.sourceUrl.trim()
+                    val sameExactUrl = (cleanOwner.isEmpty() && cleanEntry.isEmpty()) ||
+                        (cleanOwner.isNotEmpty() && cleanOwner == cleanEntry)
+                    if (!sameExactUrl) {
+                        markPoisoned(entry)
+                    }
+                } else if (!isSafeImageAliasPair(owner.sourceUrl, entry.sourceUrl)) {
+                    markPoisoned(entry)
+                }
+            }
+        }
+        return poisoned.toList()
     }
 
     fun forUrl(url: String): String =
