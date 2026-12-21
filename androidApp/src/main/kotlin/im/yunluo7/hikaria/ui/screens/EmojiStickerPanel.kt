@@ -44,6 +44,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -112,7 +113,7 @@ import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import im.yunluo7.hikaria.ui.components.CenteredDialog
-import im.yunluo7.hikaria.ui.components.GlassCard
+import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
 import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
@@ -130,6 +131,7 @@ import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Add
 import top.yukonga.miuix.kmp.icon.extended.AddCircle
@@ -145,6 +147,7 @@ import top.yukonga.miuix.kmp.icon.extended.Recent
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Search
 import top.yukonga.miuix.kmp.icon.extended.Settings
+import top.yukonga.miuix.kmp.theme.LocalContentColor
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -157,9 +160,11 @@ private const val PAGE_LOCAL_START = 4
 
 internal const val EMOJI_PANEL_HEIGHT_DP = 310
 internal const val EMOJI_PANEL_BOTTOM_PADDING_DP = 8
+internal const val EMOJI_PANEL_CORNER_RADIUS_DP = 24
 private const val MAX_PICKER_STICKER_DECODE_PX = 240
 private const val MAX_PREVIEW_STICKER_DECODE_PX = 360
 private val StickerCellShape = RoundedCornerShape(10.dp)
+private val EmojiStickerPanelShape = RoundedCornerShape(EMOJI_PANEL_CORNER_RADIUS_DP.dp)
 private val FaceCellShape = RoundedCornerShape(8.dp)
 private val TabCoverShape = RoundedCornerShape(6.dp)
 private val PanelDialogRowShape = RoundedCornerShape(12.dp)
@@ -614,6 +619,7 @@ internal fun EmojiStickerPanel(
     resolveLocalStickerFile: (String, String) -> File?,
     initialTabKey: String = EMOJI_PANEL_TAB_QQ_FACE,
     isVisible: Boolean = true,
+    backdrop: LayerBackdrop? = null,
     panelHeightDp: Float = DEFAULT_EMOJI_PANEL_HEIGHT_DP,
     minHeightDp: Float = MIN_EMOJI_PANEL_HEIGHT_DP,
     maxHeightDp: Float = MAX_EMOJI_PANEL_HEIGHT_DP,
@@ -744,16 +750,19 @@ internal fun EmojiStickerPanel(
     val effectiveMaxHeight = maxHeightDp.coerceAtLeast(minHeightDp)
     val effectivePanelHeightDp = panelHeightDp.coerceIn(minHeightDp, effectiveMaxHeight)
 
-    GlassCard(
+    ComposerGlassSurface(
+        shape = EmojiStickerPanelShape,
+        backdrop = backdrop,
         modifier = Modifier
             .fillMaxWidth()
             .padding(bottom = EMOJI_PANEL_BOTTOM_PADDING_DP.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(effectivePanelHeightDp.dp),
-        ) {
+        CompositionLocalProvider(LocalContentColor provides MiuixTheme.colorScheme.onSurface) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(effectivePanelHeightDp.dp),
+            ) {
             EmojiPanelResizeHandle(
                 onDragDeltaDp = onResizeHeightDeltaDp,
                 onDragFinished = onResizeHeightFinished,
@@ -1131,6 +1140,7 @@ internal fun EmojiStickerPanel(
                     }
                 }
             }
+        }
         }
     }
 
@@ -1865,7 +1875,7 @@ private fun RecentStickersPage(
                             modifier = Modifier
                                 .aspectRatio(1f)
                                 .clip(StickerCellShape)
-                                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.065f))
                                 .combinedClickable(
                                     onClick = { onTapRemote(entry) },
                                     onLongClick = { onLongPressEntry(entry) },
@@ -1909,7 +1919,7 @@ private fun RecentStickersPage(
                             modifier = Modifier
                                 .aspectRatio(1f)
                                 .clip(StickerCellShape)
-                                .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.065f))
                                 .combinedClickable(
                                     onClick = { onTapLocal(entry) },
                                     onLongClick = { onLongPressEntry(entry) },
@@ -1980,7 +1990,7 @@ private fun RemoteStickerGridPage(
                     modifier = Modifier
                         .aspectRatio(1f)
                         .clip(StickerCellShape)
-                        .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                        .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.065f))
                         .combinedClickable(
                             onClick = { onTapSticker(sticker) },
                             onLongClick = { onLongPressSticker(sticker) },
@@ -2086,7 +2096,7 @@ private fun OnboardingImportButton(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 14.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2201,7 +2211,7 @@ private fun LocalStickerPackPage(
                         modifier = Modifier
                             .aspectRatio(1f)
                             .clip(StickerCellShape)
-                            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.065f))
                             .combinedClickable(
                                 onClick = { onTapSticker(entry) },
                                 onLongClick = { onLongPressSticker(entry) },
@@ -2229,7 +2239,7 @@ private fun SmallPackChip(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
@@ -2289,9 +2299,9 @@ private fun AndroidPinChipButton(
             .clip(RoundedCornerShape(10.dp))
             .background(
                 if (pinned) {
-                    MiuixTheme.colorScheme.primaryContainer
+                    MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)
                 } else {
-                    MiuixTheme.colorScheme.surfaceContainerHigh
+                    MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f)
                 },
             )
             .then(
@@ -2335,7 +2345,7 @@ private fun StickerSearchHeader(
         modifier = modifier
             .height(36.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+            .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.08f))
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2395,7 +2405,7 @@ private fun PanelTabButton(
     onClick: () -> Unit,
     content: @Composable (tint: Color) -> Unit,
 ) {
-    val bg = if (selected) MiuixTheme.colorScheme.primaryContainer else Color.Transparent
+    val bg = if (selected) MiuixTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent
     val tint = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onBackgroundVariant
     Box(
         modifier = Modifier

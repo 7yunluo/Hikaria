@@ -22,7 +22,10 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqSuperEmojiLottiePaths
 import im.yunluo7.hikaria.protocol.StandaloneFaceContent
+import im.yunluo7.hikaria.ui.components.GlassPillRenderMode
+import im.yunluo7.hikaria.ui.components.resolveGlassPillRenderMode
 import im.yunluo7.hikaria.ui.screens.EMOJI_PANEL_BOTTOM_PADDING_DP
+import im.yunluo7.hikaria.ui.screens.EMOJI_PANEL_CORNER_RADIUS_DP
 import im.yunluo7.hikaria.ui.screens.EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.ui.screens.computeEffectiveBottomPaddingDp
 import im.yunluo7.hikaria.ui.screens.computeEffectiveMaxEmojiPanelHeightDp
@@ -538,5 +541,58 @@ class EmojiPanelAndSuperEmojiTest {
         assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = true, currentPage = 4, targetPage = 2))
         assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = false, currentPage = 4, targetPage = 4))
         assertFalse(shouldAnimateStickerPanelPage(isPanelVisible = false, currentPage = 0, targetPage = 4))
+    }
+
+    @Test
+    fun glassPillRenderModeSwitchesBetweenLiquidFrostedAndFallback() {
+        assertEquals(
+            GlassPillRenderMode.LIQUID_GLASS,
+            resolveGlassPillRenderMode(
+                liquidGlassEnabled = true,
+                hasBackdrop = true,
+                backdropBlurSupported = true,
+            ),
+        )
+        assertEquals(
+            GlassPillRenderMode.FROSTED_GLASS,
+            resolveGlassPillRenderMode(
+                liquidGlassEnabled = false,
+                hasBackdrop = true,
+                backdropBlurSupported = true,
+            ),
+        )
+        assertEquals(
+            GlassPillRenderMode.SOLID_FALLBACK,
+            resolveGlassPillRenderMode(
+                liquidGlassEnabled = true,
+                hasBackdrop = false,
+                backdropBlurSupported = true,
+            ),
+        )
+        assertEquals(
+            GlassPillRenderMode.SOLID_FALLBACK,
+            resolveGlassPillRenderMode(
+                liquidGlassEnabled = false,
+                hasBackdrop = false,
+                backdropBlurSupported = true,
+            ),
+        )
+        assertEquals(
+            GlassPillRenderMode.SOLID_FALLBACK,
+            resolveGlassPillRenderMode(
+                liquidGlassEnabled = true,
+                hasBackdrop = true,
+                backdropBlurSupported = false,
+            ),
+        )
+        assertEquals(
+            GlassPillRenderMode.SOLID_FALLBACK,
+            resolveGlassPillRenderMode(
+                liquidGlassEnabled = false,
+                hasBackdrop = true,
+                backdropBlurSupported = false,
+            ),
+        )
+        assertEquals(24, EMOJI_PANEL_CORNER_RADIUS_DP)
     }
 }

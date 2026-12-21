@@ -295,6 +295,22 @@ private val GlassPillFrostedLightShadow = Shadow(radius = 8.dp, color = Color.Bl
 internal fun glassFrostedRimBrush(isDark: Boolean): Brush =
     if (isDark) GlassFrostedRimBrushDark else GlassFrostedRimBrushLight
 
+internal enum class GlassPillRenderMode {
+    LIQUID_GLASS,
+    FROSTED_GLASS,
+    SOLID_FALLBACK,
+}
+
+internal fun resolveGlassPillRenderMode(
+    liquidGlassEnabled: Boolean,
+    hasBackdrop: Boolean,
+    backdropBlurSupported: Boolean,
+): GlassPillRenderMode = when {
+    liquidGlassEnabled && hasBackdrop && backdropBlurSupported -> GlassPillRenderMode.LIQUID_GLASS
+    hasBackdrop && backdropBlurSupported -> GlassPillRenderMode.FROSTED_GLASS
+    else -> GlassPillRenderMode.SOLID_FALLBACK
+}
+
 @Composable
 fun Modifier.glassPillSurface(
     shape: Shape,
@@ -305,7 +321,12 @@ fun Modifier.glassPillSurface(
     val isDark = isInDarkTheme()
     val surfaceColor = MiuixTheme.colorScheme.surfaceContainer
     val liquidGlass = LocalLiquidGlass.current
-    val useLiquidGlass = liquidGlass && backdrop != null && LocalBackdropBlurSupported.current
+    val renderMode = resolveGlassPillRenderMode(
+        liquidGlassEnabled = liquidGlass,
+        hasBackdrop = backdrop != null,
+        backdropBlurSupported = LocalBackdropBlurSupported.current,
+    )
+    val useLiquidGlass = renderMode == GlassPillRenderMode.LIQUID_GLASS
     val useDynamicHighlight = useLiquidGlass && !forBridge
     val tilt = rememberTiltState(active = useDynamicHighlight)
     val dynamicHighlight = if (useDynamicHighlight) {
@@ -339,7 +360,7 @@ fun Modifier.glassPillSurface(
         )
         .then(
             when {
-                useLiquidGlass && !forBridge && dynamicHighlight != null -> {
+                useLiquidGlass && !forBridge && dynamicHighlight != null && backdrop != null -> {
                     Modifier.drawBackdrop(
                         backdrop = backdrop,
                         shape = { shape },
@@ -355,7 +376,7 @@ fun Modifier.glassPillSurface(
                         onDrawSurface = { drawRect(liquidFill) },
                     )
                 }
-                useLiquidGlass && forBridge -> {
+                useLiquidGlass && forBridge && backdrop != null -> {
                     Modifier.drawBackdrop(
                         backdrop = backdrop,
                         shape = { shape },
@@ -366,7 +387,7 @@ fun Modifier.glassPillSurface(
                         onDrawSurface = { drawRect(liquidFill) },
                     )
                 }
-                backdrop != null -> {
+                renderMode == GlassPillRenderMode.FROSTED_GLASS && backdrop != null -> {
                     val frostedFill = accentTint
                         ?: if (isDark) surfaceColor.copy(alpha = GLASS_FROSTED_TINT_ALPHA_DARK)
                         else Color.White.copy(alpha = GLASS_FROSTED_TINT_ALPHA_LIGHT)
