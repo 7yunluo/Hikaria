@@ -126,6 +126,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -140,6 +141,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.shadow.Shadow
@@ -229,6 +231,7 @@ import im.yunluo7.hikaria.ui.animation.ComposerDropletVisibility
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionState
 import im.yunluo7.hikaria.ui.animation.DropletAnchorBarController
+import im.yunluo7.hikaria.ui.animation.LocalDropletAnimationEnabled
 import im.yunluo7.hikaria.ui.animation.WarmDropletAdhesionPanelHost
 import im.yunluo7.hikaria.ui.animation.dropletAnchorBar
 import im.yunluo7.hikaria.ui.animation.dropletAnchorButton
@@ -377,6 +380,36 @@ internal fun shouldDeferStickerPanelForIme(
     imeBottomPx: Int,
     navBarBottomPx: Int,
 ): Boolean = imeBottomPx > navBarBottomPx
+
+internal enum class AndroidEmojiPanelAnimationMode {
+    DROPLET_MORPH,
+    BOTTOM_SLIDE,
+}
+
+internal fun resolveAndroidEmojiPanelAnimationMode(
+    dropletAnimationEnabled: Boolean,
+): AndroidEmojiPanelAnimationMode = if (dropletAnimationEnabled) {
+    AndroidEmojiPanelAnimationMode.DROPLET_MORPH
+} else {
+    AndroidEmojiPanelAnimationMode.BOTTOM_SLIDE
+}
+
+internal fun resolveStickerPanelProgress(
+    dropletAnimationEnabled: Boolean,
+    dropletProgress: Float,
+    slideProgress: Float,
+): Float = (if (dropletAnimationEnabled) dropletProgress else slideProgress).coerceIn(0f, 1f)
+
+internal fun computeEmojiPanelSlideTranslationPx(
+    panelHeightPx: Float,
+    progress: Float,
+): Float {
+    if (panelHeightPx <= 0f) return 0f
+    return panelHeightPx * (1f - progress.coerceIn(0f, 1f))
+}
+
+internal fun computeEmojiPanelSlideAlpha(progress: Float): Float =
+    (progress.coerceIn(0f, 1f) * 3.5f).coerceIn(0f, 1f)
 
 internal fun computeStickerPanelListTranslationPx(
     panelTotalHeightPx: Float,
@@ -617,11 +650,13 @@ fun ChatScreen(
     var pendingImeAfterStickerPanel by remember(room.roomId) { mutableStateOf(false) }
     var dismissStickerPanelImmediately by remember(room.roomId) { mutableStateOf(false) }
     var stickerPanelLayoutHeightDp by remember(room.roomId) { mutableStateOf(0.dp) }
+    val dropletAnimationEnabled = LocalDropletAnimationEnabled.current
     val emojiDropletState = rememberDropletAdhesionState(
-        targetOpen = showStickerPanel,
+        targetOpen = showStickerPanel && dropletAnimationEnabled,
         resetKey = room.roomId,
-        dismissImmediately = dismissStickerPanelImmediately,
+        dismissImmediately = dismissStickerPanelImmediately || !dropletAnimationEnabled,
     )
+    val stickerPanelSlideProgress = remember(room.roomId) { Animatable(0f) }
     var isStickerPanelInLayout by remember(room.roomId) { mutableStateOf(false) }
     var isStickerPanelSettledOpen by remember(room.roomId) { mutableStateOf(false) }
     var syncListWithStickerPanel by remember(room.roomId) { mutableStateOf(true) }
@@ -775,22 +810,59 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(room.roomId, showStickerPanel, dismissStickerPanelImmediately) {
-        if (showStickerPanel) {
-            isStickerPanelInLayout = true
-            isStickerPanelSettledOpen = false
-            snapshotFlow { emojiDropletState.isOpen && emojiDropletState.isPanelSettled }
-                .first { it }
-            isStickerPanelSettledOpen = true
+    LaunchedEffect(room.roomId, dropletAnimationEnabled, showStickerPanel, dismissStickerPanelImmediately) {
+        if (dropletAnimationEnabled) {
+            stickerPanelSlideProgress.snapTo(if (showStickerPanel) 1f else 0f)
+            if (showStickerPanel) {
+                isStickerPanelInLayout = true
+                if (isStickerPanelSettledOpen) {
+                    emojiDropletState.snapTo(true)
+                } else {
+                    isStickerPanelSettledOpen = false
+                    snapshotFlow { emojiDropletState.isOpen && emojiDropletState.isPanelSettled }
+                        .first { it }
+                    isStickerPanelSettledOpen = true
+                }
+            } else {
+                isStickerPanelSettledOpen = false
+                if (dismissStickerPanelImmediately) {
+                    emojiDropletState.snapTo(false)
+                    isStickerPanelInLayout = false
+                } else if (isStickerPanelInLayout || emojiDropletState.isVisible) {
+                    snapshotFlow { !emojiDropletState.isOpen && !emojiDropletState.isVisible }
+                        .first { it }
+                    isStickerPanelInLayout = false
+                }
+            }
         } else {
-            isStickerPanelSettledOpen = false
-            if (dismissStickerPanelImmediately) {
-                emojiDropletState.snapTo(false)
-                isStickerPanelInLayout = false
-            } else if (isStickerPanelInLayout || emojiDropletState.isVisible) {
-                snapshotFlow { !emojiDropletState.isOpen && !emojiDropletState.isVisible }
-                    .first { it }
-                isStickerPanelInLayout = false
+            emojiDropletState.snapTo(false)
+            if (showStickerPanel) {
+                isStickerPanelInLayout = true
+                if (isStickerPanelSettledOpen) {
+                    stickerPanelSlideProgress.snapTo(1f)
+                } else {
+                    isStickerPanelSettledOpen = false
+                    if (stickerPanelSlideProgress.value <= 0f) {
+                        withFrameNanos { }
+                    }
+                    stickerPanelSlideProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                    )
+                    isStickerPanelSettledOpen = true
+                }
+            } else {
+                isStickerPanelSettledOpen = false
+                if (dismissStickerPanelImmediately) {
+                    stickerPanelSlideProgress.snapTo(0f)
+                    isStickerPanelInLayout = false
+                } else if (isStickerPanelInLayout || stickerPanelSlideProgress.value > 0f) {
+                    stickerPanelSlideProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 220, easing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)),
+                    )
+                    isStickerPanelInLayout = false
+                }
             }
         }
     }
@@ -2385,7 +2457,11 @@ fun ChatScreen(
                             .graphicsLayer {
                                 translationY = computeStickerPanelListTranslationPx(
                                     panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                                    progress = emojiDropletState.frame.p.coerceIn(0f, 1f),
+                                    progress = resolveStickerPanelProgress(
+                                        dropletAnimationEnabled = dropletAnimationEnabled,
+                                        dropletProgress = emojiDropletState.frame.p,
+                                        slideProgress = stickerPanelSlideProgress.value,
+                                    ),
                                     isInLayout = isStickerPanelInLayout,
                                     isSettledOpen = isStickerPanelSettledOpen,
                                     syncListWithPanel = syncListWithStickerPanel,
@@ -2609,7 +2685,11 @@ fun ChatScreen(
                                 val p = contentReveal.value
                                 val panelShiftY = computeStickerPanelListTranslationPx(
                                     panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                                    progress = emojiDropletState.frame.p.coerceIn(0f, 1f),
+                                    progress = resolveStickerPanelProgress(
+                                        dropletAnimationEnabled = dropletAnimationEnabled,
+                                        dropletProgress = emojiDropletState.frame.p,
+                                        slideProgress = stickerPanelSlideProgress.value,
+                                    ),
                                     isInLayout = isStickerPanelInLayout,
                                     isSettledOpen = isStickerPanelSettledOpen,
                                     syncListWithPanel = syncListWithStickerPanel,
@@ -3394,7 +3474,11 @@ fun ChatScreen(
                     .graphicsLayer {
                         translationY = computeStickerPanelListTranslationPx(
                             panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                            progress = emojiDropletState.frame.p.coerceIn(0f, 1f),
+                            progress = resolveStickerPanelProgress(
+                                dropletAnimationEnabled = dropletAnimationEnabled,
+                                dropletProgress = emojiDropletState.frame.p,
+                                slideProgress = stickerPanelSlideProgress.value,
+                            ),
                             isInLayout = isStickerPanelInLayout,
                             isSettledOpen = isStickerPanelSettledOpen,
                             syncListWithPanel = syncListWithStickerPanel,
@@ -3440,7 +3524,11 @@ fun ChatScreen(
                         .graphicsLayer {
                             translationY = computeStickerPanelListTranslationPx(
                                 panelTotalHeightPx = stickerPanelTotalHeightDp.toPx(),
-                                progress = emojiDropletState.frame.p.coerceIn(0f, 1f),
+                                progress = resolveStickerPanelProgress(
+                                    dropletAnimationEnabled = dropletAnimationEnabled,
+                                    dropletProgress = emojiDropletState.frame.p,
+                                    slideProgress = stickerPanelSlideProgress.value,
+                                ),
                                 isInLayout = isStickerPanelInLayout,
                                 isSettledOpen = isStickerPanelSettledOpen,
                                 syncListWithPanel = syncListWithStickerPanel,
@@ -3737,7 +3825,9 @@ fun ChatScreen(
                     premountStickerPanel = pendingOpenStickerPanel,
                     dismissStickerPanelImmediately = dismissStickerPanelImmediately,
                     stickerPanelActiveIndicator = showStickerPanel || pendingOpenStickerPanel,
+                    dropletAnimationEnabled = dropletAnimationEnabled,
                     emojiDropletState = emojiDropletState,
+                    stickerPanelSlideProgress = stickerPanelSlideProgress,
                     isStickerPanelInLayout = isStickerPanelInLayout,
                     isStickerPanelSettledOpen = isStickerPanelSettledOpen,
                     onToggleStickerPanel = {
@@ -6961,14 +7051,25 @@ private fun WarmAnimatedEmojiPanelHost(
     visible: Boolean,
     premount: Boolean = false,
     dismissImmediately: Boolean = false,
+    dropletAnimationEnabled: Boolean,
     emojiDropletState: DropletAdhesionState,
+    slideProgress: Animatable<Float, *>,
     isInLayout: Boolean,
+    isSettledOpen: Boolean,
     onLayoutHeightChanged: (Dp) -> Unit,
     content: @Composable (isVisible: Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
     val currentOnLayoutHeightChanged by rememberUpdatedState(onLayoutHeightChanged)
-    var lastReportedHeightPx by remember(roomId) { mutableIntStateOf(-1) }
+    val lastReportedHeightPx = remember(roomId) { intArrayOf(-1) }
+    val reportHeightPx: (Int) -> Unit = remember(roomId, density) {
+        { heightPx ->
+            if (lastReportedHeightPx[0] != heightPx) {
+                lastReportedHeightPx[0] = heightPx
+                currentOnLayoutHeightChanged(with(density) { heightPx.toDp() })
+            }
+        }
+    }
     val effectiveInLayout = isInLayout || (visible && !dismissImmediately)
 
     DisposableEffect(roomId) {
@@ -6978,34 +7079,116 @@ private fun WarmAnimatedEmojiPanelHost(
     }
 
     LaunchedEffect(effectiveInLayout) {
-        if (!effectiveInLayout && lastReportedHeightPx != 0) {
-            lastReportedHeightPx = 0
-            currentOnLayoutHeightChanged(0.dp)
+        if (!effectiveInLayout) {
+            reportHeightPx(0)
         }
     }
 
-    // 置于 ComposerInputRowSection (.zIndex(2f)) 后一层，使向下液桥与按钮帽自然藏在真实表情按钮下方
-    WarmDropletAdhesionPanelHost(
-        state = emojiDropletState,
-        resetKey = roomId,
-        premount = premount,
-        dismissImmediately = dismissImmediately && !visible,
-        externalInLayout = effectiveInLayout,
-        anchorPivotX = 0.08f,
-        panelCornerRadius = 24.dp,
-        anchorBelowGap = 8.dp,
-        shadowBleed = 20.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .zIndex(1f),
-        onMeasuredHeightPx = { heightPx ->
-            if (lastReportedHeightPx != heightPx) {
-                lastReportedHeightPx = heightPx
-                currentOnLayoutHeightChanged(with(density) { heightPx.toDp() })
+    if (resolveAndroidEmojiPanelAnimationMode(dropletAnimationEnabled) == AndroidEmojiPanelAnimationMode.DROPLET_MORPH) {
+        // 置于 ComposerInputRowSection (.zIndex(2f)) 后一层，使向下液桥与按钮帽自然藏在真实表情按钮下方
+        WarmDropletAdhesionPanelHost(
+            state = emojiDropletState,
+            resetKey = roomId,
+            premount = premount,
+            dismissImmediately = dismissImmediately && !visible,
+            externalInLayout = effectiveInLayout,
+            anchorPivotX = 0.08f,
+            panelCornerRadius = 24.dp,
+            anchorBelowGap = 8.dp,
+            shadowBleed = 20.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .zIndex(1f),
+            onMeasuredHeightPx = reportHeightPx,
+            content = content,
+        )
+        return
+    }
+
+    var hasMounted by remember(roomId) { mutableStateOf(visible || premount || isInLayout) }
+    val effectiveMounted = hasMounted || visible || premount || isInLayout
+    SideEffect {
+        if ((visible || premount || isInLayout) && !hasMounted) {
+            hasMounted = true
+        }
+    }
+
+    if (effectiveMounted) {
+        Layout(
+            modifier = Modifier
+                .fillMaxWidth()
+                .zIndex(1f)
+                .onSizeChanged { size ->
+                    reportHeightPx(if (effectiveInLayout) size.height else 0)
+                },
+            content = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (!isSettledOpen) {
+                                Modifier.drawWithContent {
+                                    val bleedPx = 24.dp.toPx()
+                                    clipRect(
+                                        left = -bleedPx,
+                                        top = -bleedPx,
+                                        right = size.width + bleedPx,
+                                        bottom = size.height,
+                                    ) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val p = slideProgress.value.coerceIn(0f, 1f)
+                                translationY = computeEmojiPanelSlideTranslationPx(
+                                    panelHeightPx = size.height,
+                                    progress = p,
+                                )
+                                alpha = computeEmojiPanelSlideAlpha(progress = p)
+                            }
+                            .then(
+                                if (visible) {
+                                    Modifier
+                                } else {
+                                    Modifier.pointerInput(Unit) {
+                                        awaitPointerEventScope {
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                                },
+                            ),
+                    ) {
+                        content(visible)
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            if (!effectiveInLayout) {
+                layout(0, 0) {}
+            } else {
+                val measurable = measurables.firstOrNull()
+                if (measurable == null) {
+                    layout(0, 0) {}
+                } else {
+                    val placeable = measurable.measure(constraints)
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
             }
-        },
-        content = content,
-    )
+        }
+    }
 }
 
 internal fun computeAndroidBottomOffset(hasLoadNewerRow: Boolean): Int =
@@ -7032,7 +7215,9 @@ private fun ChatComposer(
     premountStickerPanel: Boolean = false,
     dismissStickerPanelImmediately: Boolean = false,
     stickerPanelActiveIndicator: Boolean = showStickerPanel,
+    dropletAnimationEnabled: Boolean,
     emojiDropletState: DropletAdhesionState,
+    stickerPanelSlideProgress: Animatable<Float, *>,
     isStickerPanelInLayout: Boolean,
     isStickerPanelSettledOpen: Boolean,
     onToggleStickerPanel: () -> Unit,
@@ -7087,8 +7272,12 @@ private fun ChatComposer(
                 .fillMaxWidth()
                 .graphicsLayer {
                     translationY = if (isStickerPanelInLayout && !isStickerPanelSettledOpen) {
-                        (emojiPanelHeightDp + EMOJI_PANEL_BOTTOM_PADDING_DP).dp.toPx() *
-                            (1f - emojiDropletState.frame.p.coerceIn(0f, 1f))
+                        val p = resolveStickerPanelProgress(
+                            dropletAnimationEnabled = dropletAnimationEnabled,
+                            dropletProgress = emojiDropletState.frame.p,
+                            slideProgress = stickerPanelSlideProgress.value,
+                        )
+                        (emojiPanelHeightDp + EMOJI_PANEL_BOTTOM_PADDING_DP).dp.toPx() * (1f - p)
                     } else {
                         0f
                     }
@@ -7143,8 +7332,11 @@ private fun ChatComposer(
             showStickerPanel = showStickerPanel,
             premountStickerPanel = premountStickerPanel,
             dismissStickerPanelImmediately = dismissStickerPanelImmediately,
+            dropletAnimationEnabled = dropletAnimationEnabled,
             emojiDropletState = emojiDropletState,
+            stickerPanelSlideProgress = stickerPanelSlideProgress,
             isStickerPanelInLayout = isStickerPanelInLayout,
+            isStickerPanelSettledOpen = isStickerPanelSettledOpen,
             onStickerPanelLayoutHeightChanged = onStickerPanelLayoutHeightChanged,
             emojiPanelHeightDp = emojiPanelHeightDp,
             minEmojiPanelHeightDp = minEmojiPanelHeightDp,
@@ -7799,8 +7991,11 @@ private fun ComposerStickerPanelSection(
     showStickerPanel: Boolean,
     premountStickerPanel: Boolean,
     dismissStickerPanelImmediately: Boolean,
+    dropletAnimationEnabled: Boolean,
     emojiDropletState: DropletAdhesionState,
+    stickerPanelSlideProgress: Animatable<Float, *>,
     isStickerPanelInLayout: Boolean,
+    isStickerPanelSettledOpen: Boolean,
     onStickerPanelLayoutHeightChanged: (Dp) -> Unit,
     emojiPanelHeightDp: Float,
     minEmojiPanelHeightDp: Float,
@@ -7817,8 +8012,11 @@ private fun ComposerStickerPanelSection(
         visible = showStickerPanel,
         premount = premountStickerPanel,
         dismissImmediately = dismissStickerPanelImmediately,
+        dropletAnimationEnabled = dropletAnimationEnabled,
         emojiDropletState = emojiDropletState,
+        slideProgress = stickerPanelSlideProgress,
         isInLayout = isStickerPanelInLayout,
+        isSettledOpen = isStickerPanelSettledOpen,
         onLayoutHeightChanged = onStickerPanelLayoutHeightChanged,
     ) { panelVisible ->
         val isEmojiPanelPinned by remember(store) {
@@ -8691,6 +8889,12 @@ private fun ComposerInputRowSection(
                         val iconModifier = Modifier
                             .size(22.dp)
                             .graphicsLayer {
+                                if (!emojiDropletState.dropletEnabled) {
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    rotationZ = 0f
+                                    return@graphicsLayer
+                                }
                                 val snap = emojiDropletState.frame
                                 val sc = 1f + snap.p.coerceIn(0f, 1f) * 0.05f
                                 scaleX = sc

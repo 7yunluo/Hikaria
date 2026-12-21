@@ -24,15 +24,20 @@ import im.yunluo7.hikaria.protocol.QqSuperEmojiLottiePaths
 import im.yunluo7.hikaria.protocol.StandaloneFaceContent
 import im.yunluo7.hikaria.ui.components.GlassPillRenderMode
 import im.yunluo7.hikaria.ui.components.resolveGlassPillRenderMode
+import im.yunluo7.hikaria.ui.screens.AndroidEmojiPanelAnimationMode
 import im.yunluo7.hikaria.ui.screens.EMOJI_PANEL_BOTTOM_PADDING_DP
 import im.yunluo7.hikaria.ui.screens.EMOJI_PANEL_CORNER_RADIUS_DP
 import im.yunluo7.hikaria.ui.screens.EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.ui.screens.computeEffectiveBottomPaddingDp
 import im.yunluo7.hikaria.ui.screens.computeEffectiveMaxEmojiPanelHeightDp
+import im.yunluo7.hikaria.ui.screens.computeEmojiPanelSlideAlpha
+import im.yunluo7.hikaria.ui.screens.computeEmojiPanelSlideTranslationPx
 import im.yunluo7.hikaria.ui.screens.computeStickerPanelListTranslationPx
 import im.yunluo7.hikaria.ui.screens.encodeEmojiPanelTabKey
+import im.yunluo7.hikaria.ui.screens.resolveAndroidEmojiPanelAnimationMode
 import im.yunluo7.hikaria.ui.screens.resolveEmojiPanelPage
 import im.yunluo7.hikaria.ui.screens.resolveStickerPanelBottomSpace
+import im.yunluo7.hikaria.ui.screens.resolveStickerPanelProgress
 import im.yunluo7.hikaria.ui.screens.shouldAnimateStickerPanelPage
 import im.yunluo7.hikaria.ui.screens.shouldAutoCloseEmojiPanelAfterSend
 import im.yunluo7.hikaria.ui.screens.shouldDeferStickerPanelForIme
@@ -594,5 +599,57 @@ class EmojiPanelAndSuperEmojiTest {
             ),
         )
         assertEquals(24, EMOJI_PANEL_CORNER_RADIUS_DP)
+    }
+
+    @Test
+    fun androidEmojiPanelFallsBackToBottomSlideWhenDropletDisabled() {
+        assertEquals(
+            AndroidEmojiPanelAnimationMode.DROPLET_MORPH,
+            resolveAndroidEmojiPanelAnimationMode(dropletAnimationEnabled = true),
+        )
+        assertEquals(
+            AndroidEmojiPanelAnimationMode.BOTTOM_SLIDE,
+            resolveAndroidEmojiPanelAnimationMode(dropletAnimationEnabled = false),
+        )
+
+        assertEquals(
+            0.72f,
+            resolveStickerPanelProgress(
+                dropletAnimationEnabled = true,
+                dropletProgress = 0.72f,
+                slideProgress = 0.15f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            0.45f,
+            resolveStickerPanelProgress(
+                dropletAnimationEnabled = false,
+                dropletProgress = 0.90f,
+                slideProgress = 0.45f,
+            ),
+            0.001f,
+        )
+        assertEquals(
+            1f,
+            resolveStickerPanelProgress(
+                dropletAnimationEnabled = true,
+                dropletProgress = 1.08f,
+                slideProgress = 0f,
+            ),
+            0.001f,
+        )
+
+        // Slide-up geometry: starts fully tucked below bottom edge (heightPx), lands at 0f
+        assertEquals(900f, computeEmojiPanelSlideTranslationPx(900f, 0f), 0.01f)
+        assertEquals(450f, computeEmojiPanelSlideTranslationPx(900f, 0.5f), 0.01f)
+        assertEquals(0f, computeEmojiPanelSlideTranslationPx(900f, 1f), 0.01f)
+        assertEquals(0f, computeEmojiPanelSlideTranslationPx(0f, 0.3f), 0.01f)
+
+        // Slide-up alpha ramps in early and clamps cleanly to [0, 1]
+        assertEquals(0f, computeEmojiPanelSlideAlpha(0f), 0.001f)
+        assertEquals(0.35f, computeEmojiPanelSlideAlpha(0.1f), 0.001f)
+        assertEquals(1f, computeEmojiPanelSlideAlpha(0.5f), 0.001f)
+        assertEquals(1f, computeEmojiPanelSlideAlpha(1f), 0.001f)
     }
 }
