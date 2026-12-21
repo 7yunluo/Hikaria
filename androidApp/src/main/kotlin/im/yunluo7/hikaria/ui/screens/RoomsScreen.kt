@@ -439,15 +439,8 @@ fun RoomsScreen(
             p != null && p.active && p.syncedMessages > 0
         }
     }
-    val showVoicePinnedSection = store.supportsVoiceCall && voiceState != null && run {
-        val activePhase = voiceState.phase
-        val hasActiveLocal = activePhase != VoiceCallPhase.IDLE && activePhase != VoiceCallPhase.ENDED
-        val activeLocalGroupCode = if (hasActiveLocal && voiceState.callKind == VoiceCallKind.GROUP) voiceState.groupCode else 0L
-        val hasOngoingOthers = voiceState.groupCallStatuses.values.any {
-            it.active && it.memberCount > 0 && it.groupCode != activeLocalGroupCode
-        }
-        hasActiveLocal || hasOngoingOthers
-    }
+    val showVoicePinnedSection = store.supportsVoiceCall && voiceState != null &&
+        voiceState.phase != VoiceCallPhase.IDLE && voiceState.phase != VoiceCallPhase.ENDED
     // !isSearchMode && entries.isNotEmpty() 时：search(0), [qq_offline_banner], [history_sync_banner], filters, [voice_pinned_section], rooms_top_spacer
     val entryStartLazyIndex = computeRoomsEntryStartLazyIndex(
         showQqOfflineBanner = showQqOfflineBanner,
@@ -746,8 +739,6 @@ fun RoomsScreen(
         }
 
         if (showVoicePinnedSection && voiceState != null) {
-            val activePhase = voiceState.phase
-            val hasActiveLocal = activePhase != VoiceCallPhase.IDLE && activePhase != VoiceCallPhase.ENDED
             item(key = "voice_pinned_section", contentType = "voice_pinned") {
                 VoiceRoomsPinnedSection(
                     state = voiceState,
@@ -755,14 +746,6 @@ fun RoomsScreen(
                         store.rooms.firstOrNull { it.roomId == rid }?.roomName.orEmpty()
                     },
                     onExpandActiveCall = { store.voiceCallController?.expandFromFloating() },
-                    onOpenGroupRoom = { groupCode -> onOpenRoom(-groupCode) },
-                    onJoinGroup = { groupCode, groupName ->
-                        if (hasActiveLocal) {
-                            store.switchToGroupVoiceCall(-groupCode, groupName)
-                        } else {
-                            store.joinGroupVoiceCall(-groupCode, groupName)
-                        }
-                    },
                     avatarContent = { id, name, isGroup ->
                         ChatAvatar(
                             id = id,

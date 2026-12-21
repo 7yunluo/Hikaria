@@ -46,26 +46,19 @@ import im.yunluo7.hikaria.model.formatCallDuration
 
 /**
  * Inline pinned section rendered directly below the conversation search bar and above pinned rooms.
- * Displays the user's current active voice call (private or group) and any other groups with
- * ongoing voice calls so they can be opened or joined with one tap. Takes zero height when idle.
+ * Displays only the user's current active voice call (private or group) so unjoined ongoing group
+ * calls never flood the top of the chat list. Takes zero height when idle.
  */
 @Composable
 fun VoiceRoomsPinnedSection(
     state: VoiceCallUiState,
     resolveRoomName: (roomId: Long) -> String,
     onExpandActiveCall: () -> Unit,
-    onOpenGroupRoom: (groupCode: Long) -> Unit,
-    onJoinGroup: (groupCode: Long, groupName: String) -> Unit,
     avatarContent: @Composable (id: Long, name: String, isGroup: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val hasActiveLocal = state.phase != VoiceCallPhase.IDLE && state.phase != VoiceCallPhase.ENDED
-    val activeLocalGroupCode = if (hasActiveLocal && state.callKind == VoiceCallKind.GROUP) state.groupCode else 0L
-    val ongoingOthers = state.groupCallStatuses.values
-        .filter { it.active && it.memberCount > 0 && it.groupCode != activeLocalGroupCode }
-        .sortedBy { it.groupCode }
-
-    if (!hasActiveLocal && ongoingOthers.isEmpty()) {
+    if (!hasActiveLocal) {
         return
     }
 
@@ -84,59 +77,39 @@ fun VoiceRoomsPinnedSection(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (hasActiveLocal) {
-            val isGroup = state.callKind == VoiceCallKind.GROUP
-            val avatarId = if (isGroup) -state.groupCode else state.peerUin
-            val displayName = state.peerName.ifBlank {
-                resolveRoomName(avatarId).ifBlank { if (isGroup) state.groupCode.toString() else state.peerUin.toString() }
-            }
-            val groupCount = maxOf(
-                state.participants.size,
-                state.groupCallStatuses[state.groupCode]?.memberCount ?: 0,
-                1,
-            )
-            val subtitle = when {
-                isGroup && state.phase == VoiceCallPhase.ACTIVE ->
-                    "群语音中 · $groupCount 人 · ${formatCallDuration(state.elapsedSeconds)}"
-                isGroup ->
-                    "群语音 · ${state.statusText.ifBlank { "连接中" }}"
-                state.phase == VoiceCallPhase.ACTIVE ->
-                    "语音通话中 · ${formatCallDuration(state.elapsedSeconds)}"
-                else ->
-                    state.statusText.ifBlank { "语音通话" }
-            }
-            PinnedVoiceCard(
-                id = avatarId,
-                name = displayName,
-                subtitle = subtitle,
-                isGroup = isGroup,
-                actionLabel = "回到通话",
-                accentGradient = listOf(Color(0xEE0B8D73), Color(0xEE139D85), Color(0xEE2382DA)),
-                actionTextColor = Color(0xFF0A6F5A),
-                pulse = pulse,
-                onCardClick = onExpandActiveCall,
-                onActionClick = onExpandActiveCall,
-                avatarContent = avatarContent,
-            )
+        val isGroup = state.callKind == VoiceCallKind.GROUP
+        val avatarId = if (isGroup) -state.groupCode else state.peerUin
+        val displayName = state.peerName.ifBlank {
+            resolveRoomName(avatarId).ifBlank { if (isGroup) state.groupCode.toString() else state.peerUin.toString() }
         }
-
-        ongoingOthers.forEach { status ->
-            val roomId = -status.groupCode
-            val resolvedName = resolveRoomName(roomId).ifBlank { status.groupCode.toString() }
-            PinnedVoiceCard(
-                id = roomId,
-                name = resolvedName,
-                subtitle = "${status.memberCount} 人正在群语音",
-                isGroup = true,
-                actionLabel = "加入",
-                accentGradient = listOf(Color(0xE61B5FB8), Color(0xE62684D9), Color(0xE60F9C84)),
-                actionTextColor = Color(0xFF1553A3),
-                pulse = pulse,
-                onCardClick = { onOpenGroupRoom(status.groupCode) },
-                onActionClick = { onJoinGroup(status.groupCode, resolvedName) },
-                avatarContent = avatarContent,
-            )
+        val groupCount = maxOf(
+            state.participants.size,
+            state.groupCallStatuses[state.groupCode]?.memberCount ?: 0,
+            1,
+        )
+        val subtitle = when {
+            isGroup && state.isMediaReady ->
+                "群语音中 · $groupCount 人 · ${formatCallDuration(state.elapsedSeconds)}"
+            isGroup ->
+                "群语音 · ${state.statusText.ifBlank { "正在连接语音媒体…" }}"
+            state.isMediaReady ->
+                "语音通话中 · ${formatCallDuration(state.elapsedSeconds)}"
+            else ->
+                state.statusText.ifBlank { "正在建立语音媒体…" }
         }
+        PinnedVoiceCard(
+            id = avatarId,
+            name = displayName,
+            subtitle = subtitle,
+            isGroup = isGroup,
+            actionLabel = "回到通话",
+            accentGradient = listOf(Color(0xEE0B8D73), Color(0xEE139D85), Color(0xEE2382DA)),
+            actionTextColor = Color(0xFF0A6F5A),
+            pulse = pulse,
+            onCardClick = onExpandActiveCall,
+            onActionClick = onExpandActiveCall,
+            avatarContent = avatarContent,
+        )
     }
 }
 

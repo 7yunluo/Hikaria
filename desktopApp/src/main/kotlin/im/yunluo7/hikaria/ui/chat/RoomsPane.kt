@@ -436,31 +436,26 @@ fun WindowScope.RoomsPane(
 
                     if (store.supportsVoiceCall) {
                         val pinnedVoiceState by store.voiceCallController.state.collectAsState()
-                        VoiceRoomsPinnedSection(
-                            state = pinnedVoiceState,
-                            resolveRoomName = { rid ->
-                                store.rooms.firstOrNull { it.roomId == rid }?.roomName.orEmpty()
-                            },
-                            onExpandActiveCall = { store.voiceCallController.expandFromFloating() },
-                            onOpenGroupRoom = { groupCode -> store.openRoom(-groupCode) },
-                            onJoinGroup = { groupCode, groupName ->
-                                val activePhase = pinnedVoiceState.phase
-                                if (activePhase != VoiceCallPhase.IDLE && activePhase != VoiceCallPhase.ENDED) {
-                                    store.switchToGroupVoiceCall(-groupCode, groupName)
-                                } else {
-                                    store.joinGroupVoiceCall(-groupCode, groupName)
-                                }
-                            },
-                            avatarContent = { id, name, isGroup ->
-                                ChatAvatar(
-                                    id = id,
-                                    name = name,
-                                    isGroup = isGroup,
-                                    size = 32.dp,
-                                )
-                            },
-                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-                        )
+                        val hasActiveLocalVoice = pinnedVoiceState.phase != VoiceCallPhase.IDLE &&
+                            pinnedVoiceState.phase != VoiceCallPhase.ENDED
+                        if (hasActiveLocalVoice) {
+                            VoiceRoomsPinnedSection(
+                                state = pinnedVoiceState,
+                                resolveRoomName = { rid ->
+                                    store.rooms.firstOrNull { it.roomId == rid }?.roomName.orEmpty()
+                                },
+                                onExpandActiveCall = { store.voiceCallController.expandFromFloating() },
+                                avatarContent = { id, name, isGroup ->
+                                    ChatAvatar(
+                                        id = id,
+                                        name = name,
+                                        isGroup = isGroup,
+                                        size = 32.dp,
+                                    )
+                                },
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
