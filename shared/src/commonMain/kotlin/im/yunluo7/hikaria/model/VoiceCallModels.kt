@@ -173,6 +173,9 @@ data class VoiceCallUiState(
     val errorMessage: String? = null,
     val sidecarStatus: VoiceSidecarStatus = VoiceSidecarStatus(),
     val loginQrBase64: String? = null,
+    val loginQrVisible: Boolean = false,
+    val loginQrLoading: Boolean = false,
+    val loginQrError: String? = null,
     val participants: List<VoiceGroupParticipant> = emptyList(),
     val groupCallStatuses: Map<Long, VoiceGroupCallStatus> = emptyMap(),
 ) {

@@ -94,6 +94,8 @@ class VoiceCallController(
     private var mediaJob: Job? = null
     private var mediaWatchdogJob: Job? = null
     private var iceFailureJob: Job? = null
+    private var qrFetchJob: Job? = null
+    private var loginQrPromptDismissed = false
     private var activeMediaCallId: String? = null
     private val pendingIce = ArrayList<VoiceSignalMessage>()
     private var remoteAnswerApplied = false
@@ -129,11 +131,94 @@ class VoiceCallController(
     }
 
     fun updateSidecarStatus(status: VoiceSidecarStatus) {
+        var shouldAutoFetchQr = false
         _state.update { current ->
             val nextGroups = status.groupCallStatuses
                 .filter { it.active && it.memberCount > 0 }
                 .associateBy { it.groupCode }
-            current.copy(sidecarStatus = status, groupCallStatuses = nextGroups)
+            if (status.ntqqLoggedIn) {
+                loginQrPromptDismissed = false
+                qrFetchJob?.cancel()
+                qrFetchJob = null
+                current.copy(
+                    sidecarStatus = status,
+                    groupCallStatuses = nextGroups,
+                    loginQrBase64 = null,
+                    loginQrVisible = false,
+                    loginQrLoading = false,
+                    loginQrError = null,
+                )
+            } else {
+                if (!status.enabled || !status.connected) {
+                    loginQrPromptDismissed = false
+                } else if (!loginQrPromptDismissed && !current.loginQrVisible && current.phase == VoiceCallPhase.IDLE) {
+                    shouldAutoFetchQr = true
+                }
+                current.copy(sidecarStatus = status, groupCallStatuses = nextGroups)
+            }
+        }
+        if (shouldAutoFetchQr) {
+            requestLoginQr()
+        }
+    }
+
+    fun requestLoginQr() {
+        loginQrPromptDismissed = false
+        qrFetchJob?.cancel()
+        _state.update {
+            it.copy(
+                loginQrVisible = true,
+                loginQrLoading = true,
+                loginQrError = null,
+            )
+        }
+        qrFetchJob = scope.launch {
+            val result = try {
+                Result.success(transport.getLoginQr())
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Throwable) {
+                Result.failure(error)
+            }
+            if (result.isFailure) {
+                val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "未知错误"
+                _state.update {
+                    it.copy(
+                        loginQrLoading = false,
+                        loginQrError = "获取二维码失败：$msg",
+                    )
+                }
+                return@launch
+            }
+            val (loggedIn, qr) = result.getOrThrow()
+            if (loggedIn) {
+                _state.update {
+                    it.copy(
+                        loginQrBase64 = null,
+                        loginQrVisible = false,
+                        loginQrLoading = false,
+                        loginQrError = null,
+                    )
+                }
+                refreshStatus()
+            } else if (!qr.isNullOrBlank()) {
+                _state.update {
+                    it.copy(
+                        loginQrBase64 = qr,
+                        loginQrVisible = true,
+                        loginQrLoading = false,
+                        loginQrError = null,
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        loginQrVisible = true,
+                        loginQrLoading = false,
+                        loginQrError = "暂时无法获取二维码，请点击刷新重试",
+                    )
+                }
+            }
         }
     }
 
@@ -280,6 +365,9 @@ class VoiceCallController(
                                 statusText = "语音 Sidecar 需要扫码登录",
                                 errorMessage = errMsg,
                                 loginQrBase64 = qr,
+                                loginQrVisible = true,
+                                loginQrLoading = false,
+                                loginQrError = if (qr.isNullOrBlank()) "暂时无法获取二维码，请点击刷新重试" else null,
                             )
                         } else {
                             it
@@ -376,6 +464,9 @@ class VoiceCallController(
                                 statusText = "语音 Sidecar 需要扫码登录",
                                 errorMessage = errMsg,
                                 loginQrBase64 = qr,
+                                loginQrVisible = true,
+                                loginQrLoading = false,
+                                loginQrError = if (qr.isNullOrBlank()) "暂时无法获取二维码，请点击刷新重试" else null,
                             )
                         } else {
                             it
@@ -647,8 +738,21 @@ class VoiceCallController(
     }
 
     fun dismissQrOverlay() {
-        _state.update { it.copy(loginQrBase64 = null) }
-        if (_state.value.phase == VoiceCallPhase.DIALING && _state.value.callId.isEmpty()) {
+        loginQrPromptDismissed = true
+        qrFetchJob?.cancel()
+        qrFetchJob = null
+        _state.update {
+            it.copy(
+                loginQrBase64 = null,
+                loginQrVisible = false,
+                loginQrLoading = false,
+                loginQrError = null,
+            )
+        }
+        val current = _state.value
+        if ((current.phase == VoiceCallPhase.DIALING || current.phase == VoiceCallPhase.CONNECTING) &&
+            current.callId.isEmpty()
+        ) {
             finishCallLocally("已取消")
         }
     }

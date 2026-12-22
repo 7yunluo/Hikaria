@@ -55,6 +55,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import im.yunluo7.hikaria.data.VoiceCallController
 import im.yunluo7.hikaria.model.VoiceCallKind
@@ -65,6 +67,7 @@ import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.voice.VoiceCallScreenContent
 import im.yunluo7.hikaria.ui.voice.VoiceFloatingPill
 import im.yunluo7.hikaria.ui.voice.VoiceGroupCallContent
+import im.yunluo7.hikaria.ui.voice.VoiceLoginQrCard
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -149,6 +152,41 @@ fun AndroidVoiceCallHost(
     val isVisible = state.phase != VoiceCallPhase.IDLE
     val showFull = isVisible && state.presentationMode == VoicePresentationMode.FULL
     val showFloating = isVisible && state.presentationMode == VoicePresentationMode.FLOATING
+    val qrRenderer: @Composable (String) -> Unit = { b64 ->
+        val bmp = remember(b64) {
+            runCatching {
+                val bytes = Base64.decode(b64.substringAfter("base64,"), Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = "语音 Sidecar 登录二维码",
+                modifier = Modifier
+                    .size(192.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White)
+                    .padding(6.dp),
+            )
+        }
+    }
+
+    if (!isVisible && state.loginQrVisible) {
+        Dialog(
+            onDismissRequest = { controller.dismissQrOverlay() },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            VoiceLoginQrCard(
+                qrBase64 = state.loginQrBase64,
+                isLoading = state.loginQrLoading,
+                errorMessage = state.loginQrError,
+                onRefresh = { controller.requestLoginQr() },
+                onDismiss = { controller.dismissQrOverlay() },
+                qrContent = qrRenderer,
+            )
+        }
+    }
 
     if (showFull) {
         BackHandler {
@@ -163,25 +201,6 @@ fun AndroidVoiceCallHost(
             exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f, animationSpec = tween(180)),
         ) {
             val sysInsets = WindowInsets.systemBars.asPaddingValues()
-            val qrRenderer: @Composable (String) -> Unit = { b64 ->
-                val bmp = remember(b64) {
-                    runCatching {
-                        val bytes = Base64.decode(b64.substringAfter("base64,"), Base64.DEFAULT)
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                    }.getOrNull()
-                }
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = "NTQQ 登录二维码",
-                        modifier = Modifier
-                            .size(192.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color.White)
-                            .padding(6.dp),
-                    )
-                }
-            }
             if (state.callKind == VoiceCallKind.GROUP) {
                 VoiceGroupCallContent(
                     state = state,

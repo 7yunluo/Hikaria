@@ -33,6 +33,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -621,6 +622,87 @@ class VoiceCallControllerTest {
         assertEquals("speaker-1", media.selectedOutputId)
         assertEquals("real-mic", controller.state.value.selectedInputId)
         assertEquals("speaker-1", controller.state.value.selectedOutputId)
+        scope.cancel()
+    }
+
+    @Test
+    fun updateSidecarStatusLoggedOutAutoShowsQrAndDismissPreventsImmediateRepopup() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport()
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            endedDismissDelayMs = 0L,
+            mediaConnectTimeoutMs = 0L,
+        )
+
+        val loggedOut = VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = false)
+        controller.updateSidecarStatus(loggedOut)
+
+        assertEquals(true, controller.state.value.loginQrVisible)
+        assertEquals("base64qr", controller.state.value.loginQrBase64)
+        assertEquals(false, controller.state.value.loginQrLoading)
+        assertNull(controller.state.value.loginQrError)
+
+        controller.dismissQrOverlay()
+        assertEquals(false, controller.state.value.loginQrVisible)
+        assertNull(controller.state.value.loginQrBase64)
+
+        // Duplicate logged-out status should not nag the user again.
+        controller.updateSidecarStatus(loggedOut)
+        assertEquals(false, controller.state.value.loginQrVisible)
+        scope.cancel()
+    }
+
+    @Test
+    fun updateSidecarStatusLoggedInClearsQrPopup() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport()
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            endedDismissDelayMs = 0L,
+            mediaConnectTimeoutMs = 0L,
+        )
+
+        controller.updateSidecarStatus(VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = false))
+        assertEquals(true, controller.state.value.loginQrVisible)
+        assertEquals("base64qr", controller.state.value.loginQrBase64)
+
+        controller.updateSidecarStatus(VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = true))
+        assertEquals(false, controller.state.value.loginQrVisible)
+        assertNull(controller.state.value.loginQrBase64)
+        assertEquals(false, controller.state.value.loginQrLoading)
+        assertNull(controller.state.value.loginQrError)
+        scope.cancel()
+    }
+
+    @Test
+    fun requestLoginQrHandlesMissingQrWithError() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport().apply {
+            loginQrGate = CompletableDeferred<Pair<Boolean, String?>>().apply {
+                complete(false to null)
+            }
+        }
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            endedDismissDelayMs = 0L,
+            mediaConnectTimeoutMs = 0L,
+        )
+
+        controller.requestLoginQr()
+        assertEquals(true, controller.state.value.loginQrVisible)
+        assertNull(controller.state.value.loginQrBase64)
+        assertEquals(false, controller.state.value.loginQrLoading)
+        assertTrue(!controller.state.value.loginQrError.isNullOrBlank())
         scope.cancel()
     }
 }

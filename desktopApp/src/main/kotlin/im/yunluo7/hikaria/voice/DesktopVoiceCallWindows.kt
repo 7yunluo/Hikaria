@@ -38,6 +38,7 @@ import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.voice.VoiceCallScreenContent
 import im.yunluo7.hikaria.ui.voice.VoiceFloatingPill
 import im.yunluo7.hikaria.ui.voice.VoiceGroupCallContent
+import im.yunluo7.hikaria.ui.voice.VoiceLoginQrCard
 import java.io.ByteArrayInputStream
 import java.util.Base64
 import javax.imageio.ImageIO
@@ -53,7 +54,63 @@ fun ApplicationScope.DesktopVoiceCallWindows(
     resolveGroupMemberName: (groupCode: Long, uin: Long) -> String? = { _, _ -> null },
 ) {
     val state by controller.state.collectAsState()
-    if (state.phase == VoiceCallPhase.IDLE) return
+    val qrRenderer: @Composable (String) -> Unit = { b64 ->
+        val bitmap = remember(b64) {
+            runCatching {
+                val raw = Base64.getDecoder().decode(b64.substringAfter("base64,"))
+                ImageIO.read(ByteArrayInputStream(raw))?.toComposeImageBitmap()
+            }.getOrNull()
+        }
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = "语音 Sidecar 登录二维码",
+                modifier = Modifier
+                    .size(188.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White)
+                    .padding(6.dp),
+            )
+        }
+    }
+
+    if (state.phase == VoiceCallPhase.IDLE) {
+        if (state.loginQrVisible) {
+            val qrWindowState = rememberWindowState(
+                size = DpSize(width = 356.dp, height = 408.dp),
+                position = WindowPosition(Alignment.Center),
+            )
+            Window(
+                onCloseRequest = { controller.dismissQrOverlay() },
+                state = qrWindowState,
+                undecorated = true,
+                transparent = true,
+                resizable = false,
+                alwaysOnTop = true,
+                title = "语音 Sidecar 登录",
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WindowDraggableArea {
+                        VoiceLoginQrCard(
+                            qrBase64 = state.loginQrBase64,
+                            isLoading = state.loginQrLoading,
+                            errorMessage = state.loginQrError,
+                            onRefresh = { controller.requestLoginQr() },
+                            onDismiss = { controller.dismissQrOverlay() },
+                            qrContent = qrRenderer,
+                            modifier = Modifier.shadow(16.dp, RoundedCornerShape(22.dp)),
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
 
     val isGroup = state.callKind == VoiceCallKind.GROUP
     val fullWindowState = rememberWindowState(
@@ -92,25 +149,6 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                     ),
             ) {
                 WindowDraggableArea(modifier = Modifier.fillMaxSize()) {
-                    val qrRenderer: @Composable (String) -> Unit = { b64 ->
-                        val bitmap = remember(b64) {
-                            runCatching {
-                                val raw = Base64.getDecoder().decode(b64.substringAfter("base64,"))
-                                ImageIO.read(ByteArrayInputStream(raw))?.toComposeImageBitmap()
-                            }.getOrNull()
-                        }
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap,
-                                contentDescription = "NTQQ 登录二维码",
-                                modifier = Modifier
-                                    .size(188.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White)
-                                    .padding(6.dp),
-                            )
-                        }
-                    }
                     if (isGroup) {
                         VoiceGroupCallContent(
                             state = state,
