@@ -38,6 +38,7 @@ import javax.imageio.ImageIO
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 import org.jetbrains.skia.EncodedImageFormat
+import org.jetbrains.skia.FontMgr
 import org.jetbrains.skia.Image as SkiaImage
 
 data class ClipboardImagePayload(
@@ -1157,17 +1158,32 @@ except Exception:
     @Volatile
     private var cachedSystemFontFamilies: List<String>? = null
 
+    internal fun normalizeFontFamilyNames(rawNames: Sequence<String?>): List<String> =
+        rawNames
+            .mapNotNull { it?.trim()?.takeIf(String::isNotEmpty) }
+            .distinct()
+            .sorted()
+            .toList()
+
     fun listSystemFontFamilies(): List<String> {
         cachedSystemFontFamilies?.let { return it }
-        val loaded = runCatching {
-            java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
-                .availableFontFamilyNames
-                .asSequence()
-                .filter { it.isNotBlank() }
-                .distinct()
-                .sorted()
-                .toList()
+        // 优先使用 Skia FontMgr（Windows 下为 DirectWrite），与 Compose 渲染引擎一致且能枚举可变字体
+        val skiaLoaded = runCatching {
+            val fontMgr = FontMgr.default
+            val count = fontMgr.familiesCount
+            normalizeFontFamilyNames(
+                (0 until count).asSequence().map { index -> fontMgr.getFamilyName(index) },
+            )
         }.getOrDefault(emptyList())
+        val loaded = skiaLoaded.ifEmpty {
+            runCatching {
+                normalizeFontFamilyNames(
+                    java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                        .availableFontFamilyNames
+                        .asSequence(),
+                )
+            }.getOrDefault(emptyList())
+        }
         if (loaded.isNotEmpty()) {
             cachedSystemFontFamilies = loaded
         }

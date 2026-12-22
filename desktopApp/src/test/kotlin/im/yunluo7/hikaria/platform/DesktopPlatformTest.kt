@@ -3,8 +3,10 @@
 
 package im.yunluo7.hikaria.platform
 
+import androidx.compose.ui.text.font.FontFamily
 import im.yunluo7.hikaria.ui.components.isWindowDragThresholdReached
 import im.yunluo7.hikaria.ui.components.isWindowTitleBarDoubleClick
+import im.yunluo7.hikaria.ui.theme.resolveCustomFontFamily
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -413,5 +415,31 @@ class DesktopPlatformTest {
         assertEquals(true, DesktopPlatform.parseJavaTimePatternIs24Hour("HH:mm"))
         assertEquals(false, DesktopPlatform.parseJavaTimePatternIs24Hour("a h:mm"))
         assertEquals(false, DesktopPlatform.parseJavaTimePatternIs24Hour("'H' h:mm a"))
+    }
+
+    @Test
+    fun normalizeAndResolveSystemFontFamiliesWorkAcrossGenericAndInstalledFonts() {
+        val normalized = DesktopPlatform.normalizeFontFamilyNames(
+            sequenceOf("  ", null, "微软雅黑", "Arial", "Arial", "  OPPO Sans 4.0  ", "宋体"),
+        )
+        assertEquals(listOf("Arial", "OPPO Sans 4.0", "宋体", "微软雅黑"), normalized)
+
+        assertEquals(FontFamily.Default, resolveCustomFontFamily(""))
+        assertEquals(FontFamily.Default, resolveCustomFontFamily("   "))
+        assertEquals(FontFamily.Serif, resolveCustomFontFamily("serif"))
+        assertEquals(FontFamily.Monospace, resolveCustomFontFamily("Monospace"))
+        assertEquals(FontFamily.SansSerif, resolveCustomFontFamily("SansSerif"))
+        assertEquals(FontFamily.SansSerif, resolveCustomFontFamily("__hikaria_nonexistent_font_12345__"))
+
+        val installed = DesktopPlatform.listSystemFontFamilies()
+        val candidate = installed.firstOrNull {
+            !it.equals("Serif", ignoreCase = true) &&
+                !it.equals("Monospace", ignoreCase = true) &&
+                !it.equals("SansSerif", ignoreCase = true)
+        }
+        if (candidate != null) {
+            val resolved = resolveCustomFontFamily(candidate)
+            assertTrue("Expected $candidate to resolve to a font list family", resolved !== FontFamily.SansSerif)
+        }
     }
 }

@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -2483,48 +2486,74 @@ private fun AppearanceSettingsTab(
                     DesktopSearchField(
                         query = fontQuery,
                         onQueryChange = { fontQuery = it },
-                        placeholder = "搜索系统已安装字体",
+                        placeholder = if (systemFonts.isNotEmpty()) {
+                            "搜索系统已安装字体（共 ${systemFonts.size} 款）"
+                        } else {
+                            "搜索系统已安装字体"
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     val filtered = remember(systemFonts, fontQuery) {
-                        val q = fontQuery.trim().lowercase()
-                        (listOf("") + systemFonts.filter { q.isEmpty() || it.lowercase().contains(q) }).take(40)
+                        val q = fontQuery.trim().lowercase(Locale.ROOT)
+                        val defaultEntry = if (q.isEmpty() || "系统默认".contains(q)) listOf("") else emptyList()
+                        val matched = systemFonts
+                            .filter { q.isEmpty() || it.lowercase(Locale.ROOT).contains(q) }
+                            .sortedWith(String.CASE_INSENSITIVE_ORDER)
+                        defaultEntry + matched
                     }
-                    val fontScrollState = rememberScrollState()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 160.dp),
-                    ) {
-                        Column(
+                    val fontListState = rememberLazyListState()
+                    LaunchedEffect(fontQuery) {
+                        fontListState.scrollToItem(0)
+                    }
+                    if (filtered.isEmpty()) {
+                        Text(
+                            text = "未找到匹配的字体",
+                            fontSize = 12.sp,
+                            color = liuli.onGlassSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    } else {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .verticalScroll(fontScrollState),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                .heightIn(max = 220.dp),
                         ) {
-                            filtered.forEach { family ->
-                                val label = family.ifBlank { "系统默认" }
-                                val selected = prefs.glassSettings.fontFamilyName == family
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (selected) liuli.selectedContainer else Color.Transparent)
-                                        .clickable {
-                                            store.setGlassSettings(prefs.glassSettings.copy(fontFamilyName = family))
-                                            showFontList = false
-                                        }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 12.sp,
-                                        color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
-                                    )
+                            LazyColumn(
+                                state = fontListState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                items(
+                                    items = filtered,
+                                    key = { it.ifEmpty { "__system_default__" } },
+                                ) { family ->
+                                    val label = family.ifBlank { "系统默认" }
+                                    val selected = prefs.glassSettings.fontFamilyName == family
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) liuli.selectedContainer else Color.Transparent)
+                                            .clickable {
+                                                store.setGlassSettings(prefs.glassSettings.copy(fontFamilyName = family))
+                                                showFontList = false
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
+                            DesktopVerticalScrollbarOverlay(listState = fontListState, compact = true)
                         }
-                        DesktopVerticalScrollbarOverlay(scrollState = fontScrollState, compact = true)
                     }
                 }
             }

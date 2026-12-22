@@ -36,6 +36,7 @@ import im.yunluo7.hikaria.ui.components.LiuliContextMenuRepresentation
 import im.yunluo7.hikaria.ui.components.resolveLiuliScrollbarStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.jetbrains.skia.FontMgr
 import top.yukonga.miuix.kmp.basic.SliderColors
 import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.shader.isRuntimeShaderSupported
@@ -356,12 +357,19 @@ fun HikariaDesktopTheme(
 }
 
 @OptIn(ExperimentalTextApi::class)
-private fun resolveCustomFontFamily(fontFamilyName: String): FontFamily {
+internal fun resolveCustomFontFamily(fontFamilyName: String): FontFamily {
     val clean = fontFamilyName.trim()
     if (clean.isEmpty()) return FontFamily.Default
     if (clean.equals("Serif", ignoreCase = true)) return FontFamily.Serif
     if (clean.equals("Monospace", ignoreCase = true)) return FontFamily.Monospace
     if (clean.equals("SansSerif", ignoreCase = true)) return FontFamily.SansSerif
+    // 优先通过 Skia FontMgr 校验字体族，避免 AWT 无法识别的可变字体（如 OPPO Sans 4.0）被误判为 Dialog
+    val existsInSkia = runCatching {
+        FontMgr.default.matchFamily(clean).use { styleSet -> styleSet.count() > 0 }
+    }.getOrDefault(false)
+    if (existsInSkia) {
+        return FontFamily(clean)
+    }
     val awtFont = runCatching {
         java.awt.Font(clean, java.awt.Font.PLAIN, 14)
     }.getOrNull()
