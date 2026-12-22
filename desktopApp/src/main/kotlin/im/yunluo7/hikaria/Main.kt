@@ -8,7 +8,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -89,6 +92,7 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.DesktopAccountRegistryStore
 import im.yunluo7.hikaria.data.DesktopPreferences
+import im.yunluo7.hikaria.data.GithubActionsUpdateClient
 import im.yunluo7.hikaria.data.MAX_RIGHT_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MAX_ROOMS_PANE_WIDTH_DP
 import im.yunluo7.hikaria.data.MAX_UI_SCALE
@@ -138,6 +142,7 @@ import im.yunluo7.hikaria.platform.WindowsNativeTray
 import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
 import im.yunluo7.hikaria.platform.WindowsWindowIntegration
 import im.yunluo7.hikaria.platform.computeEffectiveWindowMinimumSizeDp
+import im.yunluo7.hikaria.platform.currentDesktopAppBuild
 import im.yunluo7.hikaria.ui.chat.ChatPane
 import im.yunluo7.hikaria.ui.chat.ComposerTextInsertRequest
 import im.yunluo7.hikaria.ui.chat.DesktopDragAndDropController
@@ -171,6 +176,7 @@ import im.yunluo7.hikaria.ui.dialogs.ChatGroupManagerDialog
 import im.yunluo7.hikaria.ui.dialogs.ContactsDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopRoomMediaGalleryDialog
+import im.yunluo7.hikaria.ui.dialogs.DesktopUpdateCheckPanel
 import im.yunluo7.hikaria.ui.dialogs.ForwardMessagesDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
@@ -2455,13 +2461,20 @@ fun main() {
                         }
 
                         if (showAboutDialog) {
+                            val aboutBuild = remember { currentDesktopAppBuild() }
+                            val aboutScrollState = rememberScrollState()
                             DesktopModalDialog(
                                 title = "关于 Hikaria 琉光",
-                                subtitle = "Version 0.3.0",
+                                subtitle = aboutBuild.buildTagLabel,
                                 onDismiss = { showAboutDialog = false },
-                                width = 420.dp,
+                                width = 480.dp,
                             ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .verticalScroll(aboutScrollState),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
                                     Text(
                                         text = "Hikaria 琉光 是一款基于 Kotlin 与 Compose Multiplatform 构建的跨平台第三方即时通讯桌面客户端。",
                                         fontSize = 13.sp,
@@ -2474,10 +2487,23 @@ fun main() {
                                         color = liuli.onGlassSecondary,
                                     )
                                     Text(
-                                        text = "项目主页：https://github.com/7yunluo/Hikaria-desktop",
+                                        text = "项目主页：${GithubActionsUpdateClient.REPO_WEB_URL}",
                                         fontSize = 12.sp,
                                         color = liuli.brand,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable {
+                                                DesktopPlatform.openUrlInBrowser(GithubActionsUpdateClient.REPO_WEB_URL)
+                                            }
+                                            .padding(vertical = 2.dp),
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(1.dp)
+                                            .background(liuli.hairline),
+                                    )
+                                    DesktopUpdateCheckPanel()
                                 }
                             }
                         }

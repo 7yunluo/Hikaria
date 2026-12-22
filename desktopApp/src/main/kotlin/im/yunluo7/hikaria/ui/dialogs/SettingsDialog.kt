@@ -79,8 +79,11 @@ import im.yunluo7.hikaria.data.MAX_UI_SCALE
 import im.yunluo7.hikaria.data.MIN_CHAT_FONT_SIZE_SP
 import im.yunluo7.hikaria.data.MIN_UI_SCALE
 import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.GithubActionsUpdateClient
+import im.yunluo7.hikaria.data.UpdateCheckStatus
 import im.yunluo7.hikaria.data.VideoPlaybackMode
 import im.yunluo7.hikaria.data.formatStorageSize
+import im.yunluo7.hikaria.data.formatUpdateEpochSeconds
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ConnectionState
@@ -93,6 +96,8 @@ import im.yunluo7.hikaria.platform.DetectedDisplayScale
 import im.yunluo7.hikaria.platform.WindowsNativeTray
 import im.yunluo7.hikaria.platform.WindowsRenderBackend
 import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
+import im.yunluo7.hikaria.platform.currentDesktopAppBuild
+import im.yunluo7.hikaria.platform.desktopUpdateController
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemManager
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemState
 import im.yunluo7.hikaria.platform.snapUiScale
@@ -113,6 +118,7 @@ import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.loadCachedLocalStaticBitmap
 import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.AccentSlotChoice
@@ -3084,6 +3090,7 @@ private fun StorageSettingsTab(
 @Composable
 private fun AboutSettingsTab() {
     val liuli = LocalLiuliPalette.current
+    val currentBuild = remember { currentDesktopAppBuild() }
 
     SettingsSectionGroup("应用信息") {
         Row(
@@ -3093,14 +3100,43 @@ private fun AboutSettingsTab() {
         ) {
             SettingsRowIcon(MiuixIcons.Info)
             Column(modifier = Modifier.weight(1f)) {
-                Text("版本信息", fontSize = 13.sp, color = liuli.onGlass)
                 Text(
-                    text = "琉光·Hikaria 桌面端 · 目标 Bifröst 协议 ${BridgeConfig.PROTOCOL_VERSION}",
+                    text = "琉光·Hikaria ${currentBuild.buildTagLabel}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.onGlass,
+                )
+                Text(
+                    text = "${currentBuild.platform.displayName} (${currentBuild.arch}) · 目标 Bifröst 协议 ${BridgeConfig.PROTOCOL_VERSION}",
                     fontSize = 11.sp,
                     color = liuli.onGlassSecondary,
                 )
             }
         }
+        SettingsGroupDivider()
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("项目主页", fontSize = 13.sp, color = liuli.onGlass)
+                Text(
+                    text = GithubActionsUpdateClient.REPO_WEB_URL,
+                    fontSize = 11.sp,
+                    color = liuli.brand,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            SettingsActionBtn("打开主页") {
+                DesktopPlatform.openUrlInBrowser(GithubActionsUpdateClient.REPO_WEB_URL)
+            }
+        }
+    }
+
+    SettingsSectionGroup("应用更新", hint = currentBuild.platform.workflowFile) {
+        DesktopUpdateCheckPanel()
     }
 
     SettingsSectionGroup("开源组件与致谢") {
@@ -3127,6 +3163,219 @@ private fun AboutSettingsTab() {
                     fontSize = 11.sp,
                     color = liuli.onGlassSecondary,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DesktopUpdateCheckPanel(
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentBuild = remember { currentDesktopAppBuild() }
+    val isChecking = desktopUpdateController.isChecking
+    val updateResult = desktopUpdateController.lastResult
+
+    val statusSubtitle = when {
+        isChecking -> "正在查询 main 分支 ${currentBuild.platform.workflowFile} 最新成功构建…"
+        updateResult != null -> updateResult.message
+        else -> "检查 main 分支 ${currentBuild.platform.workflowFile} 最新成功构建"
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SettingsRowIcon(MiuixIcons.Refresh)
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "检查 GitHub Actions 更新",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.onGlass,
+                    )
+                    if (!isChecking && updateResult != null) {
+                        when (updateResult.status) {
+                            UpdateCheckStatus.UPDATE_AVAILABLE -> DesktopEndpointPillTag(
+                                text = "有新构建",
+                                color = liuli.brand,
+                            )
+                            UpdateCheckStatus.UP_TO_DATE, UpdateCheckStatus.CURRENT_IS_NEWER -> DesktopEndpointPillTag(
+                                text = "已是最新",
+                                color = Color(0xFF16A34A),
+                            )
+                            UpdateCheckStatus.ERROR -> DesktopEndpointPillTag(
+                                text = "检查失败",
+                                color = Color(0xFFDC2626),
+                            )
+                            else -> Unit
+                        }
+                    }
+                }
+                Text(
+                    text = statusSubtitle,
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isChecking) {
+                MediaLoadingSpinner(
+                    size = 18.dp,
+                    strokeWidth = 2.dp,
+                    showBackdrop = false,
+                    ringColor = liuli.brand,
+                )
+            }
+            SettingsActionBtn(
+                text = when {
+                    isChecking -> "检查中…"
+                    updateResult == null -> "检查更新"
+                    else -> "重新检查"
+                },
+                primary = updateResult == null || updateResult.status == UpdateCheckStatus.ERROR,
+                enabled = !isChecking,
+            ) {
+                coroutineScope.launch {
+                    desktopUpdateController.check(currentBuild)
+                }
+            }
+        }
+
+        val activeResult = updateResult
+        if (activeResult != null) {
+            val latestRun = activeResult.latestRun
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(liuli.surfaceCardSubtle)
+                    .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (latestRun != null) {
+                    val timeLabel = formatUpdateEpochSeconds(latestRun.displayEpochSeconds)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "最新构建 #${latestRun.runNumber} · ${latestRun.shortSha}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = liuli.onGlass,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (timeLabel.isNotEmpty()) {
+                            Text(
+                                text = timeLabel,
+                                fontSize = 11.sp,
+                                color = liuli.onGlassSecondary,
+                            )
+                        }
+                    }
+                    if (latestRun.commitTitle.isNotEmpty()) {
+                        val titleLine = if (latestRun.commitAuthor.isNotEmpty()) {
+                            "${latestRun.commitTitle}  (${latestRun.commitAuthor})"
+                        } else {
+                            latestRun.commitTitle
+                        }
+                        Text(
+                            text = titleLine,
+                            fontSize = 12.sp,
+                            color = liuli.onGlass,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (latestRun.recentCommits.isNotEmpty()) {
+                        val commitsHeader = latestRun.aheadBy?.takeIf { it > 0 }?.let {
+                            "更新记录（领先 $it 个提交）"
+                        } ?: "近期提交记录"
+                        Text(
+                            text = commitsHeader,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = liuli.onGlassSecondary,
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            latestRun.recentCommits.forEach { commit ->
+                                Text(
+                                    text = "• ${commit.shortSha} ${commit.title}",
+                                    fontSize = 11.sp,
+                                    color = liuli.onGlass,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    if (latestRun.recommendedArtifacts.isNotEmpty()) {
+                        Text(
+                            text = "对应构建产物：" + latestRun.recommendedArtifacts.joinToString(" / ") { artifact ->
+                                "${artifact.name} (${formatStorageSize(artifact.sizeInBytes)})"
+                            },
+                            fontSize = 11.sp,
+                            color = liuli.onGlassSecondary,
+                        )
+                    } else if (latestRun.artifacts.isNotEmpty() && !latestRun.hasActiveArtifacts) {
+                        Text(
+                            text = "该次运行的产物已过期，请查看全部构建记录。",
+                            fontSize = 11.sp,
+                            color = liuli.onGlassSecondary,
+                        )
+                    }
+                    Text(
+                        text = "提示：GitHub Actions 构建产物需在浏览器登录 GitHub 账号后下载。",
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary.copy(alpha = 0.8f),
+                    )
+                    val isActionPrimary = activeResult.status == UpdateCheckStatus.UPDATE_AVAILABLE ||
+                        activeResult.status == UpdateCheckStatus.UNKNOWN_CURRENT_BUILD
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsActionBtn(
+                            text = if (isActionPrimary) "前往 Actions 下载" else "打开本次构建页",
+                            primary = isActionPrimary,
+                        ) {
+                            DesktopPlatform.openUrlInBrowser(latestRun.htmlUrl)
+                        }
+                        SettingsActionBtn("查看全部构建") {
+                            DesktopPlatform.openUrlInBrowser(activeResult.workflowRunsUrl)
+                        }
+                    }
+                } else {
+                    Text(
+                        text = activeResult.message,
+                        fontSize = 12.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SettingsActionBtn("打开 GitHub Actions") {
+                            DesktopPlatform.openUrlInBrowser(activeResult.workflowRunsUrl)
+                        }
+                    }
+                }
             }
         }
     }

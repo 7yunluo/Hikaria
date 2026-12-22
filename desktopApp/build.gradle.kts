@@ -19,6 +19,93 @@ composeCompiler {
 
 sourceSets["main"].resources.srcDir(rootProject.file("shared/assets"))
 
+fun resolveGitMetadata(vararg args: String): String = runCatching {
+    val execOutput = providers.exec {
+        commandLine("git", *args)
+        workingDir = rootProject.projectDir
+        isIgnoreExitValue = true
+    }
+    if (execOutput.result.get().exitValue == 0) {
+        execOutput.standardOutput.asText.get().trim()
+    } else {
+        ""
+    }
+}.getOrDefault("")
+
+val resolvedGitCommitSha = providers.environmentVariable("GITHUB_SHA")
+    .orNull
+    ?.trim()
+    ?.takeIf { it.matches(Regex("^[0-9a-fA-F]{7,40}$")) }
+    ?: resolveGitMetadata("rev-parse", "HEAD")
+        .takeIf { it.matches(Regex("^[0-9a-fA-F]{7,40}$")) }
+        .orEmpty()
+val resolvedGitCommitEpochSeconds = resolveGitMetadata("show", "-s", "--format=%ct", "HEAD")
+    .toLongOrNull()
+    ?: 0L
+val resolvedGithubRunId = providers.environmentVariable("GITHUB_RUN_ID")
+    .orNull
+    ?.trim()
+    ?.toLongOrNull()
+    ?: 0L
+val resolvedGithubRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER")
+    .orNull
+    ?.trim()
+    ?.toIntOrNull()
+    ?: 0
+val resolvedGithubWorkflowFile = providers.environmentVariable("GITHUB_WORKFLOW_REF")
+    .orNull
+    ?.trim()
+    ?.substringBefore('@')
+    ?.substringAfterLast('/')
+    ?.takeIf { it.matches(Regex("^[A-Za-z0-9._-]+\\.ya?ml$")) }
+    .orEmpty()
+
+val desktopBuildInfoDir = layout.buildDirectory.dir("generated/source/buildInfo/kotlin")
+val desktopAppVersion = version.toString()
+val generateDesktopBuildInfo = tasks.register("generateDesktopBuildInfo") {
+    inputs.property("versionName", desktopAppVersion)
+    inputs.property("gitCommitSha", resolvedGitCommitSha)
+    inputs.property("gitCommitEpochSeconds", resolvedGitCommitEpochSeconds)
+    inputs.property("githubRunId", resolvedGithubRunId)
+    inputs.property("githubRunNumber", resolvedGithubRunNumber)
+    inputs.property("githubWorkflowFile", resolvedGithubWorkflowFile)
+    outputs.dir(desktopBuildInfoDir)
+
+    val outDirProvider = desktopBuildInfoDir
+    val vName = desktopAppVersion
+    val sha = resolvedGitCommitSha
+    val commitEpoch = resolvedGitCommitEpochSeconds
+    val runId = resolvedGithubRunId
+    val runNum = resolvedGithubRunNumber
+    val wfFile = resolvedGithubWorkflowFile
+
+    doLast {
+        val outDir = outDirProvider.get().asFile
+        val pkgDir = outDir.resolve("im/yunluo7/hikaria")
+        pkgDir.mkdirs()
+        pkgDir.resolve("DesktopBuildInfo.kt").writeText(
+            """
+            // SPDX-FileCopyrightText: 2026 7yunluo
+            // SPDX-License-Identifier: GPL-3.0-or-later
+
+            package im.yunluo7.hikaria
+
+            object DesktopBuildInfo {
+                const val VERSION_NAME: String = "$vName"
+                const val GIT_COMMIT_SHA: String = "$sha"
+                const val GIT_COMMIT_EPOCH_SECONDS: Long = ${commitEpoch}L
+                const val GITHUB_RUN_ID: Long = ${runId}L
+                const val GITHUB_RUN_NUMBER: Int = $runNum
+                const val GITHUB_WORKFLOW_FILE: String = "$wfFile"
+            }
+            """.trimIndent() + "\n",
+            Charsets.UTF_8,
+        )
+    }
+}
+
+sourceSets["main"].kotlin.srcDir(generateDesktopBuildInfo)
+
 val jdk25Metadata = javaToolchains.launcherFor {
     languageVersion.set(JavaLanguageVersion.of(25))
 }.get().metadata
