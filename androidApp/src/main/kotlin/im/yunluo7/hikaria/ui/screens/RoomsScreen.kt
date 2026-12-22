@@ -440,10 +440,8 @@ fun RoomsScreen(
             p != null && p.active && p.syncedMessages > 0
         }
     }
-    val showVoicePinnedSection = store.supportsVoiceCall && voiceState != null && (
-        (voiceState.phase != VoiceCallPhase.IDLE && voiceState.phase != VoiceCallPhase.ENDED) ||
-            (voiceState.sidecarStatus.enabled && voiceState.sidecarStatus.connected && !voiceState.sidecarStatus.ntqqLoggedIn)
-        )
+    val showVoicePinnedSection = store.supportsVoiceCall && voiceState != null &&
+        voiceState.phase != VoiceCallPhase.IDLE && voiceState.phase != VoiceCallPhase.ENDED
     // !isSearchMode && entries.isNotEmpty() 时：search(0), [qq_offline_banner], [history_sync_banner], filters, [voice_pinned_section], rooms_top_spacer
     val entryStartLazyIndex = computeRoomsEntryStartLazyIndex(
         showQqOfflineBanner = showQqOfflineBanner,
@@ -749,7 +747,6 @@ fun RoomsScreen(
                         store.rooms.firstOrNull { it.roomId == rid }?.roomName.orEmpty()
                     },
                     onExpandActiveCall = { store.voiceCallController?.expandFromFloating() },
-                    onRequestSidecarLogin = { store.voiceCallController?.requestLoginQr(forceRefresh = false) },
                     avatarContent = { id, name, isGroup ->
                         ChatAvatar(
                             id = id,

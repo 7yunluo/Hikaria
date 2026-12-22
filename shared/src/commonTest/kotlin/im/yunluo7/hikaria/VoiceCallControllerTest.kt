@@ -636,7 +636,7 @@ class VoiceCallControllerTest {
     }
 
     @Test
-    fun updateSidecarStatusLoggedOutAutoShowsQrAndDismissPreventsImmediateRepopup() = runBlocking {
+    fun updateSidecarStatusLoggedOutDoesNotAutoShowQrWhileIdle() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val transport = FakeTransport()
         val media = FakeMediaEngine()
@@ -651,25 +651,18 @@ class VoiceCallControllerTest {
         val loggedOut = VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = false)
         controller.updateSidecarStatus(loggedOut)
 
-        assertEquals(true, controller.state.value.loginQrVisible)
-        assertEquals("base64qr", controller.state.value.loginQrBase64)
-        assertEquals(false, controller.state.value.loginQrLoading)
-        assertNull(controller.state.value.loginQrError)
-
-        controller.dismissQrOverlay()
         assertEquals(false, controller.state.value.loginQrVisible)
         assertNull(controller.state.value.loginQrBase64)
-
-        // Duplicate logged-out status should not nag the user again.
-        controller.updateSidecarStatus(loggedOut)
-        assertEquals(false, controller.state.value.loginQrVisible)
+        assertEquals(0, transport.loginQrRefreshCalls.size)
         scope.cancel()
     }
 
     @Test
-    fun updateSidecarStatusLoggedInClearsQrPopup() = runBlocking {
+    fun dialNotLoggedInShowsQrAndLoginRecoveryFinishesPromptCleanly() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-        val transport = FakeTransport()
+        val transport = FakeTransport().apply {
+            dialResult = Result.failure(IllegalStateException("ntqq_not_logged_in"))
+        }
         val media = FakeMediaEngine()
         val controller = VoiceCallController(
             scope = scope,
@@ -679,15 +672,15 @@ class VoiceCallControllerTest {
             mediaConnectTimeoutMs = 0L,
         )
 
-        controller.updateSidecarStatus(VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = false))
+        controller.dial(peerUin = 20003L, peerName = "Caller", avatarUrl = "")
         assertEquals(true, controller.state.value.loginQrVisible)
         assertEquals("base64qr", controller.state.value.loginQrBase64)
+        assertEquals(VoiceCallPhase.DIALING, controller.state.value.phase)
 
         controller.updateSidecarStatus(VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = true))
         assertEquals(false, controller.state.value.loginQrVisible)
         assertNull(controller.state.value.loginQrBase64)
-        assertEquals(false, controller.state.value.loginQrLoading)
-        assertNull(controller.state.value.loginQrError)
+        assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
         scope.cancel()
     }
 

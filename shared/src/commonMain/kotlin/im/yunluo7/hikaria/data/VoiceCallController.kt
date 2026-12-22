@@ -158,7 +158,30 @@ class VoiceCallController(
         val nextGroups = status.groupCallStatuses
             .filter { it.active && it.memberCount > 0 }
             .associateBy { it.groupCode }
-        if (status.ntqqLoggedIn || !status.enabled || !status.connected) {
+        if (status.ntqqLoggedIn) {
+            val wasWaitingForQrInCall = _state.value.let { current ->
+                (current.loginQrVisible || current.loginQrBase64 != null) &&
+                    (current.phase == VoiceCallPhase.DIALING || current.phase == VoiceCallPhase.CONNECTING) &&
+                    current.callId.isEmpty()
+            }
+            cancelQrFetch(resetDismissed = false)
+            _state.update { current ->
+                current.copy(
+                    sidecarStatus = status,
+                    groupCallStatuses = nextGroups,
+                    loginQrBase64 = null,
+                    loginQrVisible = false,
+                    loginQrLoading = false,
+                    loginQrError = null,
+                )
+            }
+            if (wasWaitingForQrInCall) {
+                finishCallLocally("语音 Sidecar 已登录，请重新发起通话")
+            }
+            return
+        }
+
+        if (!status.enabled || !status.connected) {
             cancelQrFetch(resetDismissed = false)
             _state.update { current ->
                 current.copy(
@@ -173,18 +196,9 @@ class VoiceCallController(
             return
         }
 
+        // Do not auto-pop login QR while idle; only prompt when the user initiates a call.
         _state.update { current ->
             current.copy(sidecarStatus = status, groupCallStatuses = nextGroups)
-        }
-        val shouldAutoFetchQr = synchronized(stateLock) {
-            val current = _state.value
-            !loginQrPromptDismissed &&
-                !current.loginQrVisible &&
-                current.phase == VoiceCallPhase.IDLE &&
-                qrFetchJob?.isActive != true
-        }
-        if (shouldAutoFetchQr) {
-            requestLoginQr(forceRefresh = false)
         }
     }
 
