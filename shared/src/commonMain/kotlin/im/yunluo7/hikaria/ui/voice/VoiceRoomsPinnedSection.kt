@@ -54,11 +54,25 @@ fun VoiceRoomsPinnedSection(
     state: VoiceCallUiState,
     resolveRoomName: (roomId: Long) -> String,
     onExpandActiveCall: () -> Unit,
+    onRequestSidecarLogin: (() -> Unit)? = null,
     avatarContent: @Composable (id: Long, name: String, isGroup: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val hasActiveLocal = state.phase != VoiceCallPhase.IDLE && state.phase != VoiceCallPhase.ENDED
-    if (!hasActiveLocal) {
+    val needsSidecarLogin = !hasActiveLocal &&
+        state.sidecarStatus.enabled &&
+        state.sidecarStatus.connected &&
+        !state.sidecarStatus.ntqqLoggedIn &&
+        onRequestSidecarLogin != null
+    if (!hasActiveLocal && !needsSidecarLogin) {
+        return
+    }
+
+    if (needsSidecarLogin) {
+        SidecarLoginPromptBanner(
+            onClick = { onRequestSidecarLogin() },
+            modifier = modifier,
+        )
         return
     }
 
@@ -110,6 +124,67 @@ fun VoiceRoomsPinnedSection(
             onActionClick = onExpandActiveCall,
             avatarContent = avatarContent,
         )
+    }
+}
+
+@Composable
+private fun SidecarLoginPromptBanner(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.horizontalGradient(
+                    colors = listOf(Color(0xEEB45309), Color(0xEED97706)),
+                ),
+            )
+            .border(1.dp, Color.White.copy(alpha = 0.24f), shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            BasicText(
+                text = "语音 Sidecar 未登录",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
+            BasicText(
+                text = "点击弹出二维码重新扫码登录",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(
+                    color = Color.White.copy(alpha = 0.88f),
+                    fontSize = 11.sp,
+                ),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(Color.White)
+                .padding(horizontal = 11.dp, vertical = 5.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            BasicText(
+                text = "扫码登录",
+                style = TextStyle(
+                    color = Color(0xFF92400E),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+            )
+        }
     }
 }
 

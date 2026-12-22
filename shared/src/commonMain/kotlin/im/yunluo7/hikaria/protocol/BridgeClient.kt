@@ -14,6 +14,7 @@ import im.yunluo7.hikaria.data.DraftSyncUpdateEvent
 import im.yunluo7.hikaria.data.StickerSyncFileMeta
 import im.yunluo7.hikaria.data.StickerSyncManifest
 import im.yunluo7.hikaria.data.StickerSyncTransport
+import im.yunluo7.hikaria.data.VoiceLoginQrResult
 import im.yunluo7.hikaria.data.VoiceSignalingTransport
 import im.yunluo7.hikaria.data.computeGroupFileCommitTimeoutMs
 import im.yunluo7.hikaria.model.AtMention
@@ -3312,10 +3313,18 @@ class BridgeClient(
         }
 
         override suspend fun getLoginQr(): Pair<Boolean, String?> {
-            val obj = emitVoiceAck("voice:getLoginQr") ?: return false to null
+            val res = getLoginQrDetailed(refresh = false)
+            return res.loggedIn to res.qrBase64
+        }
+
+        override suspend fun getLoginQrDetailed(refresh: Boolean): VoiceLoginQrResult {
+            val payload = if (refresh) JSONObject().put("refresh", true) else null
+            val obj = emitVoiceAck("voice:getLoginQr", payload)
+                ?: return VoiceLoginQrResult(loggedIn = false, error = "请求超时或未连接")
             val loggedIn = obj.optBoolean("loggedIn", false)
             val qr = obj.optString("qrBase64", "").takeIf { it.isNotEmpty() }
-            return loggedIn to qr
+            val error = obj.optString("error", "").takeIf { it.isNotEmpty() }
+            return VoiceLoginQrResult(loggedIn = loggedIn, qrBase64 = qr, error = error)
         }
 
         override suspend fun dial(peerUin: Long): Result<String> {

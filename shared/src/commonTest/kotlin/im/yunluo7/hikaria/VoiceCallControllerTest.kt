@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.data.VoiceCallController
+import im.yunluo7.hikaria.data.VoiceLoginQrResult
 import im.yunluo7.hikaria.data.VoiceMediaEngine
 import im.yunluo7.hikaria.data.VoiceSignalingTransport
 import im.yunluo7.hikaria.model.VoiceAudioDevice
@@ -44,6 +45,8 @@ private class FakeTransport : VoiceSignalingTransport {
     var acceptResult: Result<String> = Result.success("call-200")
     var joinGroupResult: Result<String> = Result.success("grp-300")
     var loginQrGate: CompletableDeferred<Pair<Boolean, String?>>? = null
+    var loginQrDetailedGate: CompletableDeferred<VoiceLoginQrResult>? = null
+    val loginQrRefreshCalls = mutableListOf<Boolean>()
     var leaveGroupGate: CompletableDeferred<Result<Unit>>? = null
     var sentSignals = mutableListOf<VoiceSignalMessage>()
     var lastMuted: Boolean? = null
@@ -58,6 +61,13 @@ private class FakeTransport : VoiceSignalingTransport {
     override suspend fun getStatus(): VoiceSidecarStatus = VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = true)
     override suspend fun getIceServers(): List<VoiceIceServer> = listOf(VoiceIceServer(urls = listOf("stun:stun.miwifi.com:3478")))
     override suspend fun getLoginQr(): Pair<Boolean, String?> = loginQrGate?.await() ?: (false to "base64qr")
+    override suspend fun getLoginQrDetailed(refresh: Boolean): VoiceLoginQrResult {
+        loginQrRefreshCalls.add(refresh)
+        val detailed = loginQrDetailedGate
+        if (detailed != null) return detailed.await()
+        val (loggedIn, qr) = getLoginQr()
+        return VoiceLoginQrResult(loggedIn = loggedIn, qrBase64 = qr)
+    }
     override suspend fun dial(peerUin: Long): Result<String> =
         if (dialGates.isNotEmpty()) dialGates.removeAt(0).await() else dialResult
     override suspend fun accept(callId: String): Result<String> = acceptResult
@@ -703,6 +713,67 @@ class VoiceCallControllerTest {
         assertNull(controller.state.value.loginQrBase64)
         assertEquals(false, controller.state.value.loginQrLoading)
         assertTrue(!controller.state.value.loginQrError.isNullOrBlank())
+        scope.cancel()
+    }
+
+    @Test
+    fun requestLoginQrPropagatesServerErrorAndForceRefreshFlag() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport().apply {
+            loginQrDetailedGate = CompletableDeferred<VoiceLoginQrResult>().apply {
+                complete(VoiceLoginQrResult(loggedIn = false, qrBase64 = null, error = "login_window_not_found"))
+            }
+        }
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            endedDismissDelayMs = 0L,
+            mediaConnectTimeoutMs = 0L,
+        )
+
+        controller.requestLoginQr(forceRefresh = true)
+        assertEquals(listOf(true), transport.loginQrRefreshCalls)
+        assertEquals(true, controller.state.value.loginQrVisible)
+        assertTrue(controller.state.value.loginQrError.orEmpty().contains("登录窗口"))
+        scope.cancel()
+    }
+
+    @Test
+    fun dismissQrOverlayIgnoresInFlightResponseAndBridgeDisconnectClearsDialog() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val pendingQr = CompletableDeferred<VoiceLoginQrResult>()
+        val transport = FakeTransport().apply {
+            loginQrDetailedGate = pendingQr
+        }
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            endedDismissDelayMs = 0L,
+            mediaConnectTimeoutMs = 0L,
+        )
+
+        controller.requestLoginQr()
+        assertEquals(true, controller.state.value.loginQrVisible)
+        assertEquals(true, controller.state.value.loginQrLoading)
+
+        controller.dismissQrOverlay()
+        pendingQr.complete(VoiceLoginQrResult(loggedIn = false, qrBase64 = "late-qr"))
+        assertEquals(false, controller.state.value.loginQrVisible)
+        assertNull(controller.state.value.loginQrBase64)
+
+        // Bridge disconnect resets dismissed state and hides any open QR popup.
+        transport.loginQrDetailedGate = CompletableDeferred<VoiceLoginQrResult>().apply {
+            complete(VoiceLoginQrResult(loggedIn = false, qrBase64 = "fresh-qr"))
+        }
+        controller.requestLoginQr()
+        assertEquals(true, controller.state.value.loginQrVisible)
+        controller.onBridgeDisconnected()
+        assertEquals(false, controller.state.value.loginQrVisible)
+        assertNull(controller.state.value.loginQrBase64)
         scope.cancel()
     }
 }

@@ -76,6 +76,7 @@ fun VoiceCallScreenContent(
     onSelectInputDevice: ((String) -> Unit)? = null,
     onSelectOutputDevice: ((String) -> Unit)? = null,
     onRefreshDevices: (() -> Unit)? = null,
+    onRefreshQr: (() -> Unit)? = null,
     onDismissQr: (() -> Unit)? = null,
     avatarSize: Dp = 144.dp,
     topContentPadding: Dp = 16.dp,
@@ -225,31 +226,16 @@ fun VoiceCallScreenContent(
                 }
             }
 
-            if (state.loginQrBase64 != null && qrContent != null) {
+            if ((state.loginQrVisible || state.loginQrBase64 != null) && qrContent != null) {
                 Spacer(modifier = Modifier.height(16.dp))
-                val qr = state.loginQrBase64
-                Column(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(Color.Black.copy(alpha = 0.42f))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
-                        .padding(14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    qrContent(qr)
-                    if (onDismissQr != null) {
-                        BasicText(
-                            text = "关闭",
-                            style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color.White.copy(alpha = 0.18f))
-                                .clickable { onDismissQr() }
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                        )
-                    }
-                }
+                VoiceLoginQrCard(
+                    qrBase64 = state.loginQrBase64,
+                    isLoading = state.loginQrLoading,
+                    errorMessage = state.loginQrError,
+                    onRefresh = { onRefreshQr?.invoke() },
+                    onDismiss = { onDismissQr?.invoke() },
+                    qrContent = qrContent,
+                )
             }
 
             Spacer(modifier = Modifier.weight(1.15f))

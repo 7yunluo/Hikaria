@@ -78,6 +78,7 @@ fun VoiceGroupCallContent(
     onSelectInputDevice: ((String) -> Unit)? = null,
     onSelectOutputDevice: ((String) -> Unit)? = null,
     onRefreshDevices: (() -> Unit)? = null,
+    onRefreshQr: (() -> Unit)? = null,
     onDismissQr: (() -> Unit)? = null,
     resolveParticipantName: (VoiceGroupParticipant) -> String = { it.name?.takeIf(String::isNotBlank) ?: it.uin.toString() },
     topContentPadding: Dp = 14.dp,
@@ -241,30 +242,15 @@ fun VoiceGroupCallContent(
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if (state.loginQrBase64 != null && qrContent != null) {
-                    val qr = state.loginQrBase64
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color.Black.copy(alpha = 0.48f))
-                            .border(1.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(18.dp))
-                            .padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        qrContent(qr)
-                        if (onDismissQr != null) {
-                            BasicText(
-                                text = "关闭",
-                                style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(Color.White.copy(alpha = 0.18f))
-                                    .clickable { onDismissQr() }
-                                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                            )
-                        }
-                    }
+                if ((state.loginQrVisible || state.loginQrBase64 != null) && qrContent != null) {
+                    VoiceLoginQrCard(
+                        qrBase64 = state.loginQrBase64,
+                        isLoading = state.loginQrLoading,
+                        errorMessage = state.loginQrError,
+                        onRefresh = { onRefreshQr?.invoke() },
+                        onDismiss = { onDismissQr?.invoke() },
+                        qrContent = qrContent,
+                    )
                 } else if (effectiveParticipants.isEmpty()) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,

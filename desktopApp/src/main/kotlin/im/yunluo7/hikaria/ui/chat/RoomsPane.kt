@@ -438,13 +438,18 @@ fun WindowScope.RoomsPane(
                         val pinnedVoiceState by store.voiceCallController.state.collectAsState()
                         val hasActiveLocalVoice = pinnedVoiceState.phase != VoiceCallPhase.IDLE &&
                             pinnedVoiceState.phase != VoiceCallPhase.ENDED
-                        if (hasActiveLocalVoice) {
+                        val needsSidecarLogin = !hasActiveLocalVoice &&
+                            pinnedVoiceState.sidecarStatus.enabled &&
+                            pinnedVoiceState.sidecarStatus.connected &&
+                            !pinnedVoiceState.sidecarStatus.ntqqLoggedIn
+                        if (hasActiveLocalVoice || needsSidecarLogin) {
                             VoiceRoomsPinnedSection(
                                 state = pinnedVoiceState,
                                 resolveRoomName = { rid ->
                                     store.rooms.firstOrNull { it.roomId == rid }?.roomName.orEmpty()
                                 },
                                 onExpandActiveCall = { store.voiceCallController.expandFromFloating() },
+                                onRequestSidecarLogin = { store.voiceCallController.requestLoginQr(forceRefresh = false) },
                                 avatarContent = { id, name, isGroup ->
                                     ChatAvatar(
                                         id = id,

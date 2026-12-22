@@ -169,6 +169,12 @@ fun AndroidVoiceCallHost(
                     .background(Color.White)
                     .padding(6.dp),
             )
+        } else {
+            BasicText(
+                text = "二维码解析失败，请点击刷新",
+                style = TextStyle(color = Color(0xFFFFB4A9), fontSize = 13.sp),
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
         }
     }
 
@@ -177,14 +183,19 @@ fun AndroidVoiceCallHost(
             onDismissRequest = { controller.dismissQrOverlay() },
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
-            VoiceLoginQrCard(
-                qrBase64 = state.loginQrBase64,
-                isLoading = state.loginQrLoading,
-                errorMessage = state.loginQrError,
-                onRefresh = { controller.requestLoginQr() },
-                onDismiss = { controller.dismissQrOverlay() },
-                qrContent = qrRenderer,
-            )
+            Box(
+                modifier = Modifier.padding(horizontal = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                VoiceLoginQrCard(
+                    qrBase64 = state.loginQrBase64,
+                    isLoading = state.loginQrLoading,
+                    errorMessage = state.loginQrError,
+                    onRefresh = { controller.requestLoginQr(forceRefresh = true) },
+                    onDismiss = { controller.dismissQrOverlay() },
+                    qrContent = qrRenderer,
+                )
+            }
         }
     }
 
@@ -208,6 +219,7 @@ fun AndroidVoiceCallHost(
                     onLeave = { controller.leaveGroupCall() },
                     onToggleMute = { controller.toggleMute() },
                     onCycleAudioRoute = { controller.cycleAudioRoute() },
+                    onRefreshQr = { controller.requestLoginQr(forceRefresh = true) },
                     onDismissQr = { controller.dismissQrOverlay() },
                     topContentPadding = sysInsets.calculateTopPadding() + 8.dp,
                     bottomContentPadding = sysInsets.calculateBottomPadding() + 28.dp,
@@ -253,6 +265,7 @@ fun AndroidVoiceCallHost(
                     onHangup = { controller.hangup() },
                     onToggleMute = { controller.toggleMute() },
                     onCycleAudioRoute = { controller.cycleAudioRoute() },
+                    onRefreshQr = { controller.requestLoginQr(forceRefresh = true) },
                     onDismissQr = { controller.dismissQrOverlay() },
                     topContentPadding = sysInsets.calculateTopPadding() + 8.dp,
                     bottomContentPadding = sysInsets.calculateBottomPadding() + 34.dp,

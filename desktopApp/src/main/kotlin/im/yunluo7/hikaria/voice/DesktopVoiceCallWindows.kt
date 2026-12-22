@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -23,8 +24,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.ApplicationScope
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.WindowPosition
@@ -71,13 +74,19 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                     .background(Color.White)
                     .padding(6.dp),
             )
+        } else {
+            BasicText(
+                text = "二维码解析失败，请点击刷新",
+                style = TextStyle(color = Color(0xFFFFB4A9), fontSize = 13.sp),
+                modifier = Modifier.padding(horizontal = 12.dp),
+            )
         }
     }
 
     if (state.phase == VoiceCallPhase.IDLE) {
         if (state.loginQrVisible) {
             val qrWindowState = rememberWindowState(
-                size = DpSize(width = 356.dp, height = 408.dp),
+                size = DpSize(width = 396.dp, height = 456.dp),
                 position = WindowPosition(Alignment.Center),
             )
             Window(
@@ -86,13 +95,13 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                 undecorated = true,
                 transparent = true,
                 resizable = false,
-                alwaysOnTop = true,
+                alwaysOnTop = false,
                 title = "语音 Sidecar 登录",
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(10.dp),
+                        .padding(16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     WindowDraggableArea {
@@ -100,7 +109,7 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                             qrBase64 = state.loginQrBase64,
                             isLoading = state.loginQrLoading,
                             errorMessage = state.loginQrError,
-                            onRefresh = { controller.requestLoginQr() },
+                            onRefresh = { controller.requestLoginQr(forceRefresh = true) },
                             onDismiss = { controller.dismissQrOverlay() },
                             qrContent = qrRenderer,
                             modifier = Modifier.shadow(16.dp, RoundedCornerShape(22.dp)),
@@ -159,6 +168,7 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                             onSelectInputDevice = { controller.selectInputDevice(it) },
                             onSelectOutputDevice = { controller.selectOutputDevice(it) },
                             onRefreshDevices = { controller.refreshAudioDevices() },
+                            onRefreshQr = { controller.requestLoginQr(forceRefresh = true) },
                             onDismissQr = { controller.dismissQrOverlay() },
                             topContentPadding = 12.dp,
                             bottomContentPadding = 26.dp,
@@ -204,6 +214,7 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                             onSelectInputDevice = { controller.selectInputDevice(it) },
                             onSelectOutputDevice = { controller.selectOutputDevice(it) },
                             onRefreshDevices = { controller.refreshAudioDevices() },
+                            onRefreshQr = { controller.requestLoginQr(forceRefresh = true) },
                             onDismissQr = { controller.dismissQrOverlay() },
                             avatarSize = 152.dp,
                             topContentPadding = 12.dp,
