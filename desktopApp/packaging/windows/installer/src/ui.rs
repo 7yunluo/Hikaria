@@ -1,12 +1,13 @@
 use crate::config::{
-    CliOptions, InstallOptions, LiuliThemePalette, RgbaColor, APP_DISPLAY_NAME, APP_SUBTITLE,
-    APP_VERSION,
+    normalize_picked_install_dir, CliOptions, InstallOptions, LiuliThemePalette, RgbaColor,
+    APP_DISPLAY_NAME, APP_VERSION,
 };
 use crate::sfx::decode_embedded_icon_premultiplied_bgra;
 use crate::win_ops::{
-    default_install_dir, detect_uninstall_target, detect_windows_dark_mode,
-    is_embedded_uninstaller_only, launch_app, perform_install, perform_uninstall,
-    pick_install_folder, to_wide_null,
+    check_dir_writable, default_install_dir, detect_payload_mode, detect_uninstall_target,
+    detect_windows_dark_mode, launch_app, perform_install, perform_uninstall, pick_install_folder,
+    relaunch_elevated_for_install, schedule_self_cleanup, to_wide_null, ComGuard, DirAccessError,
+    InstallOutcome, PayloadMode,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -18,7 +19,6 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
     D2D_RECT_F, D2D_SIZE_U,
 };
-use windows_numerics::Vector2;
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
     D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
@@ -30,8 +30,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dwm::{
     DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -47,21 +48,25 @@ use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, LoadCursorW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, HTCAPTION, HTCLIENT, IDC_ARROW,
-    IDC_HAND, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOZORDER, SW_MINIMIZE, SW_SHOW, WM_APP, WM_CREATE,
-    WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT,
-    WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP, WS_VISIBLE,
+    GetSystemMetrics, GetWindowLongPtrW, GetWindowRect, KillTimer, LoadCursorW, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SetCursor, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage, CREATESTRUCTW, CW_USEDEFAULT, GWLP_USERDATA, HTCAPTION, HTCLIENT,
+    IDC_ARROW, IDC_HAND, MSG, SM_CXSCREEN, SM_CYSCREEN, SWP_NOZORDER, SW_MINIMIZE, SW_SHOW,
+    WM_APP, WM_CANCELMODE, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_ERASEBKGND,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCHITTEST, WM_PAINT, WM_SETTINGCHANGE, WM_SIZE,
+    WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW, WS_POPUP, WS_VISIBLE,
 };
+use windows_numerics::Vector2;
 
 const WIN_W: f32 = 560.0;
 const WIN_H: f32 = 380.0;
 const WM_APP_PROGRESS: u32 = WM_APP + 1;
 const WM_APP_DONE: u32 = WM_APP + 2;
 const WM_APP_ERROR: u32 = WM_APP + 3;
+const WM_APP_AUTO_INSTALL: u32 = WM_APP + 4;
 const TIMER_SHIMMER_ID: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,18 +83,38 @@ enum ControlId {
     ChkRemoveData,
     CancelUninstall,
     ConfirmUninstall,
+    BackFromError,
     CloseAfterDone,
+}
+
+/// 所有可能触发同步 Win32 消息或嵌套模态消息循环的操作，必须在释放 `RefCell` 借用之后再执行。
+enum ClickAction {
+    None,
+    CloseWindow,
+    MinimizeWindow,
+    BrowseInstallDir(PathBuf),
+    RelaunchElevated(InstallOptions),
+    LaunchAndClose(PathBuf),
 }
 
 #[derive(Debug, Clone)]
 enum Page {
     InstallWelcome,
     Installing,
-    InstallDone { exe_path: PathBuf },
+    InstallDone {
+        exe_path: PathBuf,
+        warnings: Vec<String>,
+    },
     UninstallConfirm,
     Uninstalling,
     UninstallDone,
     Error(String),
+}
+
+#[derive(Debug, Clone)]
+enum WorkerOutcome {
+    Install(InstallOutcome),
+    Uninstall,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +129,12 @@ struct AppState {
     dpi: u32,
     palette: LiuliThemePalette,
     page: Page,
+    payload_corrupted: bool,
+    error_origin_uninstall: bool,
+    uninstall_completed_dir: Option<PathBuf>,
+    modal_dialog_open: bool,
+    notice_text: String,
+
     install_dir: PathBuf,
     uninstall_dir: PathBuf,
     create_desktop_shortcut: bool,
@@ -119,7 +150,7 @@ struct AppState {
     pressed: Option<ControlId>,
     hit_rects: Vec<(ControlId, D2D_RECT_F)>,
     worker_latest: Arc<Mutex<Option<WorkerUpdate>>>,
-    worker_result: Arc<Mutex<Option<Result<Option<PathBuf>, String>>>>,
+    worker_result: Arc<Mutex<Option<Result<WorkerOutcome, String>>>>,
 
     d2d_factory: ID2D1Factory,
     dwrite_factory: IDWriteFactory,
@@ -128,10 +159,11 @@ struct AppState {
     icon_data: Option<(u32, u32, Vec<u8>)>,
 
     fmt_title: IDWriteTextFormat,
-    fmt_subtitle: IDWriteTextFormat,
     fmt_badge: IDWriteTextFormat,
     fmt_section: IDWriteTextFormat,
+    fmt_pct: IDWriteTextFormat,
     fmt_body: IDWriteTextFormat,
+    fmt_error: IDWriteTextFormat,
     fmt_small: IDWriteTextFormat,
     fmt_button: IDWriteTextFormat,
     fmt_symbol: IDWriteTextFormat,
@@ -152,13 +184,7 @@ impl AppState {
                 21.0,
                 DWRITE_FONT_WEIGHT_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
-                true,
-            )?;
-            let fmt_subtitle = make_text_format(
-                &dwrite_factory,
-                12.5,
-                DWRITE_FONT_WEIGHT_NORMAL,
-                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 true,
             )?;
             let fmt_badge = make_text_format(
@@ -166,6 +192,7 @@ impl AppState {
                 11.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 true,
             )?;
             let fmt_section = make_text_format(
@@ -173,6 +200,15 @@ impl AppState {
                 13.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                true,
+            )?;
+            let fmt_pct = make_text_format(
+                &dwrite_factory,
+                13.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 true,
             )?;
             let fmt_body = make_text_format(
@@ -180,6 +216,15 @@ impl AppState {
                 13.0,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+                false,
+            )?;
+            let fmt_error = make_text_format(
+                &dwrite_factory,
+                12.5,
+                DWRITE_FONT_WEIGHT_NORMAL,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
                 false,
             )?;
             let fmt_small = make_text_format(
@@ -187,6 +232,7 @@ impl AppState {
                 11.5,
                 DWRITE_FONT_WEIGHT_NORMAL,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 true,
             )?;
             let fmt_button = make_text_format(
@@ -194,6 +240,7 @@ impl AppState {
                 13.5,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 true,
             )?;
             let fmt_symbol = make_text_format(
@@ -201,10 +248,20 @@ impl AppState {
                 13.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
+                DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
                 true,
             )?;
 
-            let is_uninstall = cli.uninstall || is_embedded_uninstaller_only();
+            let (initial_page, payload_corrupted, error_origin_uninstall) = if cli.uninstall {
+                (Page::UninstallConfirm, false, true)
+            } else {
+                match detect_payload_mode() {
+                    PayloadMode::Installer => (Page::InstallWelcome, false, false),
+                    PayloadMode::UninstallerOnly => (Page::UninstallConfirm, false, true),
+                    PayloadMode::Corrupted(msg) => (Page::Error(msg), true, false),
+                }
+            };
+
             let palette = if detect_windows_dark_mode() {
                 LiuliThemePalette::dark()
             } else {
@@ -218,16 +275,17 @@ impl AppState {
                 hwnd,
                 dpi,
                 palette,
-                page: if is_uninstall {
-                    Page::UninstallConfirm
-                } else {
-                    Page::InstallWelcome
-                },
+                page: initial_page,
+                payload_corrupted,
+                error_origin_uninstall,
+                uninstall_completed_dir: None,
+                modal_dialog_open: false,
+                notice_text: String::new(),
                 install_dir,
                 uninstall_dir,
-                create_desktop_shortcut: true,
-                create_start_menu: true,
-                auto_start: false,
+                create_desktop_shortcut: cli.create_desktop_shortcut,
+                create_start_menu: cli.create_start_menu,
+                auto_start: cli.auto_start,
                 launch_after_install: true,
                 remove_user_data: cli.remove_data,
                 progress: 0.0,
@@ -245,14 +303,29 @@ impl AppState {
                 icon_bitmap: None,
                 icon_data: decode_embedded_icon_premultiplied_bgra(),
                 fmt_title,
-                fmt_subtitle,
                 fmt_badge,
                 fmt_section,
+                fmt_pct,
                 fmt_body,
+                fmt_error,
                 fmt_small,
                 fmt_button,
                 fmt_symbol,
             })
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        matches!(self.page, Page::Installing | Page::Uninstalling)
+    }
+
+    fn current_install_options(&self) -> InstallOptions {
+        InstallOptions {
+            install_dir: self.install_dir.clone(),
+            create_desktop_shortcut: self.create_desktop_shortcut,
+            create_start_menu: self.create_start_menu,
+            auto_start: self.auto_start,
+            launch_after_install: self.launch_after_install,
         }
     }
 
@@ -314,6 +387,7 @@ impl AppState {
     fn resize_target(&mut self, width: u32, height: u32) {
         if let Some(ref rt) = self.render_target {
             unsafe {
+                rt.SetDpi(self.dpi as f32, self.dpi as f32);
                 let _ = rt.Resize(&D2D_SIZE_U {
                     width: width.max(1),
                     height: height.max(1),
@@ -342,20 +416,36 @@ impl AppState {
         })
     }
 
+    fn try_begin_install(&mut self) -> ClickAction {
+        match check_dir_writable(&self.install_dir) {
+            Ok(()) => {
+                self.notice_text.clear();
+                self.error_origin_uninstall = false;
+                self.start_install();
+                ClickAction::None
+            }
+            Err(DirAccessError::NeedsElevation(_)) => {
+                ClickAction::RelaunchElevated(self.current_install_options())
+            }
+            Err(DirAccessError::Other(msg)) => {
+                self.error_origin_uninstall = false;
+                self.page = Page::Error(msg);
+                self.invalidate();
+                ClickAction::None
+            }
+        }
+    }
+
     fn start_install(&mut self) {
         self.page = Page::Installing;
         self.progress = 0.02;
         self.status_text = "正在准备安装环境…".to_string();
         self.detail_text.clear();
+        self.hovered = None;
+        self.pressed = None;
         self.invalidate();
 
-        let opts = InstallOptions {
-            install_dir: self.install_dir.clone(),
-            create_desktop_shortcut: self.create_desktop_shortcut,
-            create_start_menu: self.create_start_menu,
-            auto_start: self.auto_start,
-            launch_after_install: self.launch_after_install,
-        };
+        let opts = self.current_install_options();
         let hwnd_raw = self.hwnd.0 as usize;
         let latest = Arc::clone(&self.worker_latest);
         let result_slot = Arc::clone(&self.worker_result);
@@ -379,9 +469,9 @@ impl AppState {
                 }
             });
             match res {
-                Ok(exe_path) => {
+                Ok(outcome) => {
                     if let Ok(mut guard) = result_slot.lock() {
-                        *guard = Some(Ok(Some(exe_path)));
+                        *guard = Some(Ok(WorkerOutcome::Install(outcome)));
                     }
                     unsafe {
                         let _ = PostMessageW(Some(target_hwnd), WM_APP_DONE, WPARAM(0), LPARAM(0));
@@ -401,9 +491,12 @@ impl AppState {
 
     fn start_uninstall(&mut self) {
         self.page = Page::Uninstalling;
+        self.error_origin_uninstall = true;
         self.progress = 0.05;
         self.status_text = "正在准备卸载…".to_string();
         self.detail_text.clear();
+        self.hovered = None;
+        self.pressed = None;
         self.invalidate();
 
         let target_dir = self.uninstall_dir.clone();
@@ -418,7 +511,8 @@ impl AppState {
 
         std::thread::spawn(move || {
             let target_hwnd = HWND(hwnd_raw as *mut core::ffi::c_void);
-            let res = perform_uninstall(&target_dir, remove_data, |p, status, detail| {
+            // GUI 模式下延迟到窗口关闭时再触发自清理脚本，避免与“卸载完成”界面竞争
+            let res = perform_uninstall(&target_dir, remove_data, false, |p, status, detail| {
                 if let Ok(mut guard) = latest.lock() {
                     *guard = Some(WorkerUpdate {
                         progress: p,
@@ -433,7 +527,7 @@ impl AppState {
             match res {
                 Ok(()) => {
                     if let Ok(mut guard) = result_slot.lock() {
-                        *guard = Some(Ok(None));
+                        *guard = Some(Ok(WorkerOutcome::Uninstall));
                     }
                     unsafe {
                         let _ = PostMessageW(Some(target_hwnd), WM_APP_DONE, WPARAM(0), LPARAM(0));
@@ -451,60 +545,76 @@ impl AppState {
         });
     }
 
-    fn handle_click(&mut self, id: ControlId) {
+    fn handle_click(&mut self, id: ControlId) -> ClickAction {
         match id {
-            ControlId::CloseBtn | ControlId::CancelUninstall | ControlId::CloseAfterDone => unsafe {
-                let _ = DestroyWindow(self.hwnd);
-            },
-            ControlId::MinBtn => unsafe {
-                let _ = ShowWindow(self.hwnd, SW_MINIMIZE);
-            },
+            ControlId::CloseBtn => {
+                if self.is_busy() {
+                    ClickAction::None
+                } else {
+                    ClickAction::CloseWindow
+                }
+            }
+            ControlId::CancelUninstall | ControlId::CloseAfterDone => ClickAction::CloseWindow,
+            ControlId::MinBtn => ClickAction::MinimizeWindow,
             ControlId::BrowseDir => {
-                if let Some(dir) = pick_install_folder(self.hwnd, &self.install_dir) {
-                    let ends_with_hikaria = dir
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .is_some_and(|n| n.eq_ignore_ascii_case("Hikaria"));
-                    self.install_dir = if ends_with_hikaria {
-                        dir
-                    } else {
-                        dir.join("Hikaria")
-                    };
-                    self.invalidate();
+                if self.modal_dialog_open {
+                    ClickAction::None
+                } else {
+                    self.modal_dialog_open = true;
+                    ClickAction::BrowseInstallDir(self.install_dir.clone())
                 }
             }
             ControlId::ChkDesktop => {
                 self.create_desktop_shortcut = !self.create_desktop_shortcut;
                 self.invalidate();
+                ClickAction::None
             }
             ControlId::ChkStartMenu => {
                 self.create_start_menu = !self.create_start_menu;
                 self.invalidate();
+                ClickAction::None
             }
             ControlId::ChkAutoStart => {
                 self.auto_start = !self.auto_start;
                 self.invalidate();
+                ClickAction::None
             }
-            ControlId::InstallNow => self.start_install(),
+            ControlId::InstallNow => self.try_begin_install(),
             ControlId::ChkLaunchAfter => {
                 self.launch_after_install = !self.launch_after_install;
                 self.invalidate();
+                ClickAction::None
             }
             ControlId::FinishBtn => {
-                if let Page::InstallDone { ref exe_path } = self.page {
+                if let Page::InstallDone { ref exe_path, .. } = self.page {
                     if self.launch_after_install {
-                        launch_app(exe_path);
+                        return ClickAction::LaunchAndClose(exe_path.clone());
                     }
                 }
-                unsafe {
-                    let _ = DestroyWindow(self.hwnd);
-                }
+                ClickAction::CloseWindow
             }
             ControlId::ChkRemoveData => {
                 self.remove_user_data = !self.remove_user_data;
                 self.invalidate();
+                ClickAction::None
             }
-            ControlId::ConfirmUninstall => self.start_uninstall(),
+            ControlId::ConfirmUninstall => {
+                self.start_uninstall();
+                ClickAction::None
+            }
+            ControlId::BackFromError => {
+                if !self.payload_corrupted {
+                    self.page = if self.error_origin_uninstall {
+                        Page::UninstallConfirm
+                    } else {
+                        Page::InstallWelcome
+                    };
+                    self.hovered = None;
+                    self.pressed = None;
+                    self.invalidate();
+                }
+                ClickAction::None
+            }
         }
     }
 
@@ -546,7 +656,9 @@ impl AppState {
             match self.page.clone() {
                 Page::InstallWelcome => self.draw_install_welcome(&rt, card_rect),
                 Page::Installing => self.draw_progress_page(&rt, card_rect, false),
-                Page::InstallDone { .. } => self.draw_install_done(&rt, card_rect),
+                Page::InstallDone { warnings, .. } => {
+                    self.draw_install_done(&rt, card_rect, &warnings)
+                }
                 Page::UninstallConfirm => self.draw_uninstall_confirm(&rt, card_rect),
                 Page::Uninstalling => self.draw_progress_page(&rt, card_rect, true),
                 Page::UninstallDone => self.draw_uninstall_done(&rt, card_rect),
@@ -611,12 +723,15 @@ impl AppState {
 
     unsafe fn draw_header(&mut self, rt: &ID2D1HwndRenderTarget) {
         let p = self.palette;
+        let busy = self.is_busy();
 
         // 右上角最小化与关闭胶囊按钮
         let close_rect = rect_f(WIN_W - 44.0, 16.0, WIN_W - 16.0, 44.0);
         let min_rect = rect_f(WIN_W - 80.0, 16.0, WIN_W - 52.0, 44.0);
         self.hit_rects.push((ControlId::MinBtn, min_rect));
-        self.hit_rects.push((ControlId::CloseBtn, close_rect));
+        if !busy {
+            self.hit_rects.push((ControlId::CloseBtn, close_rect));
+        }
 
         let min_bg = if self.hovered == Some(ControlId::MinBtn) {
             p.secondary_hover
@@ -626,12 +741,14 @@ impl AppState {
         self.draw_rounded_card(rt, min_rect, 14.0, min_bg, p.card_border);
         self.draw_text(rt, "—", &self.fmt_symbol, min_rect, p.text_secondary);
 
-        let close_bg = if self.hovered == Some(ControlId::CloseBtn) {
+        let close_bg = if !busy && self.hovered == Some(ControlId::CloseBtn) {
             p.close_hover
         } else {
             p.secondary_bg
         };
-        let close_fg = if self.hovered == Some(ControlId::CloseBtn) {
+        let close_fg = if busy {
+            p.text_muted
+        } else if self.hovered == Some(ControlId::CloseBtn) {
             p.on_brand
         } else {
             p.text_secondary
@@ -658,11 +775,11 @@ impl AppState {
             );
         }
 
-        // 标题与副标题
-        let title_rect = rect_f(104.0, 28.0, 260.0, 58.0);
+        // 标题与版本徽章（与左侧图标垂直居中对齐）
+        let title_rect = rect_f(104.0, 41.0, 260.0, 71.0);
         self.draw_text(rt, APP_DISPLAY_NAME, &self.fmt_title, title_rect, p.text_primary);
 
-        let badge_rect = rect_f(238.0, 32.0, 298.0, 54.0);
+        let badge_rect = rect_f(238.0, 45.0, 298.0, 67.0);
         self.draw_rounded_card(
             rt,
             badge_rect,
@@ -672,9 +789,6 @@ impl AppState {
         );
         let ver = format!("v{APP_VERSION}");
         self.draw_text(rt, &ver, &self.fmt_badge, badge_rect, p.brand);
-
-        let sub_rect = rect_f(104.0, 62.0, 460.0, 84.0);
-        self.draw_text(rt, APP_SUBTITLE, &self.fmt_subtitle, sub_rect, p.text_secondary);
     }
 
     unsafe fn draw_install_welcome(&mut self, rt: &ID2D1HwndRenderTarget, card: D2D_RECT_F) {
@@ -697,7 +811,12 @@ impl AppState {
             rt,
             &dir_str,
             &self.fmt_small,
-            rect_f(path_box.left + 12.0, path_box.top + 8.0, path_box.right - 10.0, path_box.bottom - 6.0),
+            rect_f(
+                path_box.left + 12.0,
+                path_box.top + 8.0,
+                path_box.right - 10.0,
+                path_box.bottom - 6.0,
+            ),
             p.text_primary,
         );
 
@@ -729,13 +848,21 @@ impl AppState {
             self.auto_start,
         );
 
-        // 底部许可提示 + 主安装按钮
+        // 底部提示（含 UAC 取消等状态提示）+ 主安装按钮
+        let (footer_text, footer_color) = if !self.notice_text.is_empty() {
+            (self.notice_text.as_str(), p.danger)
+        } else {
+            (
+                "开源协议：GPL-3.0-or-later · 用户级安装（无需管理员权限）",
+                p.text_muted,
+            )
+        };
         self.draw_text(
             rt,
-            "开源协议：GPL-3.0-or-later · 用户级安装（无需管理员权限）",
+            footer_text,
             &self.fmt_small,
             rect_f(left, card.bottom - 42.0, right - 150.0, card.bottom - 20.0),
-            p.text_muted,
+            footer_color,
         );
         let install_btn = rect_f(right - 140.0, card.bottom - 52.0, right, card.bottom - 14.0);
         self.draw_button(rt, ControlId::InstallNow, install_btn, "立即安装", true, false);
@@ -772,16 +899,13 @@ impl AppState {
             rect_f(left, card.top + 86.0, right - 60.0, card.top + 108.0),
             p.text_secondary,
         );
-        let fmt_pct = make_text_format(
-            &self.dwrite_factory,
-            13.0,
-            DWRITE_FONT_WEIGHT_SEMI_BOLD,
-            DWRITE_TEXT_ALIGNMENT_TRAILING,
-            true,
+        self.draw_text(
+            rt,
+            &pct,
+            &self.fmt_pct,
+            rect_f(right - 64.0, card.top + 86.0, right, card.top + 108.0),
+            p.brand,
         );
-        if let Ok(fmt) = fmt_pct {
-            self.draw_text(rt, &pct, &fmt, rect_f(right - 64.0, card.top + 86.0, right, card.top + 108.0), p.brand);
-        }
 
         // 进度条轨道与极光渐变填充
         let track = rect_f(left, card.top + 122.0, right, card.top + 134.0);
@@ -834,7 +958,12 @@ impl AppState {
         }
     }
 
-    unsafe fn draw_install_done(&mut self, rt: &ID2D1HwndRenderTarget, card: D2D_RECT_F) {
+    unsafe fn draw_install_done(
+        &mut self,
+        rt: &ID2D1HwndRenderTarget,
+        card: D2D_RECT_F,
+        warnings: &[String],
+    ) {
         let p = self.palette;
         let left = card.left + 26.0;
         let right = card.right - 26.0;
@@ -843,7 +972,7 @@ impl AppState {
             rt,
             "安装完成",
             &self.fmt_title,
-            rect_f(left, card.top + 30.0, right, card.top + 62.0),
+            rect_f(left, card.top + 26.0, right, card.top + 58.0),
             p.success,
         );
         let msg = format!(
@@ -854,14 +983,25 @@ impl AppState {
             rt,
             &msg,
             &self.fmt_body,
-            rect_f(left, card.top + 74.0, right, card.top + 128.0),
+            rect_f(left, card.top + 66.0, right, card.top + 118.0),
             p.text_secondary,
         );
+
+        if !warnings.is_empty() {
+            let warn_line = format!("提示：{}（不影响正常使用）", warnings[0]);
+            self.draw_text(
+                rt,
+                &warn_line,
+                &self.fmt_small,
+                rect_f(left, card.top + 120.0, right, card.top + 140.0),
+                p.text_muted,
+            );
+        }
 
         self.draw_checkbox(
             rt,
             ControlId::ChkLaunchAfter,
-            rect_f(left, card.top + 146.0, left + 260.0, card.top + 170.0),
+            rect_f(left, card.top + 148.0, left + 260.0, card.top + 172.0),
             "完成后立即启动 Hikaria 琉光",
             self.launch_after_install,
         );
@@ -945,16 +1085,20 @@ impl AppState {
             rt,
             "操作未能完成",
             &self.fmt_title,
-            rect_f(left, card.top + 30.0, right, card.top + 64.0),
+            rect_f(left, card.top + 24.0, right, card.top + 56.0),
             p.danger,
         );
         self.draw_text(
             rt,
             msg,
-            &self.fmt_body,
-            rect_f(left, card.top + 76.0, right, card.bottom - 70.0),
+            &self.fmt_error,
+            rect_f(left, card.top + 68.0, right, card.bottom - 66.0),
             p.text_secondary,
         );
+        if !self.payload_corrupted {
+            let back_btn = rect_f(right - 252.0, card.bottom - 54.0, right - 140.0, card.bottom - 16.0);
+            self.draw_button(rt, ControlId::BackFromError, back_btn, "返回修改", true, false);
+        }
         let close_btn = rect_f(right - 128.0, card.bottom - 54.0, right, card.bottom - 16.0);
         self.draw_button(rt, ControlId::CloseAfterDone, close_btn, "关闭", false, false);
     }
@@ -986,7 +1130,11 @@ impl AppState {
             };
             (c, c, p.on_brand)
         } else {
-            let c = if hovered { p.secondary_hover } else { p.secondary_bg };
+            let c = if hovered {
+                p.secondary_hover
+            } else {
+                p.secondary_bg
+            };
             (c, p.card_border, p.text_primary)
         };
 
@@ -1117,6 +1265,7 @@ unsafe fn make_text_format(
     size: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
+    paragraph_align: windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT,
     no_wrap: bool,
 ) -> Result<IDWriteTextFormat, String> {
     let fmt = factory
@@ -1131,7 +1280,7 @@ unsafe fn make_text_format(
         )
         .map_err(|e| format!("CreateTextFormat failed: {e}"))?;
     let _ = fmt.SetTextAlignment(align);
-    let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    let _ = fmt.SetParagraphAlignment(paragraph_align);
     let _ = fmt.SetWordWrapping(if no_wrap {
         DWRITE_WORD_WRAPPING_NO_WRAP
     } else {
@@ -1157,7 +1306,7 @@ fn apply_dwm_window_style(hwnd: HWND, is_dark: bool) {
             std::mem::size_of::<i32>() as u32,
         );
         if corner_res.is_ok() {
-            let _ = SetWindowRgn(hwnd, None, true);
+            let _ = SetWindowRgn(hwnd, None, false);
         } else {
             apply_win10_round_region(hwnd);
         }
@@ -1181,7 +1330,7 @@ unsafe fn apply_win10_round_region(hwnd: HWND) {
     let dpi = GetDpiForWindow(hwnd).max(96) as f32;
     let arc = ((28.0 * dpi / 96.0).round() as i32).clamp(2, w.min(h));
     let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, arc, arc);
-    if !rgn.is_invalid() && SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+    if !rgn.is_invalid() && SetWindowRgn(hwnd, Some(rgn), false) == 0 {
         let _ = DeleteObject(rgn.into());
     }
 }
@@ -1192,6 +1341,9 @@ struct WindowUserData {
 }
 
 pub fn run(cli: CliOptions) {
+    let _com = ComGuard::init_sta();
+    let auto_install = cli.auto_install;
+
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hmodule = GetModuleHandleW(None).unwrap_or_default();
@@ -1246,6 +1398,10 @@ pub fn run(cli: CliOptions) {
         let _ = SetWindowPos(hwnd, None, pos_x, pos_y, phys_w, phys_h, SWP_NOZORDER);
         let _ = ShowWindow(hwnd, SW_SHOW);
 
+        if auto_install {
+            let _ = PostMessageW(Some(hwnd), WM_APP_AUTO_INSTALL, WPARAM(0), LPARAM(0));
+        }
+
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
@@ -1253,6 +1409,60 @@ pub fn run(cli: CliOptions) {
         }
 
         let _ = Box::from_raw(user_data_ptr);
+    }
+}
+
+unsafe fn execute_click_action(hwnd: HWND, user_data: &WindowUserData, action: ClickAction) {
+    match action {
+        ClickAction::None => {}
+        ClickAction::CloseWindow => {
+            let _ = DestroyWindow(hwnd);
+        }
+        ClickAction::MinimizeWindow => {
+            let _ = ShowWindow(hwnd, SW_MINIMIZE);
+        }
+        ClickAction::BrowseInstallDir(initial_dir) => {
+            let picked = pick_install_folder(hwnd, &initial_dir);
+            if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    st.modal_dialog_open = false;
+                    st.pressed = None;
+                    st.hovered = None;
+                    if let Some(dir) = picked {
+                        st.install_dir = normalize_picked_install_dir(dir);
+                        st.notice_text.clear();
+                    }
+                    st.invalidate();
+                }
+            }
+        }
+        ClickAction::RelaunchElevated(opts) => match relaunch_elevated_for_install(hwnd, &opts) {
+            Ok(true) => {
+                let _ = DestroyWindow(hwnd);
+            }
+            Ok(false) => {
+                if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                    if let Some(ref mut st) = *guard {
+                        st.notice_text =
+                            "已取消管理员授权，请改选无需权限的目录或重试。".to_string();
+                        st.invalidate();
+                    }
+                }
+            }
+            Err(err) => {
+                if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                    if let Some(ref mut st) = *guard {
+                        st.error_origin_uninstall = false;
+                        st.page = Page::Error(err);
+                        st.invalidate();
+                    }
+                }
+            }
+        },
+        ClickAction::LaunchAndClose(exe_path) => {
+            launch_app(&exe_path);
+            let _ = DestroyWindow(hwnd);
+        }
     }
 }
 
@@ -1267,8 +1477,11 @@ unsafe extern "system" fn wnd_proc(
         let user_data = &*(cs.lpCreateParams as *const WindowUserData);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
         if let Ok(state) = AppState::new(hwnd, &user_data.cli) {
-            apply_dwm_window_style(hwnd, state.palette.is_dark);
-            *user_data.state.borrow_mut() = Some(state);
+            let is_dark = state.palette.is_dark;
+            if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                *guard = Some(state);
+            }
+            apply_dwm_window_style(hwnd, is_dark);
         }
         return LRESULT(0);
     }
@@ -1280,22 +1493,37 @@ unsafe extern "system" fn wnd_proc(
     let user_data = &*(raw_ptr as *const WindowUserData);
 
     match msg {
+        WM_ERASEBKGND => LRESULT(1),
         WM_SIZE => {
             let w = (lparam.0 & 0xFFFF) as u32;
             let h = ((lparam.0 >> 16) & 0xFFFF) as u32;
-            if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                st.dpi = GetDpiForWindow(hwnd).max(96);
-                st.resize_target(w, h);
-                apply_dwm_window_style(hwnd, st.palette.is_dark);
-                st.invalidate();
+            if w == 0 || h == 0 {
+                return LRESULT(0);
+            }
+            let is_dark = if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    st.dpi = GetDpiForWindow(hwnd).max(96);
+                    st.resize_target(w, h);
+                    Some(st.palette.is_dark)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(dark) = is_dark {
+                apply_dwm_window_style(hwnd, dark);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             LRESULT(0)
         }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let _ = BeginPaint(hwnd, &mut ps);
-            if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                st.paint();
+            if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    st.paint();
+                }
             }
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
@@ -1304,14 +1532,18 @@ unsafe extern "system" fn wnd_proc(
             let mut cursor_x = (lparam.0 & 0xFFFF) as i16 as i32;
             let mut cursor_y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             let mut rc = RECT::default();
-            let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut rc);
+            let _ = GetWindowRect(hwnd, &mut rc);
             cursor_x -= rc.left;
             cursor_y -= rc.top;
-            if let Some(ref st) = *user_data.state.borrow() {
-                let dip_x = st.px_to_dip(cursor_x);
-                let dip_y = st.px_to_dip(cursor_y);
-                if dip_y < 98.0 && st.hit_test(dip_x, dip_y).is_none() {
-                    return LRESULT(HTCAPTION as isize);
+            if let Ok(guard) = user_data.state.try_borrow() {
+                if let Some(ref st) = *guard {
+                    if !st.modal_dialog_open {
+                        let dip_x = st.px_to_dip(cursor_x);
+                        let dip_y = st.px_to_dip(cursor_y);
+                        if dip_y < 98.0 && st.hit_test(dip_x, dip_y).is_none() {
+                            return LRESULT(HTCAPTION as isize);
+                        }
+                    }
                 }
             }
             LRESULT(HTCLIENT as isize)
@@ -1319,17 +1551,21 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                let dip_x = st.px_to_dip(x);
-                let dip_y = st.px_to_dip(y);
-                let hit = st.hit_test(dip_x, dip_y);
-                let cursor = if hit.is_some() { IDC_HAND } else { IDC_ARROW };
-                if let Ok(hc) = LoadCursorW(None, cursor) {
-                    SetCursor(Some(hc));
-                }
-                if st.hovered != hit {
-                    st.hovered = hit;
-                    st.invalidate();
+            if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    if !st.modal_dialog_open {
+                        let dip_x = st.px_to_dip(x);
+                        let dip_y = st.px_to_dip(y);
+                        let hit = st.hit_test(dip_x, dip_y);
+                        let cursor = if hit.is_some() { IDC_HAND } else { IDC_ARROW };
+                        if let Ok(hc) = LoadCursorW(None, cursor) {
+                            SetCursor(Some(hc));
+                        }
+                        if st.hovered != hit {
+                            st.hovered = hit;
+                            st.invalidate();
+                        }
+                    }
                 }
             }
             LRESULT(0)
@@ -1337,108 +1573,211 @@ unsafe extern "system" fn wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                let dip_x = st.px_to_dip(x);
-                let dip_y = st.px_to_dip(y);
-                st.pressed = st.hit_test(dip_x, dip_y);
-                st.invalidate();
+            let should_capture = if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    if st.modal_dialog_open {
+                        false
+                    } else {
+                        let dip_x = st.px_to_dip(x);
+                        let dip_y = st.px_to_dip(y);
+                        st.pressed = st.hit_test(dip_x, dip_y);
+                        st.invalidate();
+                        st.pressed.is_some()
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if should_capture {
+                let _ = SetCapture(hwnd);
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let clicked = {
-                let mut guard = user_data.state.borrow_mut();
+            let action = if let Ok(mut guard) = user_data.state.try_borrow_mut() {
                 if let Some(ref mut st) = *guard {
-                    let dip_x = st.px_to_dip(x);
-                    let dip_y = st.px_to_dip(y);
-                    let hit = st.hit_test(dip_x, dip_y);
-                    let was_pressed = st.pressed.take();
-                    st.invalidate();
-                    if hit.is_some() && hit == was_pressed {
-                        hit
+                    if st.modal_dialog_open {
+                        st.pressed = None;
+                        ClickAction::None
                     } else {
-                        None
+                        let dip_x = st.px_to_dip(x);
+                        let dip_y = st.px_to_dip(y);
+                        let hit = st.hit_test(dip_x, dip_y);
+                        let was_pressed = st.pressed.take();
+                        st.invalidate();
+                        if let Some(id) = hit {
+                            if Some(id) == was_pressed {
+                                st.handle_click(id)
+                            } else {
+                                ClickAction::None
+                            }
+                        } else {
+                            ClickAction::None
+                        }
                     }
                 } else {
-                    None
+                    ClickAction::None
                 }
+            } else {
+                ClickAction::None
             };
-            if let Some(id) = clicked {
-                if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                    st.handle_click(id);
+            // 必须在读取 `st.pressed` 并释放 RefCell 借用之后再调用 `ReleaseCapture()`，
+            // 因为 `ReleaseCapture()` 会同步触发 `WM_CAPTURECHANGED` 清空 `st.pressed`。
+            let _ = ReleaseCapture();
+            // 重要：此时 `user_data.state` 的 RefCell 借用已完全释放，可安全执行模态对话框或同步消息
+            execute_click_action(hwnd, user_data, action);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    if st.pressed.take().is_some() {
+                        st.invalidate();
+                    }
                 }
             }
             LRESULT(0)
         }
         WM_TIMER => {
             if wparam.0 == TIMER_SHIMMER_ID {
-                if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                    st.shimmer_phase += 0.14;
-                    st.invalidate();
+                if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                    if let Some(ref mut st) = *guard {
+                        st.shimmer_phase += 0.14;
+                        st.invalidate();
+                    }
                 }
             }
             LRESULT(0)
         }
+        WM_APP_AUTO_INSTALL => {
+            let action = if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    if matches!(st.page, Page::InstallWelcome) {
+                        st.try_begin_install()
+                    } else {
+                        ClickAction::None
+                    }
+                } else {
+                    ClickAction::None
+                }
+            } else {
+                ClickAction::None
+            };
+            execute_click_action(hwnd, user_data, action);
+            LRESULT(0)
+        }
         WM_APP_PROGRESS => {
-            if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                let update = st.worker_latest.lock().ok().and_then(|mut g| g.take());
-                if let Some(u) = update {
-                    st.progress = u.progress;
-                    st.status_text = u.status;
-                    st.detail_text = u.detail;
-                    st.invalidate();
+            if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    let update = st.worker_latest.lock().ok().and_then(|mut g| g.take());
+                    if let Some(u) = update {
+                        st.progress = u.progress;
+                        st.status_text = u.status;
+                        st.detail_text = u.detail;
+                        st.invalidate();
+                    }
                 }
             }
             LRESULT(0)
         }
         WM_APP_DONE => {
-            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), TIMER_SHIMMER_ID);
-            if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                let res = st.worker_result.lock().ok().and_then(|mut g| g.take());
-                st.progress = 1.0;
-                st.page = match res {
-                    Some(Ok(Some(exe_path))) => Page::InstallDone { exe_path },
-                    Some(Ok(None)) => Page::UninstallDone,
-                    Some(Err(err)) => Page::Error(err),
-                    None => Page::Error("未知状态".to_string()),
-                };
-                st.invalidate();
+            let _ = KillTimer(Some(hwnd), TIMER_SHIMMER_ID);
+            if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    let res = st.worker_result.lock().ok().and_then(|mut g| g.take());
+                    st.progress = 1.0;
+                    st.page = match res {
+                        Some(Ok(WorkerOutcome::Install(outcome))) => Page::InstallDone {
+                            exe_path: outcome.exe_path,
+                            warnings: outcome.warnings,
+                        },
+                        Some(Ok(WorkerOutcome::Uninstall)) => {
+                            st.uninstall_completed_dir = Some(st.uninstall_dir.clone());
+                            Page::UninstallDone
+                        }
+                        Some(Err(err)) => Page::Error(err),
+                        None => Page::Error("未知状态".to_string()),
+                    };
+                    st.invalidate();
+                }
             }
             LRESULT(0)
         }
         WM_APP_ERROR => {
-            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), TIMER_SHIMMER_ID);
-            if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                let res = st.worker_result.lock().ok().and_then(|mut g| g.take());
-                let msg_text = match res {
-                    Some(Err(err)) => err,
-                    _ => "安装或卸载过程中出现错误".to_string(),
-                };
-                st.page = Page::Error(msg_text);
-                st.invalidate();
+            let _ = KillTimer(Some(hwnd), TIMER_SHIMMER_ID);
+            if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    let res = st.worker_result.lock().ok().and_then(|mut g| g.take());
+                    let msg_text = match res {
+                        Some(Err(err)) => err,
+                        _ => "安装或卸载过程中出现错误".to_string(),
+                    };
+                    st.page = Page::Error(msg_text);
+                    st.invalidate();
+                }
             }
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            if let Some(ref mut st) = *user_data.state.borrow_mut() {
-                let is_dark = detect_windows_dark_mode();
-                if st.palette.is_dark != is_dark {
-                    st.palette = if is_dark {
-                        LiuliThemePalette::dark()
+            let new_dark = if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                if let Some(ref mut st) = *guard {
+                    let is_dark = detect_windows_dark_mode();
+                    if st.palette.is_dark != is_dark {
+                        st.palette = if is_dark {
+                            LiuliThemePalette::dark()
+                        } else {
+                            LiuliThemePalette::light()
+                        };
+                        Some(is_dark)
                     } else {
-                        LiuliThemePalette::light()
-                    };
-                    apply_dwm_window_style(hwnd, is_dark);
-                    st.invalidate();
+                        None
+                    }
+                } else {
+                    None
                 }
+            } else {
+                None
+            };
+            if let Some(is_dark) = new_dark {
+                apply_dwm_window_style(hwnd, is_dark);
+                let _ = InvalidateRect(Some(hwnd), None, false);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_CLOSE => {
+            let block_close = if let Ok(guard) = user_data.state.try_borrow() {
+                guard
+                    .as_ref()
+                    .is_some_and(|st| st.is_busy() || st.modal_dialog_open)
+            } else {
+                false
+            };
+            if block_close {
+                LRESULT(0)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
         WM_DESTROY => {
-            let _ = windows::Win32::UI::WindowsAndMessaging::KillTimer(Some(hwnd), TIMER_SHIMMER_ID);
-            *user_data.state.borrow_mut() = None;
+            let _ = KillTimer(Some(hwnd), TIMER_SHIMMER_ID);
+            let cleanup_dir = if let Ok(mut guard) = user_data.state.try_borrow_mut() {
+                let dir = guard
+                    .as_ref()
+                    .and_then(|st| st.uninstall_completed_dir.clone());
+                *guard = None;
+                dir
+            } else {
+                None
+            };
+            if let Some(dir) = cleanup_dir {
+                if let Ok(self_exe) = std::env::current_exe() {
+                    schedule_self_cleanup(&self_exe, &dir);
+                }
+            }
             PostQuitMessage(0);
             LRESULT(0)
         }

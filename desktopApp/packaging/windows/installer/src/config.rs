@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 pub const APP_DISPLAY_NAME: &str = "Hikaria 琉光";
-pub const APP_SUBTITLE: &str = "现代琉光质感桌面 QQ 客户端";
 pub const APP_PUBLISHER: &str = "7yunluo";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const EXE_NAME: &str = "Hikaria.exe";
@@ -12,12 +11,31 @@ pub const UNINSTALL_REG_SUBKEY: &str =
 pub const RUN_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 pub const RUN_VALUE_NAME: &str = "HikariaDesktop";
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliOptions {
     pub uninstall: bool,
     pub silent: bool,
     pub remove_data: bool,
+    pub auto_install: bool,
+    pub create_desktop_shortcut: bool,
+    pub create_start_menu: bool,
+    pub auto_start: bool,
     pub custom_dir: Option<PathBuf>,
+}
+
+impl Default for CliOptions {
+    fn default() -> Self {
+        Self {
+            uninstall: false,
+            silent: false,
+            remove_data: false,
+            auto_install: false,
+            create_desktop_shortcut: true,
+            create_start_menu: true,
+            auto_start: false,
+            custom_dir: None,
+        }
+    }
 }
 
 pub fn parse_cli_args<I, S>(args: I) -> CliOptions
@@ -36,14 +54,22 @@ where
             opts.silent = true;
         } else if lower == "--remove-data" || lower == "/removedata" {
             opts.remove_data = true;
+        } else if lower == "--auto-install" {
+            opts.auto_install = true;
+        } else if lower == "--no-desktop" {
+            opts.create_desktop_shortcut = false;
+        } else if lower == "--no-start-menu" {
+            opts.create_start_menu = false;
+        } else if lower == "--auto-start" {
+            opts.auto_start = true;
         } else if let Some(rest) = arg.strip_prefix("--dir=") {
-            let trimmed = rest.trim().trim_matches('"');
+            let trimmed = rest.trim().trim_matches('"').trim();
             if !trimmed.is_empty() {
                 opts.custom_dir = Some(PathBuf::from(trimmed));
             }
         } else if lower == "--dir" {
             if let Some(next_arg) = iter.next() {
-                let trimmed = next_arg.as_ref().trim().trim_matches('"');
+                let trimmed = next_arg.as_ref().trim().trim_matches('"').trim();
                 if !trimmed.is_empty() {
                     opts.custom_dir = Some(PathBuf::from(trimmed));
                 }
@@ -51,6 +77,43 @@ where
         }
     }
     opts
+}
+
+pub fn normalize_picked_install_dir(picked: PathBuf) -> PathBuf {
+    let ends_with_hikaria = picked
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("Hikaria"));
+    if ends_with_hikaria {
+        picked
+    } else {
+        picked.join("Hikaria")
+    }
+}
+
+pub fn validate_install_dir(dir: &std::path::Path) -> Result<(), String> {
+    let raw = dir.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("安装目录不能为空，请选择有效的目标文件夹。".to_string());
+    }
+    // Reject bare drive roots such as "C:\" or "D:"
+    let normalized_slash = trimmed.replace('/', "\\");
+    let without_trailing = normalized_slash.trim_end_matches('\\');
+    if without_trailing.len() <= 2 && without_trailing.ends_with(':') {
+        return Err("不能直接安装到磁盘根目录，请选择子文件夹（例如 D:\\Hikaria）。".to_string());
+    }
+    // Reject Windows system root directory directly
+    if let Ok(win_dir) = std::env::var("SystemRoot") {
+        let win_norm = win_dir.replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+        let target_norm = without_trailing.to_ascii_lowercase();
+        if !win_norm.is_empty()
+            && (target_norm == win_norm || target_norm.starts_with(&format!("{win_norm}\\")))
+        {
+            return Err("不能将应用程序安装到 Windows 系统目录中，请选择其他目录。".to_string());
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

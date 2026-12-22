@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Arch = "",
     [string]$DownloadUrl = "",
     [switch]$Force
@@ -38,14 +38,21 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DesktopDir = (Resolve-Path (Join-Path $ScriptDir "..\..")).Path
 $AppResourcesDir = Join-Path $DesktopDir "packaging\app-resources"
 
+# x86_64 uses Gyan essentials static build (ffmpeg.exe only — Hikaria probes via `ffmpeg -i` fallback,
+# avoiding a duplicate 105 MB ffprobe.exe and ~82 MB of unused BtbN full-build codecs/filters).
+# arm64 uses tordona essentials-shared build (~22 MB 7z with slim shared DLLs + ffmpeg.exe + ffprobe.exe).
 switch ($NormalizedArch) {
     "x86_64" {
         $ComposeArchDir = "windows-x64"
-        $DefaultAsset = "ffmpeg-master-latest-win64-gpl-shared.zip"
+        $DefaultAsset = "ffmpeg-release-essentials.7z"
+        $DefaultUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.7z"
+        $SkipFfprobe = $true
     }
     "arm64" {
         $ComposeArchDir = "windows-arm64"
-        $DefaultAsset = "ffmpeg-master-latest-winarm64-gpl-shared.zip"
+        $DefaultAsset = "ffmpeg-master-latest-essentials-shared-win-arm64.7z"
+        $DefaultUrl = "https://github.com/tordona/ffmpeg-win-arm64/releases/latest/download/ffmpeg-master-latest-essentials-shared-win-arm64.7z"
+        $SkipFfprobe = $false
     }
 }
 
@@ -54,53 +61,56 @@ $EffectiveUrl = if (-not [string]::IsNullOrWhiteSpace($DownloadUrl)) {
 } elseif (-not [string]::IsNullOrWhiteSpace($env:HIKARIA_FFMPEG_URL)) {
     $env:HIKARIA_FFMPEG_URL.Trim()
 } else {
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$DefaultAsset"
+    $DefaultUrl
+}
+
+$ArchiveFileName = [System.IO.Path]::GetFileName(($EffectiveUrl -split '\?')[0])
+if ([string]::IsNullOrWhiteSpace($ArchiveFileName)) {
+    $ArchiveFileName = $DefaultAsset
 }
 
 $TargetBinDir = Join-Path $AppResourcesDir "$ComposeArchDir\bin"
 $MarkerFile = Join-Path $TargetBinDir ".ffmpeg-source.txt"
 $FfmpegExe = Join-Path $TargetBinDir "ffmpeg.exe"
-$FfprobeExe = Join-Path $TargetBinDir "ffprobe.exe"
 
-$ExpectedMarker = "arch=$NormalizedArch`nurl=$EffectiveUrl"
+$ExpectedMarker = "arch=$NormalizedArch`nurl=$EffectiveUrl`nskip_ffprobe=$SkipFfprobe"
 
-if (-not $Force -and (Test-Path $FfmpegExe) -and (Test-Path $FfprobeExe) -and (Test-Path $MarkerFile)) {
-    $hasAvCodec = @(Get-ChildItem -Path $TargetBinDir -Filter "avcodec-*.dll" -ErrorAction SilentlyContinue).Count -gt 0
+if (-not $Force -and (Test-Path $FfmpegExe) -and (Test-Path $MarkerFile)) {
     $currentMarker = (Get-Content -Path $MarkerFile -Raw -Encoding UTF8).Trim()
-    if ($hasAvCodec -and $currentMarker -eq $ExpectedMarker) {
-        Write-Host "==> Bundled FFmpeg ($NormalizedArch) already staged at $TargetBinDir"
+    if ($currentMarker -eq $ExpectedMarker) {
+        Write-Host "==> Bundled slim FFmpeg ($NormalizedArch) already staged at $TargetBinDir"
         exit 0
     }
 }
 
 $CacheDir = Join-Path $DesktopDir "build\ffmpeg-cache"
 New-Item -ItemType Directory -Force -Path $CacheDir | Out-Null
-$ZipFile = Join-Path $CacheDir $DefaultAsset
-$TempZip = "$ZipFile.part"
+$ArchivePath = Join-Path $CacheDir $ArchiveFileName
+$TempArchive = "$ArchivePath.part"
 
-if ($Force -or -not (Test-Path $ZipFile) -or ((Get-Item $ZipFile).Length -lt 10MB)) {
-    Write-Host "==> Downloading FFmpeg ($NormalizedArch) from $EffectiveUrl ..."
-    if (Test-Path $TempZip) {
-        Remove-Item -Force $TempZip
+if ($Force -or -not (Test-Path $ArchivePath) -or ((Get-Item $ArchivePath).Length -lt 5MB)) {
+    Write-Host "==> Downloading slim FFmpeg ($NormalizedArch) from $EffectiveUrl ..."
+    if (Test-Path $TempArchive) {
+        Remove-Item -Force $TempArchive
     }
     $curl = Get-Command "curl.exe" -ErrorAction SilentlyContinue
     $downloaded = $false
     if ($curl) {
-        & $curl.Source -fSL --retry 3 --retry-delay 2 --connect-timeout 20 -o $TempZip $EffectiveUrl
-        if ($LASTEXITCODE -eq 0 -and (Test-Path $TempZip) -and ((Get-Item $TempZip).Length -gt 10MB)) {
+        & $curl.Source -fSL --retry 3 --retry-delay 2 --connect-timeout 20 -o $TempArchive $EffectiveUrl
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $TempArchive) -and ((Get-Item $TempArchive).Length -gt 5MB)) {
             $downloaded = $true
         }
     }
     if (-not $downloaded) {
-        if (Test-Path $TempZip) {
-            Remove-Item -Force $TempZip
+        if (Test-Path $TempArchive) {
+            Remove-Item -Force $TempArchive
         }
         $attempt = 0
         while (-not $downloaded -and $attempt -lt 3) {
             $attempt++
             try {
-                Invoke-WebRequest -Uri $EffectiveUrl -OutFile $TempZip -UseBasicParsing -Headers @{ "User-Agent" = "Hikaria-Build" }
-                if ((Test-Path $TempZip) -and ((Get-Item $TempZip).Length -gt 10MB)) {
+                Invoke-WebRequest -Uri $EffectiveUrl -OutFile $TempArchive -UseBasicParsing -Headers @{ "User-Agent" = "Hikaria-Build" }
+                if ((Test-Path $TempArchive) -and ((Get-Item $TempArchive).Length -gt 5MB)) {
                     $downloaded = $true
                 }
             } catch {
@@ -112,60 +122,103 @@ if ($Force -or -not (Test-Path $ZipFile) -or ((Get-Item $ZipFile).Length -lt 10M
         }
     }
     if (-not $downloaded) {
-        throw "Downloaded FFmpeg archive is missing or truncated: $TempZip"
+        throw "Downloaded FFmpeg archive is missing or truncated: $TempArchive"
     }
-    Move-Item -Force $TempZip $ZipFile
+    Move-Item -Force $TempArchive $ArchivePath
 } else {
-    Write-Host "==> Reusing cached FFmpeg archive: $ZipFile"
+    Write-Host "==> Reusing cached FFmpeg archive: $ArchivePath"
 }
 
 New-Item -ItemType Directory -Force -Path $TargetBinDir | Out-Null
 Get-ChildItem -Path $TargetBinDir -Force | Remove-Item -Force -Recurse
 
-Write-Host "==> Extracting ffmpeg.exe, ffprobe.exe, and shared DLLs into $TargetBinDir ..."
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [System.IO.Compression.ZipFile]::OpenRead($ZipFile)
-try {
-    $extractedCount = 0
-    foreach ($entry in $zip.Entries) {
-        if ([string]::IsNullOrEmpty($entry.Name)) {
-            continue
+$extractedCount = 0
+if ($ArchivePath.EndsWith(".zip", [System.StringComparison]::OrdinalIgnoreCase)) {
+    Write-Host "==> Extracting FFmpeg binaries from ZIP into $TargetBinDir ..."
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ArchivePath)
+    try {
+        foreach ($entry in $zip.Entries) {
+            if ([string]::IsNullOrEmpty($entry.Name)) { continue }
+            $normPath = $entry.FullName.Replace('\', '/')
+            $destPath = $null
+            if ($normPath -match '(^|/)bin/(ffmpeg\.exe|ffprobe\.exe|[^/]+\.dll)$') {
+                if ($SkipFfprobe -and $entry.Name -ieq 'ffprobe.exe') { continue }
+                $destPath = Join-Path $TargetBinDir $entry.Name
+            } elseif ($normPath -match '(^|/)LICENSE(\.txt)?$') {
+                $destPath = Join-Path $TargetBinDir "FFMPEG-LICENSE.txt"
+            }
+            if ($null -ne $destPath) {
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+                $extractedCount++
+            }
         }
-        $normPath = $entry.FullName.Replace('\', '/')
-        $destPath = $null
-        if ($normPath -match '(^|/)bin/(ffmpeg\.exe|ffprobe\.exe|[^/]+\.dll)$') {
-            $destPath = Join-Path $TargetBinDir $entry.Name
-        } elseif ($normPath -match '^[^/]+/LICENSE\.txt$') {
-            $destPath = Join-Path $TargetBinDir "FFMPEG-LICENSE.txt"
-        }
-        if ($null -ne $destPath) {
-            [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
-            $extractedCount++
-        }
+    } finally {
+        $zip.Dispose()
     }
-} finally {
-    $zip.Dispose()
+} else {
+    Write-Host "==> Extracting slim FFmpeg from 7z archive into $TargetBinDir ..."
+    $stageTmp = Join-Path $CacheDir ("extract_" + [System.Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $stageTmp | Out-Null
+    try {
+        $extractedOk = $false
+        $tarCmd = Get-Command "tar.exe" -ErrorAction SilentlyContinue
+        if ($tarCmd) {
+            & $tarCmd.Source -xf $ArchivePath -C $stageTmp
+            if ($LASTEXITCODE -eq 0) {
+                $extractedOk = $true
+            }
+        }
+        if (-not $extractedOk) {
+            $sevenZip = Get-Command "7z.exe" -ErrorAction SilentlyContinue
+            if (-not $sevenZip -and (Test-Path "C:\Program Files\7-Zip\7z.exe")) {
+                $sevenZip = Get-Item "C:\Program Files\7-Zip\7z.exe"
+            }
+            if ($sevenZip) {
+                $exe7z = if ($sevenZip -is [System.IO.FileInfo]) { $sevenZip.FullName } else { $sevenZip.Source }
+                & $exe7z x $ArchivePath "-o$stageTmp" -y | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    $extractedOk = $true
+                }
+            }
+        }
+        if (-not $extractedOk) {
+            throw "Failed to extract $ArchivePath (neither tar.exe nor 7z.exe succeeded)."
+        }
+
+        $allFiles = Get-ChildItem -Path $stageTmp -Recurse -File
+        foreach ($f in $allFiles) {
+            $rel = $f.FullName.Substring($stageTmp.Length).Replace('\', '/')
+            if ($rel -match '(^|/)bin/(ffmpeg\.exe|ffprobe\.exe|[^/]+\.dll)$') {
+                if ($SkipFfprobe -and $f.Name -ieq 'ffprobe.exe') { continue }
+                Copy-Item -Force $f.FullName (Join-Path $TargetBinDir $f.Name)
+                $extractedCount++
+            } elseif ($rel -match '(^|/)LICENSE(\.txt)?$') {
+                Copy-Item -Force $f.FullName (Join-Path $TargetBinDir "FFMPEG-LICENSE.txt")
+                $extractedCount++
+            }
+        }
+    } finally {
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stageTmp
+    }
 }
 
-if (-not (Test-Path $FfmpegExe) -or -not (Test-Path $FfprobeExe)) {
-    throw "Extracted FFmpeg directory is missing ffmpeg.exe or ffprobe.exe in $TargetBinDir"
-}
-$dlls = @(Get-ChildItem -Path $TargetBinDir -Filter "*.dll")
-if ($dlls.Count -eq 0) {
-    throw "Expected shared FFmpeg DLLs in $TargetBinDir, found none"
+if (-not (Test-Path $FfmpegExe)) {
+    throw "Extracted FFmpeg directory is missing ffmpeg.exe in $TargetBinDir"
 }
 
 if ($NormalizedArch -eq $HostArch) {
-    Write-Host "==> Verifying staged ffmpeg.exe & ffprobe.exe on native $HostArch host..."
+    Write-Host "==> Verifying staged ffmpeg.exe (version & libx264 encoder) on native $HostArch host..."
     $ffOut = & $FfmpegExe -version 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "Staged ffmpeg.exe failed verification (exit=$LASTEXITCODE): $ffOut"
     }
-    $fpOut = & $FfprobeExe -version 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "Staged ffprobe.exe failed verification (exit=$LASTEXITCODE): $fpOut"
-    }
     Write-Host ($ffOut | Select-Object -First 1)
+    $encOut = & $FfmpegExe -hide_banner -encoders 2>&1 | Out-String
+    if ($encOut -notmatch 'libx264') {
+        throw "Staged ffmpeg.exe does not include required libx264 encoder"
+    }
+    Write-Host "==> Verified libx264 encoder support in bundled ffmpeg.exe"
 }
 
 Set-Content -Path $MarkerFile -Value $ExpectedMarker -Encoding UTF8 -NoNewline

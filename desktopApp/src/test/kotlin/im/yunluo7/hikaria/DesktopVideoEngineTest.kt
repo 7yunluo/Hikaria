@@ -107,6 +107,59 @@ class DesktopVideoEngineTest {
     }
 
     @Test
+    fun parseFfmpegProbeStderrHandlesNormalRotatedAndAudioFreeStreams() {
+        val landscapeStderr = """
+            Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'sample.mp4':
+              Duration: 00:00:12.50, start: 0.000000, bitrate: 2923 kb/s
+              Stream #0:0[0x1](und): Video: h264 (High) (avc1 / 0x31637661), yuv420p(progressive), 1920x1080 [SAR 1:1 DAR 16:9], 2790 kb/s, 29.97 fps, 29.97 tbr, 30k tbn
+              Stream #0:1[0x2](und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 128 kb/s
+            At least one output file must be specified
+        """.trimIndent()
+        val normal = DesktopVideoEngine.parseFfmpegProbeStderr(landscapeStderr)
+        assertNotNull(normal)
+        assertEquals(1920, normal!!.width)
+        assertEquals(1080, normal.height)
+        assertEquals(12_500L, normal.durationMs)
+        assertEquals(29.97, normal.fps, 0.05)
+        assertTrue(normal.hasAudio)
+
+        val portraitStderr = """
+            Input #0, mov,mp4, from 'vertical.mp4':
+              Duration: 00:00:04.00, start: 0.000000, bitrate: 1500 kb/s
+              Stream #0:0[0x1]: Video: hevc (Main), yuv420p(tv), 1920x1080, 60 fps, 60 tbr
+                Side data:
+                  displaymatrix: rotation of -90.00 degrees
+        """.trimIndent()
+        val portrait = DesktopVideoEngine.parseFfmpegProbeStderr(portraitStderr)
+        assertNotNull(portrait)
+        assertEquals(1080, portrait!!.width)
+        assertEquals(1920, portrait.height)
+        assertEquals(4_000L, portrait.durationMs)
+        assertEquals(60.0, portrait.fps, 0.01)
+        assertFalse(portrait.hasAudio)
+
+        val legacyTagStderr = """
+            Input #0, mov,mp4, from 'legacy.mp4':
+              Duration: 00:00:02.00, start: 0.000000
+              Stream #0:0(und): Video: h264, yuv420p, 1280x720, 24 tbr
+                Metadata:
+                  rotate          : 270
+        """.trimIndent()
+        val legacy = DesktopVideoEngine.parseFfmpegProbeStderr(legacyTagStderr)
+        assertNotNull(legacy)
+        assertEquals(720, legacy!!.width)
+        assertEquals(1280, legacy.height)
+        assertEquals(24.0, legacy.fps, 0.01)
+
+        assertNull(DesktopVideoEngine.parseFfmpegProbeStderr("no streams here"))
+        assertNull(
+            DesktopVideoEngine.parseFfmpegProbeStderr(
+                "Stream #0:0: Audio: aac, 44100 Hz, stereo",
+            ),
+        )
+    }
+
+    @Test
     fun clampAtempoAndPlaybackDimensionAndViewerHelpersWorkCorrectly() {
         assertEquals("atempo=1.0", DesktopVideoEngine.clampAtempoFilter(1.0f))
         assertEquals("atempo=0.500", DesktopVideoEngine.clampAtempoFilter(0.5f))
@@ -133,7 +186,6 @@ class DesktopVideoEngineTest {
     @Test
     fun ffmpegSmokeTestProbesExtractsPosterAndCompressesSyntheticVideo() = runBlocking {
         val ffmpeg = DesktopVideoEngine.findExecutable("ffmpeg") ?: return@runBlocking
-        if (DesktopVideoEngine.findExecutable("ffprobe") == null) return@runBlocking
 
         val src = File(tempFolder.root, "synthetic.mp4")
         val genProc = ProcessBuilder(

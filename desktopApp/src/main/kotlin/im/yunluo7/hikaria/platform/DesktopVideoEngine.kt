@@ -236,10 +236,18 @@ object DesktopVideoEngine {
     fun isFfprobeAvailable(): Boolean = findExecutable("ffprobe") != null
 
     suspend fun probeVideo(source: String): DesktopVideoInfo? = withContext(Dispatchers.IO) {
-        val ffprobe = findExecutable("ffprobe") ?: return@withContext null
         if (source.isBlank()) return@withContext null
+        val ffprobe = findExecutable("ffprobe")
+        if (ffprobe != null) {
+            probeVideoWithFfprobe(ffprobe, source)?.let { return@withContext it }
+        }
+        val ffmpeg = findExecutable("ffmpeg") ?: return@withContext null
+        probeVideoWithFfmpeg(ffmpeg, source)
+    }
+
+    private suspend fun probeVideoWithFfprobe(ffprobe: String, source: String): DesktopVideoInfo? {
         var process: Process? = null
-        try {
+        return try {
             val proc = ProcessBuilder(
                 ffprobe,
                 "-v", "quiet",
@@ -285,19 +293,13 @@ object DesktopVideoEngine {
             if (!finished) {
                 proc.destroyForcibly()
                 runCatching { outThread.join(300L) }
-                return@withContext null
+                return null
             }
             runCatching { outThread.join(500L) }
             val jsonText = out.toString(Charsets.UTF_8)
-            if (proc.exitValue() != 0 || jsonText.isBlank()) return@withContext null
+            if (proc.exitValue() != 0 || jsonText.isBlank()) return null
             val parsed = parseFfprobeJson(jsonText)
-            if (parsed != null && parsed.fileSizeBytes <= 0L && !source.startsWith("http", ignoreCase = true)) {
-                val localFile = File(source.removePrefix("file://"))
-                if (localFile.exists()) {
-                    return@withContext parsed.copy(fileSizeBytes = localFile.length())
-                }
-            }
-            parsed
+            attachLocalFileSize(parsed, source)
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
@@ -306,6 +308,162 @@ object DesktopVideoEngine {
             runCatching { process?.destroyForcibly() }
         }
     }
+
+    private suspend fun probeVideoWithFfmpeg(ffmpeg: String, source: String): DesktopVideoInfo? {
+        var process: Process? = null
+        return try {
+            val proc = ProcessBuilder(
+                ffmpeg,
+                "-hide_banner",
+                "-i",
+                source,
+            )
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            process = proc
+            val maxBytes = 256 * 1024
+            val errBuf = ByteArrayOutputStream()
+            val errThread = Thread {
+                runCatching {
+                    val buf = ByteArray(4096)
+                    proc.errorStream.use { input ->
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            if (errBuf.size() < maxBytes) {
+                                val toWrite = minOf(n, maxBytes - errBuf.size())
+                                errBuf.write(buf, 0, toWrite)
+                            }
+                        }
+                    }
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+            val timeoutMs = if (source.startsWith("http", ignoreCase = true)) 12_000L else 8_000L
+            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            var finished = false
+            while (coroutineContext.isActive) {
+                val remainMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remainMs <= 0L) break
+                if (proc.waitFor(remainMs.coerceAtMost(150L), TimeUnit.MILLISECONDS)) {
+                    finished = true
+                    break
+                }
+            }
+            if (!finished) {
+                proc.destroyForcibly()
+                runCatching { errThread.join(300L) }
+                return null
+            }
+            runCatching { errThread.join(500L) }
+            // `ffmpeg -i <source>` without an output exits non-zero after printing stream metadata to stderr.
+            val stderrText = errBuf.toString(Charsets.UTF_8)
+            if (stderrText.isBlank()) return null
+            attachLocalFileSize(parseFfmpegProbeStderr(stderrText), source)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { process?.destroyForcibly() }
+        }
+    }
+
+    private fun attachLocalFileSize(info: DesktopVideoInfo?, source: String): DesktopVideoInfo? {
+        if (info != null && info.fileSizeBytes <= 0L && !source.startsWith("http", ignoreCase = true)) {
+            val localFile = File(source.removePrefix("file://"))
+            if (localFile.exists()) {
+                return info.copy(fileSizeBytes = localFile.length())
+            }
+        }
+        return info
+    }
+
+    internal fun parseFfmpegProbeStderr(stderrText: String): DesktopVideoInfo? = runCatching {
+        if (stderrText.isBlank()) return null
+        val durationRegex = Regex("""Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)""")
+        val videoLineRegex = Regex("""^\s*Stream\s+#\d+:\d+.*:\s*Video:\s*(.+)$""")
+        val audioLineRegex = Regex("""^\s*Stream\s+#\d+:\d+.*:\s*Audio:""")
+        val dimRegex = Regex("""(?:,\s*|\s)(\d{2,5})x(\d{2,5})(?:\s*\[|\s*,|\s|$)""")
+        val fpsRegex = Regex("""(\d+(?:\.\d+)?)\s*(?:fps|tbr)\b""")
+        val displayMatrixRotRegex = Regex("""displaymatrix:\s*rotation of\s*([+-]?\d+(?:\.\d+)?)\s*degrees""", RegexOption.IGNORE_CASE)
+        val tagRotateRegex = Regex("""^\s*rotate\s*:\s*([+-]?\d+)\s*$""", RegexOption.IGNORE_CASE)
+
+        var durationMs = 0L
+        var rawW = 0
+        var rawH = 0
+        var fps: Double? = null
+        var hasAudio = false
+        var rotation = 0
+        var inVideoStreamSection = false
+
+        for (line in stderrText.lineSequence()) {
+            if (durationMs == 0L) {
+                val m = durationRegex.find(line)
+                if (m != null) {
+                    val h = m.groupValues[1].toLongOrNull() ?: 0L
+                    val min = m.groupValues[2].toLongOrNull() ?: 0L
+                    val sec = m.groupValues[3].toDoubleOrNull() ?: 0.0
+                    durationMs = (((h * 3600L + min * 60L) + sec) * 1000.0).roundToLong().coerceAtLeast(0L)
+                }
+            }
+            val vm = videoLineRegex.find(line)
+            if (vm != null) {
+                if (rawW == 0 || rawH == 0) {
+                    val body = vm.groupValues[1]
+                    val dm = dimRegex.find(body)
+                    if (dm != null) {
+                        rawW = dm.groupValues[1].toIntOrNull() ?: 0
+                        rawH = dm.groupValues[2].toIntOrNull() ?: 0
+                    }
+                    fps = fpsRegex.find(body)?.groupValues?.get(1)?.toDoubleOrNull()
+                    inVideoStreamSection = true
+                } else {
+                    inVideoStreamSection = false
+                }
+                continue
+            }
+            if (audioLineRegex.containsMatchIn(line)) {
+                hasAudio = true
+                inVideoStreamSection = false
+                continue
+            }
+            if (line.trimStart().startsWith("Stream #")) {
+                inVideoStreamSection = false
+                continue
+            }
+            if (inVideoStreamSection && rotation == 0) {
+                displayMatrixRotRegex.find(line)?.groupValues?.get(1)?.toDoubleOrNull()?.let { deg ->
+                    if (deg.isFinite() && deg != 0.0) {
+                        rotation = normalizeQuarterRotation(deg.roundToInt())
+                    }
+                }
+                if (rotation == 0) {
+                    tagRotateRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()?.let { deg ->
+                        if (deg != 0) {
+                            rotation = normalizeQuarterRotation(deg)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (rawW <= 0 || rawH <= 0) return null
+        val swapDims = ((abs(rotation) % 180) == 90)
+        val width = if (swapDims) rawH else rawW
+        val height = if (swapDims) rawW else rawH
+
+        DesktopVideoInfo(
+            width = width,
+            height = height,
+            durationMs = durationMs,
+            fps = (fps ?: 30.0).coerceIn(1.0, 120.0),
+            hasAudio = hasAudio,
+            fileSizeBytes = 0L,
+        )
+    }.getOrNull()
 
     internal fun parseFfprobeJson(jsonText: String): DesktopVideoInfo? = runCatching {
         val root = JSONObject(jsonText)
