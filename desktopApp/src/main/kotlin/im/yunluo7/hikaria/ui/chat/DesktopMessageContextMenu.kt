@@ -97,6 +97,8 @@ import im.yunluo7.hikaria.protocol.StandaloneFaceContent
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionConfig
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
 import im.yunluo7.hikaria.ui.animation.DropletExpandDirection
+import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
+import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
 import im.yunluo7.hikaria.ui.components.DESKTOP_CONTEXT_MENU_SHAPE
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuCustomRow
@@ -632,10 +634,21 @@ internal fun DesktopMessageContextMenu(
 
     val antiRecallPreserved = msg.deleted && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(msg)
     val textOptions = LocalChatTextDisplayOptions.current
-    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown, textOptions) {
+    val mentionLookup = if (MessageFormatter.hasAtMarkup(msg.content)) {
+        LocalMentionDisplayLookup.current
+    } else {
+        MentionDisplayLookup.Empty
+    }
+    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown, textOptions, mentionLookup) {
+        val sanitized = RecallInfoFormatter.sanitizePreservedBody(msg)
+        val resolvedBody = if (mentionLookup.isEmpty) {
+            sanitized
+        } else {
+            MessageFormatter.resolvePlaceholderMentions(sanitized, mentionLookup::resolve)
+        }
         MessageTextPostProcessor.processPlainPreviewText(
             MessageFormatter.toPlainPreviewText(
-                RecallInfoFormatter.sanitizePreservedBody(msg),
+                resolvedBody,
                 msg.code,
                 isMarkdown = msg.isMarkdown,
             ),

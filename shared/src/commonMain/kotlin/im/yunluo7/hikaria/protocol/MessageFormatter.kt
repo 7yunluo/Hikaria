@@ -3,8 +3,12 @@
 
 package im.yunluo7.hikaria.protocol
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import im.yunluo7.hikaria.model.AtMention
+import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.ForwardCardInfo
+import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.InlineCommandAction
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
@@ -39,6 +43,45 @@ sealed interface StandaloneFaceContent {
 
     data class UnicodeEmojis(val items: List<StandaloneUnicodeEmoji>) : StandaloneFaceContent
 }
+
+@Immutable
+data class MentionDisplayLookup(
+    val groupMembersById: Map<Long, GroupMember> = emptyMap(),
+    val contactsById: Map<Long, ContactItem> = emptyMap(),
+    val selfUin: Long = 0L,
+    val selfNick: String = "",
+) {
+    val isEmpty: Boolean
+        get() = groupMembersById.isEmpty() && contactsById.isEmpty() && (selfUin <= 0L || selfNick.isBlank())
+
+    fun resolve(qq: Long): String? {
+        if (qq <= 0L) return null
+        val qqStr = qq.toString()
+        groupMembersById[qq]?.let { member ->
+            val card = member.card.trim()
+            if (card.isNotEmpty() && card != qqStr) return card
+            val nick = member.nickname.trim()
+            if (nick.isNotEmpty() && nick != qqStr) return nick
+        }
+        if (selfUin > 0L && qq == selfUin) {
+            val cleanSelf = selfNick.trim()
+            if (cleanSelf.isNotEmpty() && cleanSelf != qqStr) return cleanSelf
+        }
+        contactsById[qq]?.takeUnless { it.isGroup }?.let { contact ->
+            val remark = contact.remark.trim()
+            if (remark.isNotEmpty() && remark != qqStr) return remark
+            val name = contact.name.trim()
+            if (name.isNotEmpty() && name != qqStr) return name
+        }
+        return null
+    }
+
+    companion object {
+        val Empty = MentionDisplayLookup()
+    }
+}
+
+val LocalMentionDisplayLookup = compositionLocalOf { MentionDisplayLookup.Empty }
 
 object MessageFormatter {
 
@@ -206,6 +249,76 @@ object MessageFormatter {
             trimmed[0] == '@' -> trimmed
             else -> "@$trimmed"
         }
+    }
+
+    fun isPlaceholderAtDisplay(display: String, qq: Long): Boolean {
+        val stripped = display.trim().trimStart('@').trim()
+        if (stripped.isEmpty()) return true
+        if (qq <= 0L) {
+            return stripped == "0" || stripped == "1" || stripped.equals("all", ignoreCase = true)
+        }
+        return stripped == qq.toString()
+    }
+
+    fun resolveMentionDisplay(
+        qq: Long,
+        rawDisplay: String,
+        resolveUserName: (Long) -> String?,
+    ): String {
+        if (qq <= 0L) {
+            return if (isPlaceholderAtDisplay(rawDisplay, qq)) "@全体成员" else normalizeAtDisplay(rawDisplay)
+        }
+        if (!isPlaceholderAtDisplay(rawDisplay, qq)) {
+            return normalizeAtDisplay(rawDisplay)
+        }
+        val resolved = resolveUserName(qq)
+            ?.trim()
+            ?.trimStart('@')
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && it != qq.toString() }
+        return if (resolved != null) "@$resolved" else normalizeAtDisplay(rawDisplay)
+    }
+
+    fun hasAtMarkup(raw: String): Boolean {
+        if (raw.isEmpty() || '<' !in raw) return false
+        return raw.contains("IcaAt", ignoreCase = true) || raw.contains("IcalinguaAt", ignoreCase = true)
+    }
+
+    fun resolvePlaceholderMentions(
+        raw: String,
+        resolveUserName: (Long) -> String?,
+    ): String {
+        if (!hasAtMarkup(raw)) return raw
+        var current = raw
+        if (current.contains("IcalinguaAt", ignoreCase = true)) {
+            current = LEGACY_AT_REGEX.replace(current) { match ->
+                val rawQq = match.groupValues[1]
+                val decoded = runCatching { URLDecoder.decode(match.groupValues[2], "UTF-8") }
+                    .getOrDefault(match.groupValues[2])
+                val qq = if (isAllMentionToken(rawQq)) 0L else (rawQq.toLongOrNull() ?: 0L)
+                val resolved = resolveMentionDisplay(qq, decoded, resolveUserName)
+                if (resolved == normalizeAtDisplay(decoded)) {
+                    match.value
+                } else {
+                    val qqAttr = if (isAllMentionToken(rawQq)) "all" else rawQq
+                    "<IcaAt qq=$qqAttr>${encodeXmlEntities(resolved)}</IcaAt>"
+                }
+            }
+        }
+        if (current.contains("IcaAt", ignoreCase = true)) {
+            current = ICA_AT_REGEX.replace(current) { match ->
+                val rawQq = match.groupValues[1]
+                val decoded = decodeXmlEntities(match.groupValues[2])
+                val qq = if (isAllMentionToken(rawQq)) 0L else (rawQq.toLongOrNull() ?: 0L)
+                val resolved = resolveMentionDisplay(qq, decoded, resolveUserName)
+                if (resolved == normalizeAtDisplay(decoded)) {
+                    match.value
+                } else {
+                    "<IcaAt qq=$rawQq>${encodeXmlEntities(resolved)}</IcaAt>"
+                }
+            }
+        }
+        return current
     }
 
     fun formatFaceId(id: Int): String = QqFaceCatalog.formatBracketName(id)

@@ -137,6 +137,8 @@ import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.StandaloneFaceContent
 import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
+import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
+import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
@@ -534,8 +536,12 @@ fun WindowScope.ChatPane(
     val groupMembers = remember(store, room.roomId, room.isGroup) {
         derivedStateOf(referentialEqualityPolicy()) { if (room.isGroup) store.groupMembersByRoom[room.roomId] else null }
     }.value
-    val selfUin = remember(store) {
-        derivedStateOf { store.selfAccount?.uin ?: 0L }
+    val selfAccount = remember(store) {
+        derivedStateOf { store.selfAccount }
+    }.value
+    val selfUin = selfAccount?.uin ?: 0L
+    val contactsById = remember(store) {
+        derivedStateOf(referentialEqualityPolicy()) { store.contactsById }
     }.value
     val rowRenderPrefs = remember(store) {
         derivedStateOf { DesktopChatRowRenderPrefs.fromStore(store) }
@@ -546,6 +552,14 @@ fun WindowScope.ChatPane(
         } else {
             emptyMap()
         }
+    }
+    val mentionDisplayLookup = remember(groupMembersById, contactsById, selfAccount) {
+        MentionDisplayLookup(
+            groupMembersById = groupMembersById,
+            contactsById = contactsById,
+            selfUin = selfAccount?.uin ?: 0L,
+            selfNick = selfAccount?.nick.orEmpty(),
+        )
     }
     val selfGroupRole = remember(room.isGroup, groupMembers, selfUin) {
         if (room.isGroup) {
@@ -1350,6 +1364,7 @@ fun WindowScope.ChatPane(
                 }
             },
     ) {
+        CompositionLocalProvider(LocalMentionDisplayLookup provides mentionDisplayLookup) {
         DisposableEffect(room.roomId, messagesState) {
             DesktopVoicePlaybackController.onTrackCompleted = { completedRoomId, completedMsgId ->
                 val roomMsgs = if (completedRoomId == room.roomId) {
@@ -2217,6 +2232,7 @@ fun WindowScope.ChatPane(
             calendarInitialEpochDayState = calendarInitialEpochDayState,
             onJumpToCalendarMessage = onJumpToCalendarMessageCallback,
         )
+        }
     }
 }
 

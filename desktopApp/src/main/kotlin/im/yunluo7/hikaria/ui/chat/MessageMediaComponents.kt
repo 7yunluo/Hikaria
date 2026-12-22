@@ -137,6 +137,8 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.ImageVisualKind
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
+import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -3336,9 +3338,14 @@ internal fun DesktopRichMessageText(
         return
     }
 
+    val hasPlaceholderMention = remember(segments) {
+        segments.any { it is FormattedSegment.Mention && MessageFormatter.isPlaceholderAtDisplay(it.display, it.qq) }
+    }
+    val mentionLookup = if (hasPlaceholderMention) LocalMentionDisplayLookup.current else MentionDisplayLookup.Empty
     val currentOnMentionClick by rememberUpdatedState(onOpenUserProfile)
     val (annotated, inlineContent) = remember(
         segments,
+        mentionLookup,
         textColor,
         linkColor,
         selfUin,
@@ -3350,6 +3357,7 @@ internal fun DesktopRichMessageText(
     ) {
         buildBubbleRichText(
             segments = segments,
+            mentionLookup = mentionLookup,
             textColor = textColor,
             linkColor = linkColor,
             selfUin = selfUin,
@@ -3429,6 +3437,7 @@ internal fun DesktopRichMessageText(
 
 private fun buildBubbleRichText(
     segments: List<FormattedSegment>,
+    mentionLookup: MentionDisplayLookup,
     textColor: Color,
     linkColor: Color,
     selfUin: Long,
@@ -3446,6 +3455,11 @@ private fun buildBubbleRichText(
             when (seg) {
                 is FormattedSegment.Plain -> append(seg.text)
                 is FormattedSegment.Mention -> {
+                    val resolvedDisplay = if (mentionLookup.isEmpty) {
+                        seg.display
+                    } else {
+                        MessageFormatter.resolveMentionDisplay(seg.qq, seg.display, mentionLookup::resolve)
+                    }
                     val isMe = seg.qq == 0L || (selfUin > 0L && seg.qq == selfUin)
                     val style = if (isMe) {
                         SpanStyle(
@@ -3463,10 +3477,10 @@ private fun buildBubbleRichText(
                         LinkAnnotation.Clickable(
                             tag = "mention_$idx",
                             styles = TextLinkStyles(style = style),
-                            linkInteractionListener = { onClickMention(seg.qq, seg.display) },
+                            linkInteractionListener = { onClickMention(seg.qq, resolvedDisplay) },
                         ),
                     ) {
-                        append(seg.display)
+                        append(resolvedDisplay)
                     }
                 }
 
@@ -3724,10 +3738,21 @@ private fun StandaloneReplyCard(
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
     val textOptions = LocalChatTextDisplayOptions.current
+    val mentionLookup = if (MessageFormatter.hasAtMarkup(reply.content)) {
+        LocalMentionDisplayLookup.current
+    } else {
+        MentionDisplayLookup.Empty
+    }
     val cardBg = if (isSelf) liuli.selfBubble else liuli.otherBubble
     val fg = if (isSelf) liuli.onSelfBubble else liuli.onOtherBubble
-    val displayInfo = remember(reply, textOptions) {
-        val resolved = ReplyPreviewFormatter.resolve(reply)
+    val displayInfo = remember(reply, textOptions, mentionLookup) {
+        val effectiveReply = if (!mentionLookup.isEmpty && MessageFormatter.hasAtMarkup(reply.content)) {
+            val resolvedContent = MessageFormatter.resolvePlaceholderMentions(reply.content, mentionLookup::resolve)
+            if (resolvedContent == reply.content) reply else reply.copy(content = resolvedContent)
+        } else {
+            reply
+        }
+        val resolved = ReplyPreviewFormatter.resolve(effectiveReply)
         resolved.copy(text = MessageTextPostProcessor.processPlainPreviewText(resolved.text, textOptions))
     }
     Row(
@@ -3797,8 +3822,19 @@ private fun BubbleReplyBlock(
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
     val textOptions = LocalChatTextDisplayOptions.current
-    val displayInfo = remember(reply, textOptions) {
-        val resolved = ReplyPreviewFormatter.resolve(reply)
+    val mentionLookup = if (MessageFormatter.hasAtMarkup(reply.content)) {
+        LocalMentionDisplayLookup.current
+    } else {
+        MentionDisplayLookup.Empty
+    }
+    val displayInfo = remember(reply, textOptions, mentionLookup) {
+        val effectiveReply = if (!mentionLookup.isEmpty && MessageFormatter.hasAtMarkup(reply.content)) {
+            val resolvedContent = MessageFormatter.resolvePlaceholderMentions(reply.content, mentionLookup::resolve)
+            if (resolvedContent == reply.content) reply else reply.copy(content = resolvedContent)
+        } else {
+            reply
+        }
+        val resolved = ReplyPreviewFormatter.resolve(effectiveReply)
         resolved.copy(text = MessageTextPostProcessor.processPlainPreviewText(resolved.text, textOptions))
     }
     Row(
@@ -4607,10 +4643,17 @@ private fun ForwardMessageCard(
     onClick: () -> Unit,
 ) {
     val textOptions = LocalChatTextDisplayOptions.current
-    val previewLines = remember(card.previewLines, textOptions) {
-        card.previewLines.map {
+    val hasAt = remember(card.previewLines) { card.previewLines.any { MessageFormatter.hasAtMarkup(it) } }
+    val mentionLookup = if (hasAt) LocalMentionDisplayLookup.current else MentionDisplayLookup.Empty
+    val previewLines = remember(card.previewLines, textOptions, mentionLookup) {
+        card.previewLines.map { line ->
+            val resolvedLine = if (mentionLookup.isEmpty) {
+                line
+            } else {
+                MessageFormatter.resolvePlaceholderMentions(line, mentionLookup::resolve)
+            }
             MessageTextPostProcessor.processPlainPreviewText(
-                MessageFormatter.toPlainPreviewText(it),
+                MessageFormatter.toPlainPreviewText(resolvedLine),
                 textOptions,
             )
         }

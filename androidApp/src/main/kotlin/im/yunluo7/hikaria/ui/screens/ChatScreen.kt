@@ -287,6 +287,8 @@ import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.protocol.QqWebAppCatalog
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import im.yunluo7.hikaria.protocol.ReplyPreviewFormatter
+import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
+import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.protocol.VoiceMetadataCache
 import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
 import im.yunluo7.hikaria.protocol.VoiceRecordingMode
@@ -1212,6 +1214,20 @@ fun ChatScreen(
         derivedStateOf(referentialEqualityPolicy()) { store.groupMembersByRoom[room.roomId].orEmpty() }
     }.value
     val groupMembersById = remember(groupMembers) { groupMembers.associateBy { it.userId } }
+    val mentionSelfAccount = remember(store) {
+        derivedStateOf { store.selfAccount }
+    }.value
+    val mentionContactsById = remember(store) {
+        derivedStateOf(referentialEqualityPolicy()) { store.contactsById }
+    }.value
+    val mentionDisplayLookup = remember(groupMembersById, mentionContactsById, mentionSelfAccount) {
+        MentionDisplayLookup(
+            groupMembersById = groupMembersById,
+            contactsById = mentionContactsById,
+            selfUin = mentionSelfAccount?.uin ?: 0L,
+            selfNick = mentionSelfAccount?.nick.orEmpty(),
+        )
+    }
     val hasAnySearchFilter = searchQuery.isNotBlank() ||
         selectedSearchTimeRange != SearchTimeRange.ALL ||
         searchSenderId != null
@@ -2553,6 +2569,7 @@ fun ChatScreen(
             }
             .background(pageBg),
     ) {
+        CompositionLocalProvider(LocalMentionDisplayLookup provides mentionDisplayLookup) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -4267,6 +4284,7 @@ fun ChatScreen(
             onManageMember = { member -> managingMember = member },
             onCustomMuteMember = { member -> customMuteMember = member },
         )
+        }
     }
 
     NonInlineSection {

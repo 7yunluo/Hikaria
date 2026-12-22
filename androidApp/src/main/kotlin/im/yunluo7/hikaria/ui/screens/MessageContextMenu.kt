@@ -117,6 +117,8 @@ import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
+import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
+import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -870,10 +872,21 @@ internal fun MessageContextMenu(
     if (currentAnchor == null || !anyVisible) return
     val msg = currentAnchor.message
     val textOptions = LocalChatTextDisplayOptions.current
-    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown, textOptions) {
+    val mentionLookup = if (MessageFormatter.hasAtMarkup(msg.content)) {
+        LocalMentionDisplayLookup.current
+    } else {
+        MentionDisplayLookup.Empty
+    }
+    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown, textOptions, mentionLookup) {
+        val sanitized = RecallInfoFormatter.sanitizePreservedBody(msg)
+        val resolvedBody = if (mentionLookup.isEmpty) {
+            sanitized
+        } else {
+            MessageFormatter.resolvePlaceholderMentions(sanitized, mentionLookup::resolve)
+        }
         MessageTextPostProcessor.processPlainPreviewText(
             MessageFormatter.toPlainPreviewText(
-                RecallInfoFormatter.sanitizePreservedBody(msg),
+                resolvedBody,
                 msg.code,
                 isMarkdown = msg.isMarkdown,
             ),

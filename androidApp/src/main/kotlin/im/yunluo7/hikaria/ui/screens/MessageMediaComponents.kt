@@ -116,7 +116,9 @@ import im.yunluo7.hikaria.protocol.AnimatedEmojiLayoutPolicy
 import im.yunluo7.hikaria.protocol.DecodedMediaMeta
 import im.yunluo7.hikaria.protocol.FormattedSegment
 import im.yunluo7.hikaria.protocol.ImageVisualKind
+import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
+import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
@@ -1864,10 +1866,19 @@ internal fun MessageVisualContent(
 
                     if (forwardCard != null) {
                         val textOptions = LocalChatTextDisplayOptions.current
-                        val previewLines = remember(forwardCard.previewLines, textOptions) {
-                            forwardCard.previewLines.map {
+                        val hasAt = remember(forwardCard.previewLines) {
+                            forwardCard.previewLines.any { MessageFormatter.hasAtMarkup(it) }
+                        }
+                        val mentionLookup = if (hasAt) LocalMentionDisplayLookup.current else MentionDisplayLookup.Empty
+                        val previewLines = remember(forwardCard.previewLines, textOptions, mentionLookup) {
+                            forwardCard.previewLines.map { line ->
+                                val resolvedLine = if (mentionLookup.isEmpty) {
+                                    line
+                                } else {
+                                    MessageFormatter.resolvePlaceholderMentions(line, mentionLookup::resolve)
+                                }
                                 MessageTextPostProcessor.processPlainPreviewText(
-                                    MessageFormatter.toPlainPreviewText(it),
+                                    MessageFormatter.toPlainPreviewText(resolvedLine),
                                     textOptions,
                                 )
                             }
@@ -2117,9 +2128,22 @@ private fun StandaloneReplyCard(
 ) {
     val chatColors = LocalChatColors.current
     val textOptions = LocalChatTextDisplayOptions.current
+    val mentionLookup = if (MessageFormatter.hasAtMarkup(reply.content)) {
+        LocalMentionDisplayLookup.current
+    } else {
+        MentionDisplayLookup.Empty
+    }
     val cardBg = if (isSelf) chatColors.myBubble.copy(alpha = 0.88f) else chatColors.otherBubble.copy(alpha = 0.88f)
     val fg = if (isSelf) chatColors.onMyBubble else chatColors.onOtherBubble
-    val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    val displayInfo = remember(reply, mentionLookup) {
+        val effectiveReply = if (!mentionLookup.isEmpty && MessageFormatter.hasAtMarkup(reply.content)) {
+            val resolvedContent = MessageFormatter.resolvePlaceholderMentions(reply.content, mentionLookup::resolve)
+            if (resolvedContent == reply.content) reply else reply.copy(content = resolvedContent)
+        } else {
+            reply
+        }
+        ReplyPreviewFormatter.resolve(effectiveReply)
+    }
     val previewText = remember(displayInfo.text, textOptions) {
         MessageTextPostProcessor.processPlainPreviewText(displayInfo.text, textOptions)
     }
@@ -2188,7 +2212,20 @@ private fun BubbleReplyBlock(
 ) {
     val chatColors = LocalChatColors.current
     val textOptions = LocalChatTextDisplayOptions.current
-    val displayInfo = remember(reply) { ReplyPreviewFormatter.resolve(reply) }
+    val mentionLookup = if (MessageFormatter.hasAtMarkup(reply.content)) {
+        LocalMentionDisplayLookup.current
+    } else {
+        MentionDisplayLookup.Empty
+    }
+    val displayInfo = remember(reply, mentionLookup) {
+        val effectiveReply = if (!mentionLookup.isEmpty && MessageFormatter.hasAtMarkup(reply.content)) {
+            val resolvedContent = MessageFormatter.resolvePlaceholderMentions(reply.content, mentionLookup::resolve)
+            if (resolvedContent == reply.content) reply else reply.copy(content = resolvedContent)
+        } else {
+            reply
+        }
+        ReplyPreviewFormatter.resolve(effectiveReply)
+    }
     val previewText = remember(displayInfo.text, textOptions) {
         MessageTextPostProcessor.processPlainPreviewText(displayInfo.text, textOptions)
     }
@@ -2741,7 +2778,11 @@ internal fun RichMessageText(
             textOptions,
         )
     }
-    val richText = remember(segments, primaryAccent, linksEnabled) {
+    val hasPlaceholderMention = remember(segments) {
+        segments.any { it is FormattedSegment.Mention && MessageFormatter.isPlaceholderAtDisplay(it.display, it.qq) }
+    }
+    val mentionLookup = if (hasPlaceholderMention) LocalMentionDisplayLookup.current else MentionDisplayLookup.Empty
+    val richText = remember(segments, mentionLookup, primaryAccent, linksEnabled) {
         buildAnnotatedString {
             segments.forEach { seg ->
                 when (seg) {
@@ -2749,7 +2790,12 @@ internal fun RichMessageText(
                     is FormattedSegment.Mention -> withStyle(
                         SpanStyle(color = primaryAccent, fontWeight = FontWeight.Medium),
                     ) {
-                        append(seg.display)
+                        val resolvedDisplay = if (mentionLookup.isEmpty) {
+                            seg.display
+                        } else {
+                            MessageFormatter.resolveMentionDisplay(seg.qq, seg.display, mentionLookup::resolve)
+                        }
+                        append(resolvedDisplay)
                     }
                     is FormattedSegment.Face -> {
                         if (QqFaceCatalog.assetUri(seg.id) != null) {
