@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -17,6 +18,10 @@ class WindowsSkikoRenderGuardTest {
 
     @Test
     fun win32DisplayDeviceWStructMatchesNativeSize() {
+        assumeTrue(
+            "DISPLAY_DEVICEW native size check applies only on Windows",
+            System.getProperty("os.name").orEmpty().startsWith("Windows", ignoreCase = true),
+        )
         val struct = Win32DisplayDeviceW()
         // sizeof(DISPLAY_DEVICEW) = 4 + 32*2 + 128*2 + 4 + 128*2 + 128*2 = 840 bytes
         assertEquals(840, struct.size())

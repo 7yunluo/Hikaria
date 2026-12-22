@@ -49,6 +49,7 @@ private class FakeTransport : VoiceSignalingTransport {
     var hangupCount = 0
     val hungUpCallIds = mutableListOf<String?>()
     var rejectCount = 0
+    @Volatile
     var leaveGroupCount = 0
     val leftGroupCallIds = mutableListOf<String?>()
     var joinedGroupCodes = mutableListOf<Long>()
@@ -96,11 +97,13 @@ private class FakeMediaEngine : VoiceMediaEngine {
     var route = VoiceAudioRoute.DEFAULT
     var ringtonePlaying = false
     var ringbackPlaying = false
+    @Volatile
     var stopCount = 0
     val stoppedCallIds = mutableListOf<String>()
     var startOfferHook: (suspend (callId: String, onMediaError: (String) -> Unit) -> Boolean)? = null
-    var inCallback = false
+    @Volatile
     var stopCalledReentrantly = false
+    private val inCallback = ThreadLocal.withInitial { false }
     var autoConnectOnOffer = true
     var preparedCallKind: VoiceCallKind? = null
     var selectedInputId: String? = null
@@ -136,11 +139,11 @@ private class FakeMediaEngine : VoiceMediaEngine {
         val hook = startOfferHook
         if (hook != null) {
             val proceed = hook(callId) { err ->
-                inCallback = true
+                inCallback.set(true)
                 try {
                     onMediaError(err)
                 } finally {
-                    inCallback = false
+                    inCallback.set(false)
                 }
             }
             if (!proceed) return
@@ -175,7 +178,7 @@ private class FakeMediaEngine : VoiceMediaEngine {
         ringbackPlaying = false
     }
     override fun stopSession() {
-        if (inCallback) stopCalledReentrantly = true
+        if (inCallback.get()) stopCalledReentrantly = true
         stopCount += 1
         activeCallId = null
     }
@@ -184,6 +187,13 @@ private class FakeMediaEngine : VoiceMediaEngine {
         if (activeCallId == callId) {
             stopSession()
         }
+    }
+}
+
+private suspend fun awaitCondition(timeoutMs: Long = 2_000L, stepMs: Long = 5L, predicate: () -> Boolean) {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (!predicate() && System.currentTimeMillis() < deadline) {
+        delay(stepMs)
     }
 }
 
@@ -371,7 +381,9 @@ class VoiceCallControllerTest {
         val controller = VoiceCallController(scope, transport, media, endedDismissDelayMs = 20L)
 
         controller.joinGroupCall(groupCode = 888999L, groupName = "Grp", avatarUrl = "")
-        delay(50L)
+        awaitCondition(timeoutMs = 2_000L) {
+            transport.leaveGroupCount >= 1 && media.stopCount >= 1
+        }
 
         assertFalse(media.stopCalledReentrantly)
         assertEquals(1, transport.leaveGroupCount)
@@ -572,7 +584,9 @@ class VoiceCallControllerTest {
         )
 
         controller.joinGroupCall(groupCode = 888999L, groupName = "Grp", avatarUrl = "")
-        delay(160L)
+        awaitCondition(timeoutMs = 2_000L) {
+            transport.leaveGroupCount >= 1 && controller.state.value.phase == VoiceCallPhase.IDLE
+        }
 
         assertEquals(1, transport.leaveGroupCount)
         assertEquals(listOf<String?>("grp-300"), transport.leftGroupCallIds)
