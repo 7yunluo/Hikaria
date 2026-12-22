@@ -192,7 +192,7 @@ private enum class SettingsCategory(
     CHAT("聊天设置", MiuixIcons.Messages, Color(0xFF2AABEE)),
     APPEARANCE("外观与显示", MiuixIcons.Theme, Color(0xFF8E5AF7)),
     NOTIFICATIONS("通知与声音", MiuixIcons.Tune, Color(0xFFE53935)),
-    FEATURES("功能与隐私", MiuixIcons.Undo, Color(0xFF34A853)),
+    FEATURES("更多功能", MiuixIcons.Undo, Color(0xFF34A853)),
     STORAGE("数据与存储", MiuixIcons.File, Color(0xFFFB8C00)),
     ABOUT("关于", MiuixIcons.Info, Color(0xFF607D8B)),
 }
@@ -201,7 +201,7 @@ private val APPEARANCE_SUB_TABS = listOf(
     "材质",
     "壁纸",
     "配色",
-    "布局与缩放",
+    "显示与布局",
 )
 
 private val COMPACT_BTN_PADDING = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
@@ -1731,7 +1731,7 @@ private fun AppearanceSettingsTab(
     var showFontList by remember { mutableStateOf(false) }
     var draftUiScale by remember { mutableStateOf<Float?>(null) }
 
-    // 顶部分段切换：材质 / 壁纸 / 配色 / 布局与缩放
+    // 顶部分段切换：材质 / 壁纸 / 配色 / 显示与布局
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2354,7 +2354,7 @@ private fun AppearanceSettingsTab(
         }
 
         else -> {
-            // ── 布局与缩放页 ──
+            // ── 显示与布局页 ──
             val isMacOs = remember { DesktopPlatform.isMacOs() }
             val isWindowsOs = remember { WindowsNativeTray.isWindowsOs() }
             SettingsSectionGroup("窗口标题栏模式") {

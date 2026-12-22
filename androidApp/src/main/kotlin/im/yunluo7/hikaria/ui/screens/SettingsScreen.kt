@@ -426,7 +426,7 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 ArrowPreference(
-                    title = "功能与隐私",
+                    title = "更多功能",
                     summary = featureSummary,
                     startAction = {
                         SettingsCategoryBadge(

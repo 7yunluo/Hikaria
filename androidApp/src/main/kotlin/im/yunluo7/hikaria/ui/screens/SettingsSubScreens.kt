@@ -2072,7 +2072,7 @@ fun FeatureSettingsScreen(
     var showIgnoredChatsDialog by remember { mutableStateOf(false) }
 
     SettingsSubPageScaffold(
-        title = "功能与隐私",
+        title = "更多功能",
         insets = insets,
         onBack = onBack,
     ) {
