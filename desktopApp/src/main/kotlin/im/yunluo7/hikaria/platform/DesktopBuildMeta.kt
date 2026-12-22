@@ -8,10 +8,14 @@ import im.yunluo7.hikaria.data.CurrentAppBuild
 import im.yunluo7.hikaria.data.GithubActionsUpdateController
 import im.yunluo7.hikaria.data.UpdatePlatform
 import im.yunluo7.hikaria.data.normalizeCpuArch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import java.io.File
 import java.util.Locale
 
 internal val desktopUpdateController = GithubActionsUpdateController()
+internal val desktopUpdateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 internal fun detectLinuxDistroHint(
     platform: UpdatePlatform = UpdatePlatform.detectDesktop(),

@@ -81,7 +81,10 @@ import im.yunluo7.hikaria.data.MIN_UI_SCALE
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.GithubActionsUpdateClient
 import im.yunluo7.hikaria.data.UpdateCheckStatus
+import im.yunluo7.hikaria.data.UpdateDownloadState
+import im.yunluo7.hikaria.data.UpdatePlatform
 import im.yunluo7.hikaria.data.VideoPlaybackMode
+import im.yunluo7.hikaria.data.directAssetFormatLabel
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.data.formatUpdateEpochSeconds
 import im.yunluo7.hikaria.model.BridgeConfig
@@ -98,6 +101,7 @@ import im.yunluo7.hikaria.platform.WindowsRenderBackend
 import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
 import im.yunluo7.hikaria.platform.currentDesktopAppBuild
 import im.yunluo7.hikaria.platform.desktopUpdateController
+import im.yunluo7.hikaria.platform.desktopUpdateScope
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemManager
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemState
 import im.yunluo7.hikaria.platform.snapUiScale
@@ -391,7 +395,7 @@ fun SettingsDialog(
                     SettingsCategory.NOTIFICATIONS -> NotificationSettingsTab(store)
                     SettingsCategory.FEATURES -> FeatureSettingsTab(store)
                     SettingsCategory.STORAGE -> StorageSettingsTab(store, paths)
-                    SettingsCategory.ABOUT -> AboutSettingsTab()
+                    SettingsCategory.ABOUT -> AboutSettingsTab(paths)
                 }
                 }
                 DesktopVerticalScrollbarOverlay(scrollState = contentScrollState)
@@ -3088,9 +3092,12 @@ private fun StorageSettingsTab(
 }
 
 @Composable
-private fun AboutSettingsTab() {
+private fun AboutSettingsTab(paths: DesktopPaths?) {
     val liuli = LocalLiuliPalette.current
     val currentBuild = remember { currentDesktopAppBuild() }
+    val updatesDir = remember(paths?.cacheDir) {
+        File(paths?.cacheDir ?: DesktopPaths.default().cacheDir, "updates")
+    }
 
     SettingsSectionGroup("应用信息") {
         Row(
@@ -3136,7 +3143,7 @@ private fun AboutSettingsTab() {
     }
 
     SettingsSectionGroup("应用更新", hint = currentBuild.platform.workflowFile) {
-        DesktopUpdateCheckPanel()
+        DesktopUpdateCheckPanel(updatesDir = updatesDir)
     }
 
     SettingsSectionGroup("开源组件与致谢") {
@@ -3168,20 +3175,32 @@ private fun AboutSettingsTab() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DesktopUpdateCheckPanel(
+    updatesDir: File = remember { File(DesktopPaths.default().cacheDir, "updates") },
     modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
-    val coroutineScope = rememberCoroutineScope()
     val currentBuild = remember { currentDesktopAppBuild() }
     val isChecking = desktopUpdateController.isChecking
     val updateResult = desktopUpdateController.lastResult
+    val downloadState = desktopUpdateController.downloadState
+    val isDownloading = downloadState is UpdateDownloadState.Downloading ||
+        downloadState is UpdateDownloadState.Verifying
 
-    val statusSubtitle = when {
-        isChecking -> "正在查询 main 分支 ${currentBuild.platform.workflowFile} 最新成功构建…"
-        updateResult != null -> updateResult.message
-        else -> "检查 main 分支 ${currentBuild.platform.workflowFile} 最新成功构建"
+    val statusSubtitle = when (downloadState) {
+        is UpdateDownloadState.Downloading -> {
+            val pct = downloadState.progress.fraction?.let { " ${(it * 100f).roundToInt()}%" }.orEmpty()
+            "正在直接下载 ${downloadState.progress.assetName}$pct…"
+        }
+        is UpdateDownloadState.Verifying -> "正在校验 ${downloadState.assetName} 的 SHA-256…"
+        is UpdateDownloadState.Downloaded -> "已下载并完成校验，点击下方按钮立即安装"
+        else -> when {
+            isChecking -> "正在查询 main 分支 ${currentBuild.platform.workflowFile} 最新成功构建…"
+            updateResult != null -> updateResult.message
+            else -> "检查并直接下载 main 分支 ${currentBuild.platform.workflowFile} 最新成功构建"
+        }
     }
 
     Column(
@@ -3205,7 +3224,9 @@ internal fun DesktopUpdateCheckPanel(
                         fontWeight = FontWeight.Medium,
                         color = liuli.onGlass,
                     )
-                    if (!isChecking && updateResult != null) {
+                    if (downloadState is UpdateDownloadState.Downloaded) {
+                        DesktopEndpointPillTag(text = "待安装", color = liuli.brand)
+                    } else if (!isChecking && !isDownloading && updateResult != null) {
                         when (updateResult.status) {
                             UpdateCheckStatus.UPDATE_AVAILABLE -> DesktopEndpointPillTag(
                                 text = "有新构建",
@@ -3246,9 +3267,9 @@ internal fun DesktopUpdateCheckPanel(
                     else -> "重新检查"
                 },
                 primary = updateResult == null || updateResult.status == UpdateCheckStatus.ERROR,
-                enabled = !isChecking,
+                enabled = !isChecking && !isDownloading,
             ) {
-                coroutineScope.launch {
+                desktopUpdateScope.launch {
                     desktopUpdateController.check(currentBuild)
                 }
             }
@@ -3324,41 +3345,199 @@ internal fun DesktopUpdateCheckPanel(
                             }
                         }
                     }
-                    if (latestRun.recommendedArtifacts.isNotEmpty()) {
-                        Text(
-                            text = "对应构建产物：" + latestRun.recommendedArtifacts.joinToString(" / ") { artifact ->
-                                "${artifact.name} (${formatStorageSize(artifact.sizeInBytes)})"
-                            },
-                            fontSize = 11.sp,
-                            color = liuli.onGlassSecondary,
-                        )
-                    } else if (latestRun.artifacts.isNotEmpty() && !latestRun.hasActiveArtifacts) {
-                        Text(
-                            text = "该次运行的产物已过期，请查看全部构建记录。",
-                            fontSize = 11.sp,
-                            color = liuli.onGlassSecondary,
-                        )
-                    }
-                    Text(
-                        text = "提示：GitHub Actions 构建产物需在浏览器登录 GitHub 账号后下载。",
-                        fontSize = 11.sp,
-                        color = liuli.onGlassSecondary.copy(alpha = 0.8f),
-                    )
-                    val isActionPrimary = activeResult.status == UpdateCheckStatus.UPDATE_AVAILABLE ||
-                        activeResult.status == UpdateCheckStatus.UNKNOWN_CURRENT_BUILD
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SettingsActionBtn(
-                            text = if (isActionPrimary) "前往 Actions 下载" else "打开本次构建页",
-                            primary = isActionPrimary,
-                        ) {
-                            DesktopPlatform.openUrlInBrowser(latestRun.htmlUrl)
+
+                    val directAssets = latestRun.recommendedDirectAssets.ifEmpty { latestRun.directAssets }
+                    if (directAssets.isNotEmpty()) {
+                        var selectedAssetName by remember(latestRun.headSha, directAssets) {
+                            mutableStateOf(directAssets.first().name)
                         }
-                        SettingsActionBtn("查看全部构建") {
-                            DesktopPlatform.openUrlInBrowser(activeResult.workflowRunsUrl)
+                        val selectedAsset = directAssets.firstOrNull { it.name == selectedAssetName }
+                            ?: directAssets.first()
+
+                        if (directAssets.size > 1) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                directAssets.forEach { asset ->
+                                    ChoiceChip(
+                                        label = directAssetFormatLabel(asset.name),
+                                        selected = asset.name == selectedAsset.name,
+                                        onClick = {
+                                            if (!isDownloading) {
+                                                selectedAssetName = asset.name
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "直链安装包：${selectedAsset.name} (${formatStorageSize(selectedAsset.sizeInBytes)})",
+                            fontSize = 11.sp,
+                            color = liuli.onGlassSecondary,
+                        )
+
+                        when (downloadState) {
+                            is UpdateDownloadState.Downloading -> {
+                                val fraction = downloadState.progress.fraction
+                                val pctText = fraction?.let { "${(it * 100f).roundToInt()}%" } ?: "下载中…"
+                                val progressText = if (downloadState.progress.totalBytes > 0L) {
+                                    "${formatStorageSize(downloadState.progress.downloadedBytes)} / ${formatStorageSize(downloadState.progress.totalBytes)} ($pctText)"
+                                } else {
+                                    "${formatStorageSize(downloadState.progress.downloadedBytes)} ($pctText)"
+                                }
+                                Text(
+                                    text = "正在下载：$progressText",
+                                    fontSize = 11.sp,
+                                    color = liuli.brand,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(liuli.brand.copy(alpha = 0.16f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(fraction ?: 0.25f)
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(liuli.brand),
+                                    )
+                                }
+                            }
+                            is UpdateDownloadState.Verifying -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    MediaLoadingSpinner(
+                                        size = 14.dp,
+                                        strokeWidth = 2.dp,
+                                        showBackdrop = false,
+                                        ringColor = liuli.brand,
+                                    )
+                                    Text(
+                                        text = "正在校验 SHA-256 完整性…",
+                                        fontSize = 11.sp,
+                                        color = liuli.brand,
+                                    )
+                                }
+                            }
+                            is UpdateDownloadState.Downloaded -> {
+                                Text(
+                                    text = "已下载并通过 SHA-256 校验：${File(downloadState.localPath).name}",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF16A34A),
+                                )
+                            }
+                            is UpdateDownloadState.Failed -> {
+                                Text(
+                                    text = downloadState.message,
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFDC2626),
+                                )
+                            }
+                            UpdateDownloadState.Idle -> {
+                                Text(
+                                    text = "支持应用内直接下载并自动校验 SHA-256，无需跳转 GitHub 登录。",
+                                    fontSize = 11.sp,
+                                    color = liuli.onGlassSecondary.copy(alpha = 0.8f),
+                                )
+                            }
+                        }
+
+                        val isUpdatePrimary = activeResult.status == UpdateCheckStatus.UPDATE_AVAILABLE ||
+                            activeResult.status == UpdateCheckStatus.UNKNOWN_CURRENT_BUILD
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            when (downloadState) {
+                                is UpdateDownloadState.Downloading -> {
+                                    SettingsActionBtn("取消下载") {
+                                        desktopUpdateController.cancelDownload()
+                                    }
+                                }
+                                is UpdateDownloadState.Verifying -> {
+                                    SettingsActionBtn("校验中…", primary = true, enabled = false) {}
+                                }
+                                is UpdateDownloadState.Downloaded -> {
+                                    val downloadedFile = File(downloadState.localPath)
+                                    val installLabel = when (currentBuild.platform) {
+                                        UpdatePlatform.WINDOWS -> "运行安装程序"
+                                        UpdatePlatform.MACOS -> "打开 DMG 安装包"
+                                        else -> "打开安装包"
+                                    }
+                                    SettingsActionBtn(installLabel, primary = true) {
+                                        DesktopPlatform.openFileWithSystem(downloadedFile)
+                                    }
+                                    SettingsActionBtn("打开所在目录") {
+                                        DesktopPlatform.openDirectoryInFileManager(downloadedFile)
+                                    }
+                                }
+                                is UpdateDownloadState.Failed, UpdateDownloadState.Idle -> {
+                                    val downloadLabel = when {
+                                        downloadState is UpdateDownloadState.Failed -> "重新下载"
+                                        isUpdatePrimary -> "直接下载更新"
+                                        else -> "下载此构建"
+                                    }
+                                    SettingsActionBtn(downloadLabel, primary = isUpdatePrimary) {
+                                        desktopUpdateController.startDownload(
+                                            scope = desktopUpdateScope,
+                                            asset = selectedAsset,
+                                            shortSha = latestRun.shortSha,
+                                            destDir = updatesDir,
+                                            versionName = currentBuild.versionName,
+                                        )
+                                    }
+                                }
+                            }
+                            SettingsActionBtn("查看 GitHub") {
+                                DesktopPlatform.openUrlInBrowser(latestRun.htmlUrl)
+                            }
+                        }
+                    } else {
+                        if (latestRun.recommendedArtifacts.isNotEmpty()) {
+                            Text(
+                                text = "对应构建产物：" + latestRun.recommendedArtifacts.joinToString(" / ") { artifact ->
+                                    "${artifact.name} (${formatStorageSize(artifact.sizeInBytes)})"
+                                },
+                                fontSize = 11.sp,
+                                color = liuli.onGlassSecondary,
+                            )
+                        } else if (latestRun.artifacts.isNotEmpty() && !latestRun.hasActiveArtifacts) {
+                            Text(
+                                text = "该次运行的产物已过期，请查看全部构建记录。",
+                                fontSize = 11.sp,
+                                color = liuli.onGlassSecondary,
+                            )
+                        }
+                        Text(
+                            text = "当前暂未检测到直链预览包，可先前往 GitHub Actions 下载。",
+                            fontSize = 11.sp,
+                            color = liuli.onGlassSecondary.copy(alpha = 0.8f),
+                        )
+                        val isActionPrimary = activeResult.status == UpdateCheckStatus.UPDATE_AVAILABLE ||
+                            activeResult.status == UpdateCheckStatus.UNKNOWN_CURRENT_BUILD
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SettingsActionBtn(
+                                text = if (isActionPrimary) "前往 Actions 下载" else "打开本次构建页",
+                                primary = isActionPrimary,
+                            ) {
+                                DesktopPlatform.openUrlInBrowser(latestRun.htmlUrl)
+                            }
+                            SettingsActionBtn("查看全部构建") {
+                                DesktopPlatform.openUrlInBrowser(activeResult.workflowRunsUrl)
+                            }
                         }
                     }
                 } else {

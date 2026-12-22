@@ -10,6 +10,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: write
+
 jobs:
   build-linux:
     strategy:
@@ -115,3 +118,28 @@ jobs:
           name: Hikaria-ArchLinux-${{ matrix.arch }}
           path: desktopApp/build/distributions/hikaria-desktop-*.pkg.tar.zst
           if-no-files-found: error
+
+      - name: Publish Nightly Linux packages
+        if: >-
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          github.ref == 'refs/heads/main' &&
+          !contains(github.workflow_ref, '/release.yml@')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(sed -n 's/^[[:space:]]*packageVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' desktopApp/build.gradle.kts | head -n 1)"
+          VERSION="${VERSION:-0.3.0}"
+          DEB_FILE="$(find desktopApp/build/distributions -maxdepth 1 -name 'Hikaria-*-ubuntu-${{ matrix.deb_arch }}.deb' | head -n 1)"
+          TAR_FILE="$(find desktopApp/build/distributions -maxdepth 1 -name 'Hikaria-*-linux-${{ matrix.arch }}.tar.gz' | head -n 1)"
+          PKG_FILE="$(find desktopApp/build/distributions -maxdepth 1 -name 'hikaria-desktop-*.pkg.tar.zst' | head -n 1)"
+          test -f "$DEB_FILE"
+          test -f "$TAR_FILE"
+          test -f "$PKG_FILE"
+          bash .github/scripts/publish-nightly.sh \
+            --platform linux \
+            --arch "${{ matrix.arch }}" \
+            --workflow-file build-linux.yml \
+            --version "$VERSION" \
+            --asset "${DEB_FILE}=Hikaria-nightly-ubuntu-${{ matrix.deb_arch }}.deb" \
+            --asset "${TAR_FILE}=Hikaria-nightly-linux-${{ matrix.arch }}.tar.gz" \
+            --asset "${PKG_FILE}=hikaria-desktop-nightly-${{ matrix.arch }}.pkg.tar.zst"

@@ -2503,7 +2503,9 @@ fun main() {
                                             .height(1.dp)
                                             .background(liuli.hairline),
                                     )
-                                    DesktopUpdateCheckPanel()
+                                    DesktopUpdateCheckPanel(
+                                        updatesDir = remember(paths.cacheDir) { File(paths.cacheDir, "updates") },
+                                    )
                                 }
                             }
                         }

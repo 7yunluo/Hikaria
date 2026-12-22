@@ -10,6 +10,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: write
+
 jobs:
   build-macos:
     strategy:
@@ -77,3 +80,22 @@ jobs:
           name: Hikaria-macOS-${{ matrix.arch }}
           path: desktopApp/build/distributions/Hikaria-*-macos-${{ matrix.arch }}.dmg
           if-no-files-found: error
+
+      - name: Publish Nightly macOS DMG
+        if: >-
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          github.ref == 'refs/heads/main' &&
+          !contains(github.workflow_ref, '/release.yml@')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(sed -n 's/^[[:space:]]*packageVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' desktopApp/build.gradle.kts | head -n 1)"
+          VERSION="${VERSION:-0.3.0}"
+          DMG_FILE="$(find desktopApp/build/distributions -maxdepth 1 -name 'Hikaria-*-macos-${{ matrix.arch }}.dmg' | head -n 1)"
+          test -f "$DMG_FILE"
+          bash .github/scripts/publish-nightly.sh \
+            --platform macos \
+            --arch "${{ matrix.arch }}" \
+            --workflow-file build-macos.yml \
+            --version "$VERSION" \
+            --asset "${DMG_FILE}=Hikaria-nightly-macos-${{ matrix.arch }}.dmg"

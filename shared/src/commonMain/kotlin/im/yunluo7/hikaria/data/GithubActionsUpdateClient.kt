@@ -8,14 +8,26 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -55,10 +67,24 @@ fun normalizeCpuArch(osArch: String = System.getProperty("os.arch").orEmpty()): 
     }
 }
 
+fun directAssetFormatLabel(assetName: String): String {
+    val lower = assetName.trim().lowercase(Locale.US)
+    return when {
+        lower.endsWith(".apk") -> "Android APK"
+        lower.endsWith(".exe") -> "Windows 安装程序"
+        lower.endsWith(".dmg") -> "macOS DMG"
+        lower.endsWith(".pkg.tar.zst") -> "Arch Linux (.pkg.tar.zst)"
+        lower.endsWith(".deb") -> "Ubuntu / Debian (.deb)"
+        lower.endsWith(".tar.gz") -> "便携包 (.tar.gz)"
+        else -> assetName
+    }
+}
+
 private val UPDATE_TIME_YMD_HM: DateTimeFormatter =
     DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault())
 private val UPDATE_TIME_HM: DateTimeFormatter =
     DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+private val HEX_DIGITS = "0123456789abcdef"
 
 fun formatUpdateEpochSeconds(
     epochSeconds: Long,
@@ -113,6 +139,41 @@ data class GithubActionsArtifact(
 )
 
 @Immutable
+data class DirectDownloadAsset(
+    val name: String,
+    val sizeInBytes: Long,
+    val sha256: String,
+    val downloadUrl: String,
+)
+
+@Immutable
+data class UpdateDownloadProgress(
+    val assetName: String,
+    val downloadedBytes: Long,
+    val totalBytes: Long,
+) {
+    val fraction: Float?
+        get() = if (totalBytes > 0L) {
+            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+}
+
+@Immutable
+sealed interface UpdateDownloadState {
+    data object Idle : UpdateDownloadState
+    data class Downloading(val progress: UpdateDownloadProgress) : UpdateDownloadState
+    data class Verifying(val assetName: String) : UpdateDownloadState
+    data class Downloaded(
+        val asset: DirectDownloadAsset,
+        val localPath: String,
+        val sha256: String,
+    ) : UpdateDownloadState
+    data class Failed(val message: String) : UpdateDownloadState
+}
+
+@Immutable
 data class GithubActionsCommitItem(
     val sha: String,
     val title: String,
@@ -139,6 +200,8 @@ data class GithubActionsRunInfo(
     val htmlUrl: String,
     val artifacts: List<GithubActionsArtifact> = emptyList(),
     val recommendedArtifacts: List<GithubActionsArtifact> = emptyList(),
+    val directAssets: List<DirectDownloadAsset> = emptyList(),
+    val recommendedDirectAssets: List<DirectDownloadAsset> = emptyList(),
     val aheadBy: Int? = null,
     val recentCommits: List<GithubActionsCommitItem> = emptyList(),
 ) {
@@ -150,6 +213,12 @@ data class GithubActionsRunInfo(
 
     val hasActiveArtifacts: Boolean
         get() = artifacts.any { !it.expired }
+
+    val primaryDirectAsset: DirectDownloadAsset?
+        get() = recommendedDirectAssets.firstOrNull() ?: directAssets.firstOrNull()
+
+    val hasDirectDownload: Boolean
+        get() = primaryDirectAsset != null
 }
 
 enum class UpdateCheckStatus {
@@ -173,24 +242,70 @@ data class UpdateCheckResult(
 
 class GithubActionsUpdateClient(
     private val client: OkHttpClient = defaultClient(),
+    private val downloadClient: OkHttpClient = defaultDownloadClient(client),
     private val apiBaseUrl: String = DEFAULT_API_BASE_URL,
     private val webBaseUrl: String = DEFAULT_WEB_BASE_URL,
     private val repoOwner: String = DEFAULT_REPO_OWNER,
     private val repoName: String = DEFAULT_REPO_NAME,
     private val branch: String = DEFAULT_BRANCH,
+    private val nightlyTag: String = DEFAULT_NIGHTLY_TAG,
 ) {
     private val normalizedApiBase: String = apiBaseUrl.trimEnd('/')
     private val normalizedWebBase: String = webBaseUrl.trimEnd('/')
     private val repoFullName: String = "$repoOwner/$repoName"
+    private val allowedDownloadPrefix: String = "$normalizedWebBase/$repoOwner/$repoName/releases/download/"
 
     suspend fun checkForUpdates(currentBuild: CurrentAppBuild): UpdateCheckResult = withContext(Dispatchers.IO) {
         val workflowFile = currentBuild.platform.workflowFile
         val fallbackWorkflowUrl = "$normalizedWebBase/$repoOwner/$repoName/actions/workflows/$workflowFile"
         val userAgent = buildUserAgent(currentBuild.versionName)
+
+        // 1) Prefer rolling Nightly release manifest (direct download + SHA-256, zero GitHub API rate limit)
+        val manifestRun = fetchNightlyManifest(
+            currentBuild = currentBuild,
+            fallbackWorkflowUrl = fallbackWorkflowUrl,
+            userAgent = userAgent,
+        )
+        if (manifestRun != null) {
+            val status = evaluateUpdateStatus(
+                currentBuild = currentBuild,
+                latestRun = manifestRun,
+            )
+            val needRecentCommits = (status == UpdateCheckStatus.UPDATE_AVAILABLE ||
+                status == UpdateCheckStatus.UNKNOWN_CURRENT_BUILD) &&
+                manifestRun.headSha.isNotBlank() &&
+                !manifestRun.headSha.equals(currentBuild.normalizedCommitSha, ignoreCase = true)
+
+            val commitSummary = if (needRecentCommits) {
+                fetchRecentCommits(
+                    headSha = manifestRun.headSha,
+                    stopAtSha = currentBuild.normalizedCommitSha,
+                    userAgent = userAgent,
+                )
+            } else {
+                null
+            }
+
+            val recommendedDirect = selectRecommendedDirectAssets(manifestRun.directAssets, currentBuild)
+            val enriched = manifestRun.copy(
+                recommendedDirectAssets = recommendedDirect,
+                aheadBy = commitSummary?.aheadBy,
+                recentCommits = commitSummary?.commits.orEmpty(),
+            )
+            return@withContext UpdateCheckResult(
+                status = status,
+                currentBuild = currentBuild,
+                latestRun = enriched,
+                workflowRunsUrl = fallbackWorkflowUrl,
+                message = buildStatusMessage(status, currentBuild, enriched),
+            )
+        }
+
+        // 2) Fallback to GitHub Actions workflow runs API if nightly manifest is not published yet
         val runsUrl = "$normalizedApiBase/repos/$repoOwner/$repoName/actions/workflows/$workflowFile/runs" +
             "?branch=$branch&status=success&per_page=$WORKFLOW_RUNS_PAGE_SIZE"
 
-        val runsResponse = executeGetJson(runsUrl, userAgent)
+        val runsResponse = executeGetJson(runsUrl, userAgent, isGitHubApi = true)
         if (runsResponse.errorMessage != null) {
             return@withContext UpdateCheckResult(
                 status = UpdateCheckStatus.ERROR,
@@ -237,7 +352,8 @@ class GithubActionsUpdateClient(
             recentRuns = runs,
         )
 
-        val needRecentCommits = (status == UpdateCheckStatus.UPDATE_AVAILABLE || status == UpdateCheckStatus.UNKNOWN_CURRENT_BUILD) &&
+        val needRecentCommits = (status == UpdateCheckStatus.UPDATE_AVAILABLE ||
+            status == UpdateCheckStatus.UNKNOWN_CURRENT_BUILD) &&
             latest.headSha.isNotBlank() &&
             !latest.headSha.equals(currentBuild.normalizedCommitSha, ignoreCase = true)
 
@@ -267,25 +383,181 @@ class GithubActionsUpdateClient(
             recentCommits = commitSummary?.commits.orEmpty(),
         )
 
-        val message = buildStatusMessage(
-            status = status,
-            currentBuild = currentBuild,
-            latestRun = enrichedRun,
-        )
-
         UpdateCheckResult(
             status = status,
             currentBuild = currentBuild,
             latestRun = enrichedRun,
             workflowRunsUrl = fallbackWorkflowUrl,
-            message = message,
+            message = buildStatusMessage(status, currentBuild, enrichedRun),
         )
+    }
+
+    suspend fun downloadAsset(
+        asset: DirectDownloadAsset,
+        shortSha: String,
+        destDir: File,
+        versionName: String = "0.0.0",
+        onProgress: suspend (UpdateDownloadProgress) -> Unit = {},
+        onVerifying: suspend () -> Unit = {},
+    ): UpdateDownloadState {
+        val callerContext = currentCoroutineContext()
+        return withContext(Dispatchers.IO) {
+            val cleanUrl = asset.downloadUrl.trim()
+            if (!isAllowedDownloadUrl(cleanUrl, allowedDownloadPrefix)) {
+                return@withContext UpdateDownloadState.Failed("下载地址不受信任，已阻止下载")
+            }
+
+            val fileName = buildLocalUpdateFileName(shortSha, asset.name)
+            if (!destDir.exists() && !destDir.mkdirs()) {
+                return@withContext UpdateDownloadState.Failed("无法创建更新缓存目录：${destDir.absolutePath}")
+            }
+            val destFile = File(destDir, fileName)
+            val partFile = File(destDir, "$fileName.part")
+
+            // Reuse already downloaded and verified file when identical SHA-256 is present
+            val expectedSha = asset.sha256.trim().lowercase(Locale.US)
+            if (destFile.isFile && expectedSha.length == 64) {
+                withContext(callerContext) { onVerifying() }
+                val existingSha = runCatching { computeFileSha256(destFile) }.getOrNull()
+                if (existingSha != null && existingSha.equals(expectedSha, ignoreCase = true)) {
+                    return@withContext UpdateDownloadState.Downloaded(
+                        asset = asset,
+                        localPath = destFile.absolutePath,
+                        sha256 = existingSha,
+                    )
+                }
+            }
+
+            cleanupStaleUpdateFiles(destDir, keepNames = setOf(partFile.name))
+            runCatching { partFile.delete() }
+
+            val request = Request.Builder()
+                .url(cleanUrl)
+                .header("User-Agent", buildUserAgent(versionName))
+                .header("Accept", "application/octet-stream")
+                .get()
+                .build()
+
+            val call = downloadClient.newCall(request)
+            val job = currentCoroutineContext().job
+            val cancelHandle = job.invokeOnCompletion { cause ->
+                if (cause is CancellationException) {
+                    call.cancel()
+                }
+            }
+
+            try {
+                call.execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@withContext UpdateDownloadState.Failed("下载更新包失败（HTTP ${response.code}）")
+                    }
+                    val body = response.body
+                        ?: return@withContext UpdateDownloadState.Failed("下载响应内容为空")
+                    val totalBytes = body.contentLength().takeIf { it > 0L } ?: asset.sizeInBytes.coerceAtLeast(0L)
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(64 * 1024)
+                    var downloaded = 0L
+                    var lastReportBytes = 0L
+                    var lastReportMs = 0L
+
+                    withContext(callerContext) {
+                        onProgress(
+                            UpdateDownloadProgress(
+                                assetName = asset.name,
+                                downloadedBytes = 0L,
+                                totalBytes = totalBytes,
+                            ),
+                        )
+                    }
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { output ->
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                output.write(buffer, 0, read)
+                                digest.update(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (downloaded - lastReportBytes >= PROGRESS_REPORT_STEP_BYTES ||
+                                    now - lastReportMs >= PROGRESS_REPORT_INTERVAL_MS
+                                ) {
+                                    lastReportBytes = downloaded
+                                    lastReportMs = now
+                                    val snapshot = UpdateDownloadProgress(
+                                        assetName = asset.name,
+                                        downloadedBytes = downloaded,
+                                        totalBytes = totalBytes,
+                                    )
+                                    withContext(callerContext) { onProgress(snapshot) }
+                                }
+                            }
+                            output.flush()
+                            runCatching { output.fd.sync() }
+                        }
+                    }
+
+                    val finalProgress = UpdateDownloadProgress(
+                        assetName = asset.name,
+                        downloadedBytes = downloaded,
+                        totalBytes = if (totalBytes > 0L) totalBytes else downloaded,
+                    )
+                    withContext(callerContext) {
+                        onProgress(finalProgress)
+                        onVerifying()
+                    }
+
+                    val actualSha = bytesToHex(digest.digest())
+                    if (expectedSha.isNotEmpty() && !actualSha.equals(expectedSha, ignoreCase = true)) {
+                        runCatching { partFile.delete() }
+                        return@withContext UpdateDownloadState.Failed("更新包 SHA-256 校验未通过，请重新下载")
+                    }
+
+                    moveFileReplacing(partFile, destFile)
+                    UpdateDownloadState.Downloaded(
+                        asset = asset,
+                        localPath = destFile.absolutePath,
+                        sha256 = actualSha,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                runCatching { partFile.delete() }
+                throw ce
+            } catch (t: Throwable) {
+                runCatching { partFile.delete() }
+                UpdateDownloadState.Failed("下载更新包失败：${t.message ?: t.javaClass.simpleName}")
+            } finally {
+                cancelHandle.dispose()
+            }
+        }
+    }
+
+    private fun fetchNightlyManifest(
+        currentBuild: CurrentAppBuild,
+        fallbackWorkflowUrl: String,
+        userAgent: String,
+    ): GithubActionsRunInfo? {
+        val manifestFile = nightlyManifestFileName(currentBuild)
+        val url = "$normalizedWebBase/$repoOwner/$repoName/releases/download/$nightlyTag/$manifestFile"
+        val response = executeGetJson(url, userAgent, isGitHubApi = false)
+        if (response.errorMessage != null || response.body.isBlank()) return null
+        return runCatching {
+            parseNightlyManifest(
+                rawJson = response.body,
+                expectedWorkflowFile = currentBuild.platform.workflowFile,
+                fallbackUrl = fallbackWorkflowUrl,
+                allowedWebOrigin = normalizedWebBase,
+                allowedDownloadPrefix = allowedDownloadPrefix,
+            )
+        }.getOrNull()
     }
 
     private fun fetchArtifacts(runId: Long, userAgent: String): List<GithubActionsArtifact> {
         if (runId <= 0L) return emptyList()
         val url = "$normalizedApiBase/repos/$repoOwner/$repoName/actions/runs/$runId/artifacts?per_page=20"
-        val response = executeGetJson(url, userAgent)
+        val response = executeGetJson(url, userAgent, isGitHubApi = true)
         if (response.errorMessage != null || response.body.isBlank()) return emptyList()
         return runCatching { parseArtifacts(response.body) }.getOrDefault(emptyList())
     }
@@ -297,7 +569,7 @@ class GithubActionsUpdateClient(
     ): CommitWindowResult? {
         if (headSha.isBlank()) return null
         val url = "$normalizedApiBase/repos/$repoOwner/$repoName/commits?sha=$headSha&per_page=$COMMITS_PAGE_SIZE"
-        val response = executeGetJson(url, userAgent)
+        val response = executeGetJson(url, userAgent, isGitHubApi = true)
         if (response.errorMessage != null || response.body.isBlank()) return null
         return runCatching { parseCommitWindow(response.body, stopAtSha) }.getOrNull()
     }
@@ -307,24 +579,33 @@ class GithubActionsUpdateClient(
         val errorMessage: String? = null,
     )
 
-    private fun executeGetJson(url: String, userAgent: String): JsonHttpResponse = runCatching {
-        val request = Request.Builder()
+    private fun executeGetJson(
+        url: String,
+        userAgent: String,
+        isGitHubApi: Boolean,
+    ): JsonHttpResponse = runCatching {
+        val reqBuilder = Request.Builder()
             .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", userAgent)
+            .header("Cache-Control", "no-cache")
             .get()
-            .build()
-        client.newCall(request).execute().use { response ->
+        if (isGitHubApi) {
+            reqBuilder
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+        } else {
+            reqBuilder.header("Accept", "application/json, */*")
+        }
+        client.newCall(reqBuilder.build()).execute().use { response ->
             val responseBody = response.body?.byteStream()?.use { stream ->
                 String(
                     readBoundedBytesOrThrow(
                         input = stream,
                         maxBytes = MAX_API_RESPONSE_BYTES,
-                        tooLargeMessage = "GitHub API 响应体积超出限制",
+                        tooLargeMessage = "更新清单响应体积超出限制",
                     ),
                     Charsets.UTF_8,
-                )
+                ).trimStart('\uFEFF')
             }.orEmpty()
             if (!response.isSuccessful) {
                 val rateRemaining = response.header("X-RateLimit-Remaining")?.trim()
@@ -341,7 +622,7 @@ class GithubActionsUpdateClient(
     }.getOrElse { error ->
         if (error is CancellationException) throw error
         JsonHttpResponse(
-            errorMessage = "无法连接 GitHub API：${error.message ?: error.javaClass.simpleName}",
+            errorMessage = "无法连接 GitHub：${error.message ?: error.javaClass.simpleName}",
         )
     }
 
@@ -356,6 +637,7 @@ class GithubActionsUpdateClient(
         const val DEFAULT_REPO_OWNER: String = "7yunluo"
         const val DEFAULT_REPO_NAME: String = "Hikaria"
         const val DEFAULT_BRANCH: String = "main"
+        const val DEFAULT_NIGHTLY_TAG: String = "nightly"
         const val REPO_WEB_URL: String = "$DEFAULT_WEB_BASE_URL/$DEFAULT_REPO_OWNER/$DEFAULT_REPO_NAME"
         const val RELEASES_WEB_URL: String = "$REPO_WEB_URL/releases"
 
@@ -363,9 +645,157 @@ class GithubActionsUpdateClient(
         private const val COMMITS_PAGE_SIZE = 10
         private const val MAX_DISPLAY_COMMITS = 6
         private const val MAX_API_RESPONSE_BYTES = 2L * 1024L * 1024L
+        private const val PROGRESS_REPORT_STEP_BYTES = 128L * 1024L
+        private const val PROGRESS_REPORT_INTERVAL_MS = 100L
+        private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
 
         fun workflowPageUrl(platform: UpdatePlatform): String =
             "$REPO_WEB_URL/actions/workflows/${platform.workflowFile}"
+
+        fun nightlyManifestFileName(currentBuild: CurrentAppBuild): String = when (currentBuild.platform) {
+            UpdatePlatform.ANDROID -> "build-meta-android.json"
+            UpdatePlatform.WINDOWS -> "build-meta-windows-${normalizeCpuArch(currentBuild.arch)}.json"
+            UpdatePlatform.MACOS -> "build-meta-macos-${normalizeCpuArch(currentBuild.arch)}.json"
+            UpdatePlatform.LINUX -> "build-meta-linux-${normalizeCpuArch(currentBuild.arch)}.json"
+        }
+
+        fun parseNightlyManifest(
+            rawJson: String,
+            expectedWorkflowFile: String,
+            fallbackUrl: String = "$REPO_WEB_URL/actions/workflows/$expectedWorkflowFile",
+            allowedWebOrigin: String = DEFAULT_WEB_BASE_URL,
+            allowedDownloadPrefix: String = "$REPO_WEB_URL/releases/download/",
+        ): GithubActionsRunInfo? {
+            val root = JSONObject(rawJson.trimStart('\uFEFF'))
+            val headSha = root.optString("commitSha").trim().lowercase(Locale.US)
+            val runId = root.optLong("runId", 0L)
+            val runNumber = root.optInt("runNumber", 0)
+            if (headSha.isEmpty() && runId <= 0L) return null
+
+            val workflowFile = root.optString("workflowFile").trim().ifEmpty { expectedWorkflowFile }
+            val workflowName = root.optString("workflowName").trim().ifEmpty { workflowFile }
+            val branch = root.optString("branch").trim().ifEmpty { DEFAULT_BRANCH }
+            val commitTitle = root.optString("commitTitle").trim().lineSequence().firstOrNull()?.trim().orEmpty()
+            val commitAuthor = root.optString("commitAuthor").trim()
+            val commitEpoch = root.optLong("commitEpochSeconds", 0L).coerceAtLeast(0L)
+            val updatedEpoch = root.optLong("updatedEpochSeconds", 0L).coerceAtLeast(0L)
+            val htmlUrl = sanitizeWebUrl(
+                raw = root.optString("htmlUrl"),
+                fallback = fallbackUrl,
+                allowedOrigin = allowedWebOrigin,
+            )
+
+            val assetsArray = root.optJSONArray("assets")
+            val directAssets = ArrayList<DirectDownloadAsset>(assetsArray?.length() ?: 0)
+            if (assetsArray != null) {
+                for (i in 0 until assetsArray.length()) {
+                    val obj = assetsArray.optJSONObject(i) ?: continue
+                    val name = obj.optString("name").trim()
+                    val downloadUrl = obj.optString("downloadUrl").trim()
+                    if (name.isEmpty() || !isSafeAssetName(name)) continue
+                    if (!isAllowedDownloadUrl(downloadUrl, allowedDownloadPrefix)) continue
+                    val sizeBytes = obj.optLong("sizeBytes", 0L).coerceAtLeast(0L)
+                    val rawSha = obj.optString("sha256").trim().lowercase(Locale.US)
+                    val validSha = if (SHA256_REGEX.matches(rawSha)) rawSha else ""
+                    directAssets.add(
+                        DirectDownloadAsset(
+                            name = name,
+                            sizeInBytes = sizeBytes,
+                            sha256 = validSha,
+                            downloadUrl = downloadUrl,
+                        ),
+                    )
+                }
+            }
+            if (directAssets.isEmpty()) return null
+
+            return GithubActionsRunInfo(
+                runId = runId,
+                runNumber = runNumber,
+                workflowFile = workflowFile,
+                workflowName = workflowName,
+                branch = branch,
+                event = "push",
+                headSha = headSha,
+                commitTitle = commitTitle,
+                commitAuthor = commitAuthor,
+                commitEpochSeconds = commitEpoch,
+                updatedEpochSeconds = updatedEpoch,
+                htmlUrl = htmlUrl,
+                directAssets = directAssets,
+            )
+        }
+
+        fun selectRecommendedDirectAssets(
+            assets: List<DirectDownloadAsset>,
+            currentBuild: CurrentAppBuild,
+        ): List<DirectDownloadAsset> {
+            if (assets.isEmpty()) return emptyList()
+            val arch = normalizeCpuArch(currentBuild.arch)
+            return when (currentBuild.platform) {
+                UpdatePlatform.ANDROID -> {
+                    assets.sortedByDescending { it.name.endsWith(".apk", ignoreCase = true) }
+                }
+                UpdatePlatform.WINDOWS -> {
+                    val matched = assets.filter {
+                        it.name.endsWith(".exe", ignoreCase = true) && it.name.contains(arch, ignoreCase = true)
+                    }
+                    matched.ifEmpty { assets.filter { it.name.endsWith(".exe", ignoreCase = true) }.ifEmpty { assets } }
+                }
+                UpdatePlatform.MACOS -> {
+                    val matched = assets.filter {
+                        it.name.endsWith(".dmg", ignoreCase = true) && it.name.contains(arch, ignoreCase = true)
+                    }
+                    matched.ifEmpty { assets.filter { it.name.endsWith(".dmg", ignoreCase = true) }.ifEmpty { assets } }
+                }
+                UpdatePlatform.LINUX -> {
+                    val hint = currentBuild.linuxDistroHint.trim().lowercase(Locale.US)
+                    assets.sortedBy { asset ->
+                        val lower = asset.name.lowercase(Locale.US)
+                        when {
+                            hint.contains("arch") -> when {
+                                lower.endsWith(".pkg.tar.zst") -> 0
+                                lower.endsWith(".tar.gz") -> 1
+                                lower.endsWith(".deb") -> 2
+                                else -> 3
+                            }
+                            hint.contains("ubuntu") || hint.contains("debian") -> when {
+                                lower.endsWith(".deb") -> 0
+                                lower.endsWith(".tar.gz") -> 1
+                                lower.endsWith(".pkg.tar.zst") -> 2
+                                else -> 3
+                            }
+                            else -> when {
+                                lower.endsWith(".tar.gz") -> 0
+                                lower.endsWith(".deb") -> 1
+                                lower.endsWith(".pkg.tar.zst") -> 2
+                                else -> 3
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        fun buildLocalUpdateFileName(shortSha: String, assetName: String): String {
+            val cleanAsset = assetName.trim()
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .replace("..", "_")
+                .filter { it.isLetterOrDigit() || it == '.' || it == '-' || it == '_' }
+                .ifEmpty { "hikaria-update.bin" }
+            val cleanSha = shortSha.trim().lowercase(Locale.US)
+                .filter { it in '0'..'9' || it in 'a'..'f' }
+                .take(7)
+            if (cleanSha.isEmpty()) return cleanAsset
+            return when {
+                cleanAsset.startsWith("Hikaria-nightly-", ignoreCase = true) ->
+                    "Hikaria-$cleanSha-${cleanAsset.substring("Hikaria-nightly-".length)}"
+                cleanAsset.startsWith("hikaria-desktop-nightly-", ignoreCase = true) ->
+                    "hikaria-desktop-$cleanSha-${cleanAsset.substring("hikaria-desktop-nightly-".length)}"
+                else -> "$cleanSha-$cleanAsset"
+            }
+        }
 
         fun parseIsoEpochSeconds(raw: String?): Long {
             val trimmed = raw?.trim().orEmpty()
@@ -415,7 +845,7 @@ class GithubActionsUpdateClient(
             fallbackUrl: String = "$REPO_WEB_URL/actions/workflows/$workflowFile",
             allowedWebOrigin: String = DEFAULT_WEB_BASE_URL,
         ): List<GithubActionsRunInfo> {
-            val root = JSONObject(rawJson)
+            val root = JSONObject(rawJson.trimStart('\uFEFF'))
             val array = root.optJSONArray("workflow_runs") ?: return emptyList()
             val result = ArrayList<GithubActionsRunInfo>(array.length())
             for (i in 0 until array.length()) {
@@ -484,7 +914,7 @@ class GithubActionsUpdateClient(
         }
 
         fun parseArtifacts(rawJson: String): List<GithubActionsArtifact> {
-            val root = JSONObject(rawJson)
+            val root = JSONObject(rawJson.trimStart('\uFEFF'))
             val array = root.optJSONArray("artifacts") ?: return emptyList()
             val result = ArrayList<GithubActionsArtifact>(array.length())
             for (i in 0 until array.length()) {
@@ -507,7 +937,7 @@ class GithubActionsUpdateClient(
         }
 
         internal fun parseCommitWindow(rawJson: String, stopAtSha: String): CommitWindowResult {
-            val array = JSONArray(rawJson)
+            val array = JSONArray(rawJson.trimStart('\uFEFF'))
             val cleanStop = stopAtSha.trim().lowercase(Locale.US)
             val collected = ArrayList<GithubActionsCommitItem>(minOf(array.length(), MAX_DISPLAY_COMMITS))
             var matchedIndex: Int? = null
@@ -656,6 +1086,16 @@ class GithubActionsUpdateClient(
             }
         }
 
+        private fun isSafeAssetName(name: String): Boolean {
+            if (name.isEmpty() || name.contains("..")) return false
+            return name.none { it == '/' || it == '\\' || it == '\u0000' || it == '\r' || it == '\n' }
+        }
+
+        private fun isAllowedDownloadUrl(url: String, allowedPrefix: String): Boolean {
+            if (url.isEmpty() || url.any { it == '\r' || it == '\n' || it == '\u0000' }) return false
+            return url.startsWith(allowedPrefix, ignoreCase = true)
+        }
+
         private fun matchesCommitSha(a: String, b: String): Boolean {
             val left = a.trim().lowercase(Locale.US)
             val right = b.trim().lowercase(Locale.US)
@@ -701,10 +1141,71 @@ class GithubActionsUpdateClient(
                 "检查更新失败"
         }
 
+        private fun bytesToHex(bytes: ByteArray): String {
+            val chars = CharArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                chars[i * 2] = HEX_DIGITS[v ushr 4]
+                chars[i * 2 + 1] = HEX_DIGITS[v and 0x0F]
+            }
+            return String(chars)
+        }
+
+        private fun computeFileSha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buf = ByteArray(64 * 1024)
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    if (read > 0) digest.update(buf, 0, read)
+                }
+            }
+            return bytesToHex(digest.digest())
+        }
+
+        private fun cleanupStaleUpdateFiles(destDir: File, keepNames: Set<String>) {
+            val children = destDir.listFiles() ?: return
+            for (child in children) {
+                if (child.isFile && child.name !in keepNames) {
+                    runCatching { child.delete() }
+                }
+            }
+        }
+
+        private fun moveFileReplacing(source: File, target: File) {
+            val moved = runCatching {
+                Files.move(
+                    source.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+                true
+            }.getOrDefault(false)
+            if (moved) return
+            if (target.exists()) {
+                target.delete()
+            }
+            if (!source.renameTo(target)) {
+                source.copyTo(target, overwrite = true)
+                runCatching { source.delete() }
+            }
+        }
+
         private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+
+        private fun defaultDownloadClient(baseClient: OkHttpClient): OkHttpClient = baseClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .callTimeout(0, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
             .build()
     }
 }
@@ -718,6 +1219,11 @@ class GithubActionsUpdateController(
     var lastResult: UpdateCheckResult? by mutableStateOf(null)
         private set
 
+    var downloadState: UpdateDownloadState by mutableStateOf(UpdateDownloadState.Idle)
+        private set
+
+    private var activeDownloadJob: Job? = null
+
     suspend fun check(currentBuild: CurrentAppBuild): UpdateCheckResult {
         if (isChecking) {
             return lastResult ?: UpdateCheckResult(
@@ -726,13 +1232,64 @@ class GithubActionsUpdateController(
                 message = "正在检查更新中…",
             )
         }
+        val previousSha = lastResult?.latestRun?.headSha
         isChecking = true
         return try {
             val result = client.checkForUpdates(currentBuild)
             lastResult = result
+            val nextSha = result.latestRun?.headSha
+            if (activeDownloadJob?.isActive != true && previousSha != null && nextSha != previousSha) {
+                downloadState = UpdateDownloadState.Idle
+            }
             result
         } finally {
             isChecking = false
         }
+    }
+
+    fun startDownload(
+        scope: CoroutineScope,
+        asset: DirectDownloadAsset,
+        shortSha: String,
+        destDir: File,
+        versionName: String = "0.0.0",
+        onDownloaded: ((File) -> Unit)? = null,
+    ) {
+        if (activeDownloadJob?.isActive == true) return
+        downloadState = UpdateDownloadState.Downloading(
+            UpdateDownloadProgress(
+                assetName = asset.name,
+                downloadedBytes = 0L,
+                totalBytes = asset.sizeInBytes,
+            ),
+        )
+        activeDownloadJob = scope.launch {
+            try {
+                val finalState = client.downloadAsset(
+                    asset = asset,
+                    shortSha = shortSha,
+                    destDir = destDir,
+                    versionName = versionName,
+                    onProgress = { progress ->
+                        downloadState = UpdateDownloadState.Downloading(progress)
+                    },
+                    onVerifying = {
+                        downloadState = UpdateDownloadState.Verifying(asset.name)
+                    },
+                )
+                downloadState = finalState
+                if (finalState is UpdateDownloadState.Downloaded) {
+                    onDownloaded?.invoke(File(finalState.localPath))
+                }
+            } catch (_: CancellationException) {
+                downloadState = UpdateDownloadState.Idle
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        activeDownloadJob?.cancel()
+        activeDownloadJob = null
+        downloadState = UpdateDownloadState.Idle
     }
 }

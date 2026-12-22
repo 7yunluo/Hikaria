@@ -4,11 +4,15 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.data.CurrentAppBuild
+import im.yunluo7.hikaria.data.DirectDownloadAsset
 import im.yunluo7.hikaria.data.GithubActionsArtifact
 import im.yunluo7.hikaria.data.GithubActionsRunInfo
 import im.yunluo7.hikaria.data.GithubActionsUpdateClient
 import im.yunluo7.hikaria.data.UpdateCheckStatus
+import im.yunluo7.hikaria.data.UpdateDownloadProgress
+import im.yunluo7.hikaria.data.UpdateDownloadState
 import im.yunluo7.hikaria.data.UpdatePlatform
+import im.yunluo7.hikaria.data.directAssetFormatLabel
 import im.yunluo7.hikaria.data.normalizeCpuArch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
@@ -23,6 +27,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.security.MessageDigest
 import java.time.ZoneOffset
 
 class GithubActionsUpdateClientTest {
@@ -496,6 +503,233 @@ class GithubActionsUpdateClientTest {
             commitSha = "18f9f4a68b4c",
         )
         assertEquals("v0.3.0 (18f9f4a)", localBuild.buildTagLabel)
+    }
+
+    @Test
+    fun parseNightlyManifestValidatesUrlsShaAndSelectsLinuxDistro() {
+        val validSha = "a".repeat(64)
+        val raw = "\uFEFF" + """
+            {
+              "schemaVersion": 1,
+              "platform": "linux",
+              "arch": "x86_64",
+              "versionName": "0.3.0",
+              "commitSha": "212baba017460541153555190d8b05455e7d252d",
+              "commitEpochSeconds": 1797976097,
+              "commitTitle": "feat(about): 新增更新检查",
+              "commitAuthor": "7Yunluo",
+              "runId": 51190000001,
+              "runNumber": 89,
+              "workflowFile": "build-linux.yml",
+              "workflowName": "Build Linux Packages",
+              "branch": "main",
+              "updatedEpochSeconds": 1797976500,
+              "htmlUrl": "https://github.com/7yunluo/Hikaria/actions/runs/51190000001",
+              "assets": [
+                {
+                  "name": "Hikaria-nightly-ubuntu-amd64.deb",
+                  "sizeBytes": 120000000,
+                  "sha256": "$validSha",
+                  "downloadUrl": "https://github.com/7yunluo/Hikaria/releases/download/nightly/Hikaria-nightly-ubuntu-amd64.deb"
+                },
+                {
+                  "name": "hikaria-desktop-nightly-x86_64.pkg.tar.zst",
+                  "sizeBytes": 115000000,
+                  "sha256": "$validSha",
+                  "downloadUrl": "https://github.com/7yunluo/Hikaria/releases/download/nightly/hikaria-desktop-nightly-x86_64.pkg.tar.zst"
+                },
+                {
+                  "name": "Hikaria-nightly-linux-x86_64.tar.gz",
+                  "sizeBytes": 110000000,
+                  "sha256": "$validSha",
+                  "downloadUrl": "https://github.com/7yunluo/Hikaria/releases/download/nightly/Hikaria-nightly-linux-x86_64.tar.gz"
+                },
+                {
+                  "name": "../evil.bin",
+                  "sizeBytes": 123,
+                  "sha256": "$validSha",
+                  "downloadUrl": "https://github.com/7yunluo/Hikaria/releases/download/nightly/evil.bin"
+                },
+                {
+                  "name": "phish.exe",
+                  "sizeBytes": 123,
+                  "sha256": "$validSha",
+                  "downloadUrl": "https://evil.example.com/phish.exe"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = GithubActionsUpdateClient.parseNightlyManifest(raw, "build-linux.yml")
+        assertNotNull(parsed)
+        assertEquals(3, parsed!!.directAssets.size)
+        assertEquals("212baba", parsed.shortSha)
+
+        val archOrdered = GithubActionsUpdateClient.selectRecommendedDirectAssets(
+            parsed.directAssets,
+            CurrentAppBuild("0.3.0", UpdatePlatform.LINUX, arch = "x86_64", linuxDistroHint = "arch"),
+        )
+        assertEquals("hikaria-desktop-nightly-x86_64.pkg.tar.zst", archOrdered.first().name)
+
+        val ubuntuOrdered = GithubActionsUpdateClient.selectRecommendedDirectAssets(
+            parsed.directAssets,
+            CurrentAppBuild("0.3.0", UpdatePlatform.LINUX, arch = "x86_64", linuxDistroHint = "ubuntu"),
+        )
+        assertEquals("Hikaria-nightly-ubuntu-amd64.deb", ubuntuOrdered.first().name)
+
+        assertEquals(
+            "Hikaria-212baba-android-universal.apk",
+            GithubActionsUpdateClient.buildLocalUpdateFileName("212baba", "Hikaria-nightly-android-universal.apk"),
+        )
+        assertEquals("Arch Linux (.pkg.tar.zst)", directAssetFormatLabel("hikaria-desktop-nightly-x86_64.pkg.tar.zst"))
+    }
+
+    @Test
+    fun checkForUpdatesPrefersNightlyManifestAndDownloadsWithSha256Verification() = runBlocking {
+        val payloadBytes = "hikaria-update-binary-payload-v0.3.0-test".toByteArray(Charsets.UTF_8)
+        val payloadSha = MessageDigest.getInstance("SHA-256")
+            .digest(payloadBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val requestedUrls = mutableListOf<String>()
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val url = chain.request().url.toString()
+                    requestedUrls += url
+                    when {
+                        url.endsWith("/releases/download/nightly/build-meta-android.json") -> Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(
+                                """
+                                {
+                                  "schemaVersion": 1,
+                                  "platform": "android",
+                                  "arch": "universal",
+                                  "versionName": "0.3.0",
+                                  "commitSha": "212baba017460541153555190d8b05455e7d252d",
+                                  "commitEpochSeconds": 1797976097,
+                                  "commitTitle": "feat(about): 支持直链更新",
+                                  "commitAuthor": "7Yunluo",
+                                  "runId": 51199999999,
+                                  "runNumber": 111,
+                                  "workflowFile": "build-android.yml",
+                                  "workflowName": "Build Android APK",
+                                  "branch": "main",
+                                  "updatedEpochSeconds": 1797976200,
+                                  "htmlUrl": "https://github.com/7yunluo/Hikaria/actions/runs/51199999999",
+                                  "assets": [
+                                    {
+                                      "name": "Hikaria-nightly-android-universal.apk",
+                                      "sizeBytes": ${payloadBytes.size},
+                                      "sha256": "$payloadSha",
+                                      "downloadUrl": "https://github.com/7yunluo/Hikaria/releases/download/nightly/Hikaria-nightly-android-universal.apk"
+                                    }
+                                  ]
+                                }
+                                """.trimIndent().toResponseBody("application/json".toMediaType()),
+                            )
+                            .build()
+                        url.endsWith("/releases/download/nightly/Hikaria-nightly-android-universal.apk") -> Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .header("Content-Length", payloadBytes.size.toString())
+                            .body(payloadBytes.toResponseBody("application/octet-stream".toMediaType()))
+                            .build()
+                        else -> Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(404)
+                            .message("Not Found")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                },
+            )
+            .build()
+
+        val updater = GithubActionsUpdateClient(client = mockClient)
+
+        // Up-to-date check hits ONLY nightly manifest (zero api.github.com calls!)
+        val upToDate = updater.checkForUpdates(
+            CurrentAppBuild(
+                versionName = "0.3.0",
+                platform = UpdatePlatform.ANDROID,
+                commitSha = "212baba017460541153555190d8b05455e7d252d",
+                commitEpochSeconds = 1797976097L,
+                githubRunId = 51199999999L,
+                githubRunNumber = 111,
+                githubWorkflowFile = "build-android.yml",
+            ),
+        )
+        assertEquals(UpdateCheckStatus.UP_TO_DATE, upToDate.status)
+        assertTrue(upToDate.latestRun?.hasDirectDownload == true)
+        assertFalse(requestedUrls.any { it.contains("api.github.com") })
+
+        // Download asset verifies SHA-256 and writes clean file
+        val tempDir = Files.createTempDirectory("hikaria-update-test").toFile()
+        try {
+            val staleFile = File(tempDir, "old-update.apk").apply { writeText("stale") }
+            val asset = upToDate.latestRun!!.primaryDirectAsset!!
+            val progresses = mutableListOf<UpdateDownloadProgress>()
+            var verifyingCalled = false
+            val dlState = updater.downloadAsset(
+                asset = asset,
+                shortSha = "212baba",
+                destDir = tempDir,
+                versionName = "0.3.0",
+                onProgress = { progresses += it },
+                onVerifying = { verifyingCalled = true },
+            )
+            assertTrue(dlState is UpdateDownloadState.Downloaded)
+            val downloaded = dlState as UpdateDownloadState.Downloaded
+            assertEquals(payloadSha, downloaded.sha256)
+            assertTrue(File(downloaded.localPath).isFile)
+            assertFalse(staleFile.exists())
+            assertTrue(verifyingCalled)
+            assertTrue(progresses.isNotEmpty())
+
+            // Second call reuses verified cached file without hitting network
+            requestedUrls.clear()
+            val cachedState = updater.downloadAsset(
+                asset = asset,
+                shortSha = "212baba",
+                destDir = tempDir,
+            )
+            assertTrue(cachedState is UpdateDownloadState.Downloaded)
+            assertTrue(requestedUrls.isEmpty())
+
+            // Mismatched SHA-256 must fail cleanly
+            val badShaState = updater.downloadAsset(
+                asset = asset.copy(sha256 = "0".repeat(64)),
+                shortSha = "badsha1",
+                destDir = tempDir,
+            )
+            assertTrue(badShaState is UpdateDownloadState.Failed)
+            assertTrue((badShaState as UpdateDownloadState.Failed).message.contains("SHA-256"))
+
+            // Untrusted URL must be rejected before HTTP
+            requestedUrls.clear()
+            val untrusted = updater.downloadAsset(
+                asset = DirectDownloadAsset(
+                    name = "evil.exe",
+                    sizeInBytes = 10L,
+                    sha256 = payloadSha,
+                    downloadUrl = "https://evil.example.com/evil.exe",
+                ),
+                shortSha = "212baba",
+                destDir = tempDir,
+            )
+            assertTrue(untrusted is UpdateDownloadState.Failed)
+            assertTrue(requestedUrls.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     private fun sampleRun(

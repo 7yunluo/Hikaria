@@ -3,9 +3,14 @@
 
 package im.yunluo7.hikaria.ui.screens
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.content.FileProvider
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -52,12 +57,15 @@ import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
 import im.yunluo7.hikaria.data.CurrentAppBuild
+import im.yunluo7.hikaria.data.DirectDownloadAsset
 import im.yunluo7.hikaria.data.GithubActionsUpdateController
 import im.yunluo7.hikaria.data.UpdateCheckResult
 import im.yunluo7.hikaria.data.UpdateCheckStatus
+import im.yunluo7.hikaria.data.UpdateDownloadState
 import im.yunluo7.hikaria.data.UpdatePlatform
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.data.formatUpdateEpochSeconds
+import java.io.File
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.QqOnlineStatus
@@ -71,6 +79,9 @@ import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.ValueText
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -114,6 +125,7 @@ fun SettingsScreen(
     val currentBuild = remember { currentAndroidAppBuild() }
     val isCheckingUpdates = androidUpdateController.isChecking
     val updateResult = androidUpdateController.lastResult
+    val updateDownloadState = androidUpdateController.downloadState
     var showSelfProfileDialog by remember { mutableStateOf(false) }
     var activeSettingsWebApp by remember { mutableStateOf<im.yunluo7.hikaria.model.QqWebAppTarget?>(null) }
     var showLicensesDialog by remember { mutableStateOf(false) }
@@ -453,10 +465,23 @@ fun SettingsScreen(
         }
 
         item(key = "about_group") {
-            val updateSummary = when {
-                isCheckingUpdates -> "正在查询 GitHub Actions (${currentBuild.platform.workflowFile})…"
-                updateResult != null -> updateResult.message
-                else -> "检查 GitHub Actions (${currentBuild.platform.workflowFile}) 最新构建"
+            val updateSummary = when (val dl = updateDownloadState) {
+                is UpdateDownloadState.Downloading -> {
+                    val pct = dl.progress.fraction?.let { " ${(it * 100f).roundToInt()}%" }.orEmpty()
+                    val sizeText = if (dl.progress.totalBytes > 0L) {
+                        "${formatStorageSize(dl.progress.downloadedBytes)} / ${formatStorageSize(dl.progress.totalBytes)}"
+                    } else {
+                        formatStorageSize(dl.progress.downloadedBytes)
+                    }
+                    "正在下载更新包$pct · $sizeText"
+                }
+                is UpdateDownloadState.Verifying -> "正在校验更新包 SHA-256…"
+                is UpdateDownloadState.Downloaded -> "更新包已下载完成，点击立即安装"
+                else -> when {
+                    isCheckingUpdates -> "正在查询 GitHub Actions (${currentBuild.platform.workflowFile})…"
+                    updateResult != null -> updateResult.message
+                    else -> "检查并直接下载最新构建（${currentBuild.platform.workflowFile}）"
+                }
             }
             SectionGroup(title = "关于") {
                 BasicComponent(
@@ -470,8 +495,18 @@ fun SettingsScreen(
                     summary = updateSummary,
                     startAction = { SettingIcon(MiuixIcons.Refresh) },
                     endActions = {
-                        when {
-                            isCheckingUpdates -> {
+                        when (val dl = updateDownloadState) {
+                            is UpdateDownloadState.Downloading -> {
+                                MediaLoadingSpinner(
+                                    progress = dl.progress.fraction,
+                                    size = 20.dp,
+                                    strokeWidth = 2.dp,
+                                    showBackdrop = false,
+                                    ringColor = MiuixTheme.colorScheme.primary,
+                                    trackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.2f),
+                                )
+                            }
+                            is UpdateDownloadState.Verifying -> {
                                 MediaLoadingSpinner(
                                     size = 18.dp,
                                     strokeWidth = 2.dp,
@@ -479,28 +514,44 @@ fun SettingsScreen(
                                     ringColor = MiuixTheme.colorScheme.primary,
                                 )
                             }
-                            updateResult?.status == UpdateCheckStatus.UPDATE_AVAILABLE -> {
+                            is UpdateDownloadState.Downloaded -> {
                                 UpdateStatusPill(
-                                    text = "有新构建",
+                                    text = "待安装",
                                     color = MiuixTheme.colorScheme.primary,
                                 )
                             }
-                            updateResult?.status == UpdateCheckStatus.UP_TO_DATE ||
-                                updateResult?.status == UpdateCheckStatus.CURRENT_IS_NEWER -> {
-                                UpdateStatusPill(
-                                    text = "已是最新",
-                                    color = Color(0xFF16A34A),
-                                )
-                            }
-                            updateResult?.status == UpdateCheckStatus.ERROR ||
-                                updateResult?.status == UpdateCheckStatus.NO_BUILDS_FOUND -> {
-                                ValueText("重试")
-                            }
-                            updateResult != null -> {
-                                ValueText("查看")
-                            }
-                            else -> {
-                                ValueText("检查")
+                            else -> when {
+                                isCheckingUpdates -> {
+                                    MediaLoadingSpinner(
+                                        size = 18.dp,
+                                        strokeWidth = 2.dp,
+                                        showBackdrop = false,
+                                        ringColor = MiuixTheme.colorScheme.primary,
+                                    )
+                                }
+                                updateResult?.status == UpdateCheckStatus.UPDATE_AVAILABLE -> {
+                                    UpdateStatusPill(
+                                        text = "有新构建",
+                                        color = MiuixTheme.colorScheme.primary,
+                                    )
+                                }
+                                updateResult?.status == UpdateCheckStatus.UP_TO_DATE ||
+                                    updateResult?.status == UpdateCheckStatus.CURRENT_IS_NEWER -> {
+                                    UpdateStatusPill(
+                                        text = "已是最新",
+                                        color = Color(0xFF16A34A),
+                                    )
+                                }
+                                updateResult?.status == UpdateCheckStatus.ERROR ||
+                                    updateResult?.status == UpdateCheckStatus.NO_BUILDS_FOUND -> {
+                                    ValueText("重试")
+                                }
+                                updateResult != null -> {
+                                    ValueText("查看")
+                                }
+                                else -> {
+                                    ValueText("检查")
+                                }
                             }
                         }
                     },
@@ -562,7 +613,25 @@ fun SettingsScreen(
         AndroidUpdateResultDialog(
             result = activeUpdateResult,
             isChecking = isCheckingUpdates,
+            downloadState = updateDownloadState,
             onRecheck = { triggerUpdateCheck(false) },
+            onStartDownload = { asset ->
+                val shortSha = activeUpdateResult.latestRun?.shortSha.orEmpty()
+                val appContext = context.applicationContext
+                val updatesDir = File(appContext.cacheDir, "updates")
+                androidUpdateController.startDownload(
+                    scope = androidUpdateScope,
+                    asset = asset,
+                    shortSha = shortSha,
+                    destDir = updatesDir,
+                    versionName = currentBuild.versionName,
+                    onDownloaded = { apkFile ->
+                        installDownloadedApk(appContext, apkFile)
+                    },
+                )
+            },
+            onCancelDownload = { androidUpdateController.cancelDownload() },
+            onInstallFile = { apkFile -> installDownloadedApk(context, apkFile) },
             onOpenUrl = { url -> openExternalUrl(context, url) },
             onDismiss = { showUpdateDialog = false },
         )
@@ -629,6 +698,7 @@ private fun SettingsCategoryBadge(
 }
 
 private val androidUpdateController = GithubActionsUpdateController()
+private val androidUpdateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 internal fun currentAndroidAppBuild(): CurrentAppBuild = CurrentAppBuild(
     versionName = BuildConfig.VERSION_NAME,
@@ -663,15 +733,64 @@ private fun UpdateStatusPill(
     }
 }
 
+private fun installDownloadedApk(context: Context, apkFile: File): Boolean {
+    if (!apkFile.isFile) {
+        Toast.makeText(context, "更新包文件不存在，请重新下载", Toast.LENGTH_SHORT).show()
+        return false
+    }
+    if (!context.packageManager.canRequestPackageInstalls()) {
+        Toast.makeText(context, "请先允许 Hikaria 安装应用，授权后返回点击「立即安装」", Toast.LENGTH_LONG).show()
+        runCatching {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}"),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(permIntent)
+        }.onFailure {
+            Toast.makeText(context, "无法打开安装权限设置，请在系统设置中手动开启", Toast.LENGTH_SHORT).show()
+        }
+        return false
+    }
+    return runCatching {
+        val contentUri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile,
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(contentUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+        true
+    }.onFailure { error ->
+        Toast.makeText(
+            context,
+            "无法调起系统安装器：${error.message ?: error.javaClass.simpleName}",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }.getOrDefault(false)
+}
+
 @Composable
 private fun AndroidUpdateResultDialog(
     result: UpdateCheckResult,
     isChecking: Boolean,
+    downloadState: UpdateDownloadState,
     onRecheck: () -> Unit,
+    onStartDownload: (DirectDownloadAsset) -> Unit,
+    onCancelDownload: () -> Unit,
+    onInstallFile: (File) -> Unit,
     onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val latestRun = result.latestRun
+    val directAsset = latestRun?.primaryDirectAsset
+    val isDownloading = downloadState is UpdateDownloadState.Downloading ||
+        downloadState is UpdateDownloadState.Verifying
     val dialogTitle = when (result.status) {
         UpdateCheckStatus.UPDATE_AVAILABLE -> "发现新构建"
         UpdateCheckStatus.UP_TO_DATE -> "已是最新构建"
@@ -681,10 +800,6 @@ private fun AndroidUpdateResultDialog(
         UpdateCheckStatus.ERROR -> "检查更新失败"
     }
     val primaryUrl = latestRun?.htmlUrl ?: result.workflowRunsUrl
-    val primaryActionLabel = when (result.status) {
-        UpdateCheckStatus.UPDATE_AVAILABLE, UpdateCheckStatus.UNKNOWN_CURRENT_BUILD -> "前往 Actions 下载"
-        else -> "打开 GitHub Actions"
-    }
 
     CenteredDialog(
         show = true,
@@ -697,11 +812,54 @@ private fun AndroidUpdateResultDialog(
                 text = "关闭",
                 onClick = onDismiss,
             )
-            TextButton(
-                text = primaryActionLabel,
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-                onClick = { onOpenUrl(primaryUrl) },
-            )
+            if (directAsset != null) {
+                when (downloadState) {
+                    is UpdateDownloadState.Downloading -> {
+                        TextButton(
+                            text = "取消下载",
+                            onClick = onCancelDownload,
+                        )
+                    }
+                    is UpdateDownloadState.Verifying -> {
+                        TextButton(
+                            text = "校验中…",
+                            enabled = false,
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            onClick = {},
+                        )
+                    }
+                    is UpdateDownloadState.Downloaded -> {
+                        TextButton(
+                            text = "立即安装",
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            onClick = { onInstallFile(File(downloadState.localPath)) },
+                        )
+                    }
+                    is UpdateDownloadState.Failed, UpdateDownloadState.Idle -> {
+                        val label = when {
+                            downloadState is UpdateDownloadState.Failed -> "重新下载"
+                            result.status == UpdateCheckStatus.UPDATE_AVAILABLE ||
+                                result.status == UpdateCheckStatus.UNKNOWN_CURRENT_BUILD -> "直接下载更新"
+                            else -> "下载此构建"
+                        }
+                        TextButton(
+                            text = label,
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            onClick = { onStartDownload(directAsset) },
+                        )
+                    }
+                }
+            } else {
+                val fallbackLabel = when (result.status) {
+                    UpdateCheckStatus.UPDATE_AVAILABLE, UpdateCheckStatus.UNKNOWN_CURRENT_BUILD -> "前往 Actions 下载"
+                    else -> "打开 GitHub Actions"
+                }
+                TextButton(
+                    text = fallbackLabel,
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = { onOpenUrl(primaryUrl) },
+                )
+            }
         },
     ) {
         Column(
@@ -767,7 +925,82 @@ private fun AndroidUpdateResultDialog(
                     }
                 }
 
-                if (latestRun.recommendedArtifacts.isNotEmpty()) {
+                if (directAsset != null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MiuixTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "直链安装包：${directAsset.name} (${formatStorageSize(directAsset.sizeInBytes)})",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        when (downloadState) {
+                            is UpdateDownloadState.Downloading -> {
+                                val fraction = downloadState.progress.fraction
+                                val pctText = fraction?.let { "${(it * 100f).roundToInt()}%" } ?: "下载中…"
+                                val progressText = if (downloadState.progress.totalBytes > 0L) {
+                                    "${formatStorageSize(downloadState.progress.downloadedBytes)} / ${formatStorageSize(downloadState.progress.totalBytes)} ($pctText)"
+                                } else {
+                                    "${formatStorageSize(downloadState.progress.downloadedBytes)} ($pctText)"
+                                }
+                                Text(
+                                    text = "正在下载：$progressText",
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.primary,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(fraction ?: 0.25f)
+                                            .height(6.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(MiuixTheme.colorScheme.primary),
+                                    )
+                                }
+                            }
+                            is UpdateDownloadState.Verifying -> {
+                                Text(
+                                    text = "正在校验 SHA-256 完整性…",
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.primary,
+                                )
+                            }
+                            is UpdateDownloadState.Downloaded -> {
+                                Text(
+                                    text = "下载完成并已通过 SHA-256 校验，点击「立即安装」即可升级。",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF16A34A),
+                                )
+                            }
+                            is UpdateDownloadState.Failed -> {
+                                Text(
+                                    text = downloadState.message,
+                                    fontSize = 12.sp,
+                                    color = Color(0xFFDC2626),
+                                )
+                            }
+                            UpdateDownloadState.Idle -> {
+                                Text(
+                                    text = "支持应用内直接下载、SHA-256 校验并调起系统安装器，无需登录 GitHub。",
+                                    fontSize = 11.sp,
+                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                )
+                            }
+                        }
+                    }
+                } else if (latestRun.recommendedArtifacts.isNotEmpty()) {
                     Text(
                         text = "对应构建产物",
                         fontSize = 12.sp,
@@ -783,6 +1016,11 @@ private fun AndroidUpdateResultDialog(
                             )
                         }
                     }
+                    Text(
+                        text = "当前暂未检测到直链预览包，可先前往 GitHub Actions 下载。",
+                        fontSize = 11.sp,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    )
                 } else if (latestRun.artifacts.isNotEmpty() && !latestRun.hasActiveArtifacts) {
                     Text(
                         text = "该次运行的产物已过期，请前往 GitHub Actions 查看最新记录。",
@@ -790,12 +1028,6 @@ private fun AndroidUpdateResultDialog(
                         color = MiuixTheme.colorScheme.onBackgroundVariant,
                     )
                 }
-
-                Text(
-                    text = "提示：GitHub Actions 构建产物需在浏览器登录 GitHub 账号后下载。",
-                    fontSize = 11.sp,
-                    color = MiuixTheme.colorScheme.onBackgroundVariant,
-                )
             } else {
                 Text(
                     text = result.message,
@@ -811,12 +1043,12 @@ private fun AndroidUpdateResultDialog(
             ) {
                 TextButton(
                     text = if (isChecking) "检查中…" else "重新检查",
-                    enabled = !isChecking,
+                    enabled = !isChecking && !isDownloading,
                     onClick = onRecheck,
                 )
                 TextButton(
-                    text = "全部构建",
-                    onClick = { onOpenUrl(result.workflowRunsUrl) },
+                    text = "查看 GitHub",
+                    onClick = { onOpenUrl(primaryUrl) },
                 )
             }
         }

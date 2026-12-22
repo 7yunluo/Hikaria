@@ -10,6 +10,9 @@ on:
     branches:
       - main
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     strategy:
@@ -63,3 +66,23 @@ jobs:
           name: Hikaria-Windows-${{ matrix.arch }}
           path: desktopApp/build/distributions/Hikaria-*-windows-${{ matrix.arch }}-Setup.exe
           if-no-files-found: error
+
+      - name: Publish Nightly Windows Setup
+        if: >-
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          github.ref == 'refs/heads/main' &&
+          !contains(github.workflow_ref, '/release.yml@')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $gradleText = Get-Content desktopApp/build.gradle.kts -Raw -Encoding UTF8
+          $version = if ($gradleText -match 'packageVersion\s*=\s*"([^"]+)"') { $Matches[1] } else { "0.3.0" }
+          $exe = Get-ChildItem -Path desktopApp/build/distributions -Filter "Hikaria-*-windows-${{ matrix.arch }}-Setup.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Missing Windows Setup executable for ${{ matrix.arch }}" }
+          pwsh -File .github/scripts/publish-nightly.ps1 `
+            -Arch "${{ matrix.arch }}" `
+            -Version "$version" `
+            -SourceFile "$($exe.FullName)" `
+            -TargetName "Hikaria-nightly-windows-${{ matrix.arch }}-Setup.exe" `
+            -WorkflowFile "build-windows.yml"
