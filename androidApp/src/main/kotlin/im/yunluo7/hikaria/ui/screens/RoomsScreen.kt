@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -1190,7 +1191,7 @@ fun BridgeStatusPill(
     val (dotColor, label) = when (sessionState) {
         is BridgeSessionState.Connected -> {
             if (sessionState.account.online) {
-                val nick = sessionState.account.nick.take(8)
+                val nick = sessionState.account.nick
                 chatColors.onlineGreen to (if (nick.isNotBlank()) nick else "在线")
             } else {
                 Color(0xFFE67E22) to "QQ 已掉线"
@@ -1237,6 +1238,9 @@ fun BridgeStatusPill(
             color = MiuixTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .widthIn(max = 112.dp),
         )
     }
 }
