@@ -129,7 +129,7 @@ fun AddAccountDialog(
 
     DesktopModalDialog(
         title = "添加账号",
-        subtitle = "为新的 Bridge 账号创建独立存储与偏好配置",
+        subtitle = "为新的 Bifröst 账号创建独立存储与偏好配置",
         onDismiss = onDismiss,
         width = 460.dp,
         footer = {
@@ -154,8 +154,8 @@ fun AddAccountDialog(
                     val normalizedUrl = BridgeHealthClient.normalizeServerUrl(rawUrl)
                     val cleanKey = normalizedKey
                     when {
-                        rawUrl.isEmpty() -> errorText = "请输入 Bridge 服务器地址"
-                        normalizedUrl == null -> errorText = "Bridge 服务器地址格式无效"
+                        rawUrl.isEmpty() -> errorText = "请输入 Bifröst 服务器地址"
+                        normalizedUrl == null -> errorText = "Bifröst 服务器地址格式无效"
                         cleanKey.isNotEmpty() && !Ed25519Auth.isValidPrivateKeyHex(cleanKey) -> {
                             errorText = "私钥格式无效，请输入 64 位十六进制 Ed25519 私钥（或留空稍后配置）"
                         }
@@ -181,7 +181,7 @@ fun AddAccountDialog(
                     serverUrl = it
                     errorText = null
                 },
-                placeholder = "Bridge 地址 (http/https)",
+                placeholder = "Bifröst 地址 (http/https)",
                 modifier = Modifier.fillMaxWidth(),
             )
             DesktopCompactTextField(

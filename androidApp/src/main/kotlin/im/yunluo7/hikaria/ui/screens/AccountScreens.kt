@@ -411,7 +411,7 @@ fun AddAccountDialog(
     CenteredDialog(
         show = true,
         title = "添加账号",
-        summary = "每个账号将使用独立的本地存储与 Bridge 凭证",
+        summary = "每个账号将使用独立的本地存储与 Bifröst 凭证",
         onDismissRequest = onDismiss,
         scrollableBody = true,
         footer = {
@@ -424,8 +424,8 @@ fun AddAccountDialog(
                     val normalizedUrl = BridgeHealthClient.normalizeServerUrl(rawUrl)
                     val cleanKey = normalizedKey
                     when {
-                        rawUrl.isEmpty() -> errorText = "请输入 Bridge 服务器地址"
-                        normalizedUrl == null -> errorText = "Bridge 服务器地址格式无效"
+                        rawUrl.isEmpty() -> errorText = "请输入 Bifröst 服务器地址"
+                        normalizedUrl == null -> errorText = "Bifröst 服务器地址格式无效"
                         cleanKey.isNotEmpty() && !Ed25519Auth.isValidPrivateKeyHex(cleanKey) -> {
                             errorText = "私钥格式无效，请输入 64 位十六进制 Ed25519 私钥"
                         }
@@ -454,7 +454,7 @@ fun AddAccountDialog(
                 errorText = null
             },
             modifier = Modifier.fillMaxWidth(),
-            label = "Bridge 服务器地址 (http/https)",
+            label = "Bifröst 服务器地址 (http/https)",
             useLabelAsPlaceholder = true,
             singleLine = true,
         )

@@ -46,7 +46,7 @@ data class AccountProfile(
         get() = when {
             uin > 0L -> "QQ $uin"
             serverUrl.isNotBlank() -> serverUrl
-            else -> "尚未配置 Bridge"
+            else -> "尚未配置 Bifröst"
         }
 }
 

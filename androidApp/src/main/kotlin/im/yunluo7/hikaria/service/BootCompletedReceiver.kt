@@ -35,7 +35,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
             BridgeForegroundService.startOrUpdate(
                 context,
                 context.getString(R.string.app_name),
-                "正在恢复 Bridge 实时连接…",
+                "正在恢复 Bifröst 实时连接…",
             )
         }
     }

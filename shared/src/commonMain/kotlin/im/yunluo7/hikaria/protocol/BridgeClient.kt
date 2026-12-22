@@ -875,7 +875,7 @@ class BridgeClient(
         afterTime: Long? = null,
         afterId: String? = null,
     ): Result<List<Message>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val options = JSONObject().apply {
             if (beforeTime != null && !beforeId.isNullOrBlank()) {
                 put(
@@ -910,7 +910,7 @@ class BridgeClient(
             }
         } ?: return Result.failure(IllegalStateException("拉取消息超时"))
         val response = ackArgs.firstOrNull() as? JSONArray
-            ?: return Result.failure(IllegalStateException("拉取消息失败：Bridge 返回数据无效"))
+            ?: return Result.failure(IllegalStateException("拉取消息失败：Bifröst 返回数据无效"))
 
         return Result.success(
             withContext(Dispatchers.IO) {
@@ -1039,7 +1039,7 @@ class BridgeClient(
         tooLargeMessage: String,
         timeoutMessage: String,
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val token = withTimeoutOrNull(10_000L) {
             suspendCancellableCoroutine<String?> { cont ->
                 s.emit(
@@ -1157,7 +1157,7 @@ class BridgeClient(
             return Result.failure(IllegalStateException("待上传文件为空"))
         }
         val initialSocket = waitForSocketConnected(10_000L)
-            ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+            ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val fileHash = precomputedSha256?.takeIf { it.length == 64 } ?: computeFileSha256Hex(file)
         val chunkSize = 512 * 1024
 
@@ -1190,7 +1190,7 @@ class BridgeClient(
                         for (attempt in 0..4) {
                             currentCoroutineContext().ensureActive()
                             val activeSocket = waitForSocketConnected(15_000L)
-                                ?: return Result.failure(IllegalStateException("上传中断：Bridge 连接已断开"))
+                                ?: return Result.failure(IllegalStateException("上传中断：Bifröst 连接已断开"))
                             if (needReinit) {
                                 val refreshed = requestUploadInit(activeSocket, fileName, fileHash, totalSize)
                                 if (refreshed != null) {
@@ -1282,7 +1282,7 @@ class BridgeClient(
             return Result.failure(it)
         }
         val activeSocket = waitForSocketConnected(10_000L)
-            ?: return Result.failure(IllegalStateException("Bridge 连接已断开"))
+            ?: return Result.failure(IllegalStateException("Bifröst 连接已断开"))
         val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
         val payload = BridgeJsonMapper.buildSendMessagePayload(
             roomId = roomId,
@@ -1338,7 +1338,7 @@ class BridgeClient(
         onProgress: (Float) -> Unit,
         onCacheHit: (() -> Unit)? = null,
     ): Result<String> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val totalSize = fileBytes.size.toLong()
         val fileHash = withContext(Dispatchers.Default) { BridgeJsonMapper.sha256LowerHex(fileBytes) }
         val chunkSize = 512 * 1024
@@ -1377,7 +1377,7 @@ class BridgeClient(
                     var uploaded = false
                     for (attempt in 0..2) {
                         val activeSocket = socket?.takeIf { it.connected() }
-                            ?: return Result.failure(IllegalStateException("上传中断：Bridge 连接已断开"))
+                            ?: return Result.failure(IllegalStateException("上传中断：Bifröst 连接已断开"))
                         val ackOk = withTimeoutOrNull(20_000L) {
                             suspendCancellableCoroutine<Boolean> { cont ->
                                 activeSocket.emit(
@@ -1429,7 +1429,7 @@ class BridgeClient(
         val fileHash = uploadBytesToBridge(fileName, fileBytes, onProgress, onCacheHit).getOrElse {
             return Result.failure(it)
         }
-        val activeSocket = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 连接已断开"))
+        val activeSocket = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 连接已断开"))
         val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
         val payload = BridgeJsonMapper.buildSendMessagePayload(
             roomId = roomId,
@@ -1447,7 +1447,7 @@ class BridgeClient(
     }
 
     suspend fun requestGfsToken(groupId: Long): Result<String> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val token = withTimeoutOrNull(12_000L) {
             suspendCancellableCoroutine<String?> { cont ->
                 s.emit(
@@ -1486,7 +1486,7 @@ class BridgeClient(
         }
         currentCoroutineContext().ensureActive()
         val activeSocket = waitForSocketConnected(15_000L)
-            ?: return Result.failure(IllegalStateException("Bridge 连接已断开"))
+            ?: return Result.failure(IllegalStateException("Bifröst 连接已断开"))
         val targetPid = pid.ifBlank { "/" }
         onCommitStart?.invoke()
         val commitTimeoutMs = computeGroupFileCommitTimeoutMs(file.length())
@@ -1535,7 +1535,7 @@ class BridgeClient(
     }
 
     suspend fun fetchGroupFileUrl(groupId: Long, fid: String): Result<String> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val resp = withTimeoutOrNull(12_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -1557,7 +1557,7 @@ class BridgeClient(
     }
 
     suspend fun fetchPrivateFileUrl(fileId: String): Result<String> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val cleanId = fileId.trim()
         if (cleanId.isEmpty()) return Result.failure(IllegalArgumentException("私聊文件 ID 为空"))
         val rawUrl = withTimeoutOrNull(12_000L) {
@@ -1585,7 +1585,7 @@ class BridgeClient(
     }
 
     suspend fun fetchMsgNewUrl(messageId: String): Result<String> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val cleanId = messageId.trim()
         if (cleanId.isEmpty()) return Result.failure(IllegalArgumentException("消息 ID 为空"))
         val rawUrl = withTimeoutOrNull(12_000L) {
@@ -1609,7 +1609,7 @@ class BridgeClient(
     }
 
     suspend fun fetchNtPicUrl(fileId: String, appid: String = "1407"): Result<String> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val cleanId = fileId.trim()
         if (cleanId.isEmpty()) return Result.failure(IllegalArgumentException("NT fileId 为空"))
         val effectiveAppId = appid.trim().ifBlank { "1407" }
@@ -1643,7 +1643,7 @@ class BridgeClient(
         startTime: Long? = null,
         endTime: Long? = null,
     ): Result<List<Message>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val paginationArg: Any = if (cursor != null && cursor.time != 0L && cursor.roomId != 0L) {
             JSONObject().apply {
                 put("time", cursor.time)
@@ -1683,7 +1683,7 @@ class BridgeClient(
     }
 
     suspend fun fetchForwardMessages(resId: String, fileName: String = "MultiMsg"): Result<List<Message>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val cleanName = fileName.ifBlank { "MultiMsg" }
         val arr = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONArray?> { cont ->
@@ -1705,7 +1705,7 @@ class BridgeClient(
     }
 
     suspend fun fetchRoamingStamps(noCache: Boolean = false): Result<List<StickerItem>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val arr = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
@@ -1725,7 +1725,7 @@ class BridgeClient(
     }
 
     suspend fun searchEmoticons(keyword: String, cursor: String = ""): Result<Pair<List<StickerItem>, String>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val resp = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -1800,7 +1800,7 @@ class BridgeClient(
     }
 
     suspend fun syncNotificationSettings(): Result<Int> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val obj = withTimeoutOrNull(10_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -1977,7 +1977,7 @@ class BridgeClient(
         reason: String = "manual",
         timeoutMs: Long = 120_000L,
     ): Result<HistorySyncAck> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val opts = JSONObject().apply {
             if (priorityRoomId != null && priorityRoomId != 0L) put("priorityRoomId", priorityRoomId)
             if (reason.isNotBlank()) put("reason", reason)
@@ -2009,7 +2009,7 @@ class BridgeClient(
         currentLoadedMessagesCount: Int,
         timeoutMs: Long = 120_000L,
     ): Result<RoomHistoryFetchAck> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         if (roomId == 0L || messageId.isBlank()) {
             return Result.failure(IllegalArgumentException("无效的历史消息锚点"))
         }
@@ -2051,7 +2051,7 @@ class BridgeClient(
         before: Int = 25,
         after: Int = 25,
     ): Result<List<Message>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val arr = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
@@ -2077,9 +2077,9 @@ class BridgeClient(
         roomId: Long,
         tzOffsetMinutes: Int = ChatDateFormatter.currentTzOffsetMinutes(),
     ): Result<List<ChatCalendarDaySummary>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         if (!supportsMessageCalendar) {
-            return Result.failure(UnsupportedOperationException("当前 Bridge 不支持按日期日历索引"))
+            return Result.failure(UnsupportedOperationException("当前 Bifröst 不支持按日期日历索引"))
         }
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
@@ -2109,7 +2109,7 @@ class BridgeClient(
         roomId: Long,
         startTimeInclusiveMs: Long,
     ): Result<List<Message>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val options = JSONObject().apply {
             put(
                 "after",
@@ -2132,7 +2132,7 @@ class BridgeClient(
             }
         } ?: return Result.failure(IllegalStateException("按日期定位消息超时"))
         val response = ackArgs.firstOrNull() as? JSONArray
-            ?: return Result.failure(IllegalStateException("按日期定位消息失败：Bridge 返回数据无效"))
+            ?: return Result.failure(IllegalStateException("按日期定位消息失败：Bifröst 返回数据无效"))
         return Result.success(
             withContext(Dispatchers.IO) {
                 sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(response, roomId, selfUin, baseUrl))
@@ -2157,7 +2157,7 @@ class BridgeClient(
     }
 
     suspend fun fetchSystemRequests(): Result<List<SystemRequest>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val obj = withTimeoutOrNull(12_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -2172,7 +2172,7 @@ class BridgeClient(
     }
 
     suspend fun handleSystemRequest(requestType: String, flag: String, accept: Boolean): HandleRequestAck? {
-        val s = socket?.takeIf { it.connected() } ?: return HandleRequestAck(ok = false, error = "Bridge 未连接")
+        val s = socket?.takeIf { it.connected() } ?: return HandleRequestAck(ok = false, error = "Bifröst 未连接")
         return withTimeoutOrNull(3_000L) {
             suspendCancellableCoroutine<HandleRequestAck?> { cont ->
                 s.emit(
@@ -2315,7 +2315,7 @@ class BridgeClient(
     }
 
     suspend fun fetchImageMessages(roomId: Long, offset: Int = 0): Result<List<Message>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val arr = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
@@ -2341,7 +2341,7 @@ class BridgeClient(
         senderId: Long,
         offset: Int = 0,
     ): Result<List<Message>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val arr = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
@@ -2387,7 +2387,7 @@ class BridgeClient(
         SocialActionPolicy.parseBridgeActionAck(raw, fallbackError)
 
     suspend fun setGroupBanAsync(groupId: Long, userId: Long, durationSec: Int): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val ack = withTimeoutOrNull(3_500L) {
             suspendCancellableCoroutine<Any?> { cont ->
                 s.emit(
@@ -2409,7 +2409,7 @@ class BridgeClient(
         userId: Long,
         rejectAddRequest: Boolean = false,
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val ack = withTimeoutOrNull(3_500L) {
             suspendCancellableCoroutine<Any?> { cont ->
                 s.emit(
@@ -2427,7 +2427,7 @@ class BridgeClient(
     }
 
     suspend fun setGroupLeaveAsync(groupId: Long, isDismiss: Boolean = false): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val ack = withTimeoutOrNull(3_500L) {
             suspendCancellableCoroutine<Any?> { cont ->
                 s.emit(
@@ -2444,7 +2444,7 @@ class BridgeClient(
     }
 
     suspend fun setGroupCard(groupId: Long, userId: Long, card: String): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val ack = withTimeoutOrNull(10_000L) {
             suspendCancellableCoroutine<Any?> { cont ->
                 s.emit(
@@ -2463,13 +2463,13 @@ class BridgeClient(
                 setGroupNick(groupId, card)
                 return Result.success(Unit)
             }
-            return Result.failure(IllegalStateException("Bridge 未响应修改群名片请求，请确认已更新 Bridge"))
+            return Result.failure(IllegalStateException("Bifröst 未响应修改群名片请求，请确认已更新 Bifröst"))
         }
         return parseActionAck(ack, "修改群名片失败")
     }
 
     suspend fun setGroupAdmin(groupId: Long, userId: Long, enable: Boolean): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val ack = withTimeoutOrNull(10_000L) {
             suspendCancellableCoroutine<Any?> { cont ->
                 s.emit(
@@ -2482,7 +2482,7 @@ class BridgeClient(
                     },
                 )
             }
-        } ?: return Result.failure(IllegalStateException("Bridge 未响应设置管理员请求，请确认已更新 Bridge"))
+        } ?: return Result.failure(IllegalStateException("Bifröst 未响应设置管理员请求，请确认已更新 Bifröst"))
         return parseActionAck(ack, if (enable) "设为管理员失败" else "取消管理员失败")
     }
 
@@ -2492,7 +2492,7 @@ class BridgeClient(
         title: String,
         duration: Int = -1,
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val ack = withTimeoutOrNull(10_000L) {
             suspendCancellableCoroutine<Any?> { cont ->
                 s.emit(
@@ -2506,12 +2506,12 @@ class BridgeClient(
                     },
                 )
             }
-        } ?: return Result.failure(IllegalStateException("Bridge 未响应设置专属头衔请求，请确认已更新 Bridge"))
+        } ?: return Result.failure(IllegalStateException("Bifröst 未响应设置专属头衔请求，请确认已更新 Bifröst"))
         return parseActionAck(ack, "设置专属头衔失败")
     }
 
     suspend fun setGroupName(groupId: Long, name: String): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val ack = withTimeoutOrNull(10_000L) {
             suspendCancellableCoroutine<Any?> { cont ->
                 s.emit(
@@ -2523,7 +2523,7 @@ class BridgeClient(
                     },
                 )
             }
-        } ?: return Result.failure(IllegalStateException("Bridge 未响应修改群名称请求，请确认已更新 Bridge"))
+        } ?: return Result.failure(IllegalStateException("Bifröst 未响应修改群名称请求，请确认已更新 Bifröst"))
         return parseActionAck(ack, "修改群名称失败")
     }
 
@@ -2540,7 +2540,7 @@ class BridgeClient(
         groupId: Long = 0L,
         comment: String = "",
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         if (userId <= 0L) return Result.failure(IllegalArgumentException("无效的目标 QQ 号"))
         val normalizedGroupId = if (groupId != 0L) kotlin.math.abs(groupId) else 0L
         val cleanComment = SocialActionPolicy.normalizeVerifyComment(comment)
@@ -2556,7 +2556,7 @@ class BridgeClient(
                     },
                 )
             }
-        } ?: return Result.failure(IllegalStateException("Bridge 未响应添加好友请求，请确认已更新 Bridge"))
+        } ?: return Result.failure(IllegalStateException("Bifröst 未响应添加好友请求，请确认已更新 Bifröst"))
         return parseActionAck(ack, "发送好友申请失败")
     }
 
@@ -2571,7 +2571,7 @@ class BridgeClient(
         userId: Long,
         block: Boolean = false,
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         if (userId <= 0L) return Result.failure(IllegalArgumentException("无效的好友 QQ 号"))
         val ack = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<Any?> { cont ->
@@ -2584,7 +2584,7 @@ class BridgeClient(
                     },
                 )
             }
-        } ?: return Result.failure(IllegalStateException("Bridge 未响应删除好友请求，请确认已更新 Bridge"))
+        } ?: return Result.failure(IllegalStateException("Bifröst 未响应删除好友请求，请确认已更新 Bifröst"))
         return parseActionAck(ack, "删除好友失败")
     }
 
@@ -2599,7 +2599,7 @@ class BridgeClient(
         groupId: Long,
         userId: Long,
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val rawGroupId = kotlin.math.abs(groupId)
         if (rawGroupId <= 0L || userId <= 0L) {
             return Result.failure(IllegalArgumentException("无效的群号或好友 QQ 号"))
@@ -2615,7 +2615,7 @@ class BridgeClient(
                     },
                 )
             }
-        } ?: return Result.failure(IllegalStateException("Bridge 未响应邀请好友进群请求，请确认已更新 Bridge"))
+        } ?: return Result.failure(IllegalStateException("Bifröst 未响应邀请好友进群请求，请确认已更新 Bifröst"))
         return parseActionAck(ack, "邀请好友进群失败")
     }
 
@@ -2628,7 +2628,7 @@ class BridgeClient(
     }
 
     suspend fun fetchIgnoredChats(): Result<List<IgnoredChat>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val arr = withTimeoutOrNull(12_000L) {
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
@@ -2653,7 +2653,7 @@ class BridgeClient(
     suspend fun removeMessages(roomId: Long, messageIds: List<String>): Result<List<String>> {
         val normalizedIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (normalizedIds.isEmpty()) return Result.success(emptyList())
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val payload = JSONObject().apply {
             put("roomId", roomId)
             put("messageIds", JSONArray(normalizedIds))
@@ -2670,7 +2670,7 @@ class BridgeClient(
                 )
             }
         } ?: return Result.failure(IllegalStateException("删除消息超时"))
-        val obj = ack.value ?: return Result.failure(IllegalStateException("Bridge 未返回删除结果"))
+        val obj = ack.value ?: return Result.failure(IllegalStateException("Bifröst 未返回删除结果"))
         if (!obj.optBoolean("ok", false)) {
             return Result.failure(IllegalStateException(obj.optString("error").ifBlank { "删除消息失败" }))
         }
@@ -2699,7 +2699,7 @@ class BridgeClient(
         reactionType: Int,
         set: Boolean,
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val payload = JSONObject().apply {
             put("roomId", roomId)
             put("messageId", messageId)
@@ -2800,7 +2800,7 @@ class BridgeClient(
     }
 
     suspend fun fetchSelfProfile(): Result<SelfProfile> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -2816,7 +2816,7 @@ class BridgeClient(
             return Result.failure(IllegalStateException(err))
         }
         val profileObj = obj.optJSONObject("profile")
-            ?: return Result.failure(IllegalStateException("Bridge 返回资料格式无效"))
+            ?: return Result.failure(IllegalStateException("Bifröst 返回资料格式无效"))
         return Result.success(
             SelfProfile(
                 uin = profileObj.optLong("uin", selfUin),
@@ -2833,7 +2833,7 @@ class BridgeClient(
         timeoutMessage: String,
         fallbackError: String,
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val obj = withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -2869,7 +2869,7 @@ class BridgeClient(
     )
 
     suspend fun fetchCookies(domain: String = "qun.qq.com"): Result<String> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val rawCookies = withTimeoutOrNull(12_000L) {
             suspendCancellableCoroutine<String?> { cont ->
                 s.emit(
@@ -2917,7 +2917,7 @@ class BridgeClient(
         msgSeq: Long? = null,
         msgRandom: Long? = null,
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val rawGroupId = kotlin.math.abs(groupId)
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
@@ -2945,7 +2945,7 @@ class BridgeClient(
         pageIndex: Int = 0,
         pageSize: Int = 20,
     ): Result<Pair<JSONArray, Boolean>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val rawGroupId = kotlin.math.abs(groupId)
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
@@ -2973,7 +2973,7 @@ class BridgeClient(
         groupId: Long,
         type: String = "all",
     ): Result<JSONObject> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val rawGroupId = kotlin.math.abs(groupId)
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
@@ -3013,7 +3013,7 @@ class BridgeClient(
     }
 
     suspend fun requestStickerSyncToken(): Result<String> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -3033,7 +3033,7 @@ class BridgeClient(
     }
 
     suspend fun fetchStickerSyncManifest(): Result<StickerSyncManifest> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val obj = withTimeoutOrNull(30_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -3082,7 +3082,7 @@ class BridgeClient(
     }
 
     suspend fun createRemoteStickerDirs(dirs: List<String>): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val payload = JSONObject().put("dirs", JSONArray(dirs))
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
@@ -3102,7 +3102,7 @@ class BridgeClient(
     }
 
     suspend fun deleteRemoteStickers(paths: List<String>, dirs: List<String>): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val payload = JSONObject()
             .put("paths", JSONArray(paths))
             .put("dirs", JSONArray(dirs))
@@ -3130,7 +3130,7 @@ class BridgeClient(
                 ?.newBuilder()
                 ?.addQueryParameter("path", relPath)
                 ?.build()
-                ?: return@withContext Result.failure(IllegalStateException("Bridge 地址无效"))
+                ?: return@withContext Result.failure(IllegalStateException("Bifröst 地址无效"))
             val client = if (BridgeHealthClient.isLocalAddress(base)) localUploadHttpClient else uploadHttpClient
             val req = Request.Builder()
                 .url(httpUrl)
@@ -3161,7 +3161,7 @@ class BridgeClient(
             ?.addQueryParameter("path", relPath)
             ?.addQueryParameter("mtime", mtime.toString())
             ?.build()
-            ?: return@withContext Result.failure(IllegalStateException("Bridge 地址无效"))
+            ?: return@withContext Result.failure(IllegalStateException("Bifröst 地址无效"))
         val client = if (BridgeHealthClient.isLocalAddress(base)) localUploadHttpClient else uploadHttpClient
         val body = bytes.toRequestBody(OCTET_STREAM_MEDIA_TYPE)
         val req = Request.Builder()
@@ -3199,8 +3199,8 @@ class BridgeClient(
     }
 
     suspend fun fetchAllDrafts(): Result<DraftSyncSnapshot> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
-        if (!draftSync) return Result.failure(IllegalStateException("当前 Bridge 不支持草稿同步"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!draftSync) return Result.failure(IllegalStateException("当前 Bifröst 不支持草稿同步"))
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -3219,8 +3219,8 @@ class BridgeClient(
     }
 
     suspend fun pushDraft(draft: ChatDraft, force: Boolean = true): Result<DraftSyncSetResult> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
-        if (!draftSync) return Result.failure(IllegalStateException("当前 Bridge 不支持草稿同步"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!draftSync) return Result.failure(IllegalStateException("当前 Bifröst 不支持草稿同步"))
         val payload = ChatDraftCodec.encodePushPayload(draft, force)
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
@@ -3259,8 +3259,8 @@ class BridgeClient(
     }
 
     suspend fun clearAllDrafts(): Result<Long> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bridge 未连接"))
-        if (!draftSync) return Result.failure(IllegalStateException("当前 Bridge 不支持草稿同步"))
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!draftSync) return Result.failure(IllegalStateException("当前 Bifröst 不支持草稿同步"))
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
@@ -3433,10 +3433,10 @@ class BridgeClient(
         }
 
         fun formatConnectError(rawArg: Any?): String {
-            if (rawArg == null) return "无法连接到 Bridge"
+            if (rawArg == null) return "无法连接到 Bifröst"
             val throwable = rawArg as? Throwable
             if (throwable == null) {
-                return rawArg.toString().ifBlank { "无法连接到 Bridge" }
+                return rawArg.toString().ifBlank { "无法连接到 Bifröst" }
             }
             var cursor: Throwable? = throwable
             var engineError: EngineIOException? = null
@@ -3455,7 +3455,7 @@ class BridgeClient(
                     is javax.net.ssl.SSLException ->
                         return "TLS 连接失败：${cursor.message ?: "请检查 HTTPS 配置"}"
                     is java.net.ConnectException ->
-                        return "连接被拒绝：${cursor.message ?: "请确认 Bridge 服务已启动且端口正确"}"
+                        return "连接被拒绝：${cursor.message ?: "请确认 Bifröst 服务已启动且端口正确"}"
                     is java.net.SocketTimeoutException ->
                         return "连接超时：请检查网络、防火墙或反向代理"
                 }
@@ -3465,7 +3465,7 @@ class BridgeClient(
             val detail = rootCause.message?.takeIf { it.isNotBlank() }
                 ?: engineError?.message?.takeIf { it.isNotBlank() }
                 ?: rawArg.toString().takeIf { it.isNotBlank() }
-                ?: "无法连接到 Bridge"
+                ?: "无法连接到 Bifröst"
             val codePart = engineError?.code?.let { " [code=$it]" }.orEmpty()
             return if (detail.contains("[code=")) detail else "$detail$codePart"
         }

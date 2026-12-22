@@ -55,7 +55,7 @@ class BridgeHealthClient(
                     BridgePingResult(
                         ok = true,
                         latencyMs = latencyMs,
-                        message = "Bridge 响应正常 (${latencyMs}ms)",
+                        message = "Bifröst 响应正常 (${latencyMs}ms)",
                     )
                 } else {
                     BridgePingResult(

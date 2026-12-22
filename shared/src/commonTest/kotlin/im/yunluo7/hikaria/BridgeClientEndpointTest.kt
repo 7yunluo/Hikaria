@@ -44,7 +44,7 @@ class BridgeClientEndpointTest {
 
     @Test
     fun formatConnectErrorUnwrapsRootCauses() {
-        assertEquals("无法连接到 Bridge", BridgeClient.formatConnectError(null))
+        assertEquals("无法连接到 Bifröst", BridgeClient.formatConnectError(null))
 
         val dnsErr = EngineIOException("xhr poll error", UnknownHostException("bridge.invalid"))
         assertTrue(BridgeClient.formatConnectError(dnsErr).contains("域名解析失败"))

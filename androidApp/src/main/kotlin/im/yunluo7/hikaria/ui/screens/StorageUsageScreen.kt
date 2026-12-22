@@ -273,7 +273,7 @@ fun StorageUsageScreen(
                             },
                         )
                         Text(
-                            text = "超过设定时间未查看的图片、视频、语音和文件会自动从本地清理；需要时仍可从 Bridge 重新拉取。",
+                            text = "超过设定时间未查看的图片、视频、语音和文件会自动从本地清理；需要时仍可从 Bifröst 重新拉取。",
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             color = MiuixTheme.colorScheme.onBackgroundVariant,
@@ -430,7 +430,7 @@ fun StorageUsageScreen(
         CenteredDialog(
             show = true,
             title = "清理本地消息数据库？",
-            summary = "将清空本地存储的历史聊天记录与会话快照，重新连接 Bridge 后可再次同步。",
+            summary = "将清空本地存储的历史聊天记录与会话快照，重新连接 Bifröst 后可再次同步。",
             onDismissRequest = { showConfirmClearDb = false },
             footer = {
                 TextButton(text = "取消", onClick = { showConfirmClearDb = false })

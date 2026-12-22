@@ -120,7 +120,7 @@ class GroupEssenceClient(
                 .trim()
             return raw.ifBlank {
                 when (code) {
-                    1, 4, -1000, 100000 -> "登录态已失效，请确认 Bridge 在线"
+                    1, 4, -1000, 100000 -> "登录态已失效，请确认 Bifröst 在线"
                     11 -> "群不存在"
                     else -> "获取群精华失败（错误码 $code）"
                 }

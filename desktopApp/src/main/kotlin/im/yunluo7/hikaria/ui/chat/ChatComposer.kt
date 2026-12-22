@@ -900,7 +900,7 @@ fun ChatComposer(
             onToggleStickerPanel()
         }
         if (!store.isBridgeConnected) {
-            store.emitLocalToast("Bridge 未连接，无法发送语音")
+            store.emitLocalToast("Bifröst 未连接，无法发送语音")
             requestComposerFocus()
             return
         }
@@ -910,7 +910,7 @@ fun ChatComposer(
 
     fun beginVoiceCapture(targetMode: VoiceRecordingMode): Boolean {
         if (!store.isBridgeConnected) {
-            store.emitLocalToast("Bridge 未连接，无法发送语音")
+            store.emitLocalToast("Bifröst 未连接，无法发送语音")
             return false
         }
         if (DesktopPlatform.isMacOs()) {
@@ -1104,7 +1104,7 @@ fun ChatComposer(
         val attachments = pendingAttachments.toList()
         if (attachments.isEmpty() && text.isEmpty()) return
         if (!store.isBridgeConnected) {
-            store.emitLocalToast("Bridge 未连接，无法发送消息")
+            store.emitLocalToast("Bifröst 未连接，无法发送消息")
             requestComposerFocus()
             return
         }
@@ -1112,7 +1112,7 @@ fun ChatComposer(
         val resendTarget = editAndResendTarget
         if (resendTarget != null) {
             if (!store.isBridgeConnected) {
-                store.emitLocalToast("Bridge 未连接，无法编辑重发")
+                store.emitLocalToast("Bifröst 未连接，无法编辑重发")
                 return
             }
             store.recallMessage(room.roomId, resendTarget.id)

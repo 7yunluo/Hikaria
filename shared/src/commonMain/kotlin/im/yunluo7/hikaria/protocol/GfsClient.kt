@@ -33,14 +33,14 @@ class GfsClient {
     suspend fun connect(rawServerUrl: String, token: String): Result<Unit> {
         disconnect()
         val normalized = BridgeHealthClient.normalizeServerUrl(rawServerUrl)
-            ?: return Result.failure(IllegalArgumentException("Bridge 服务器地址无效"))
+            ?: return Result.failure(IllegalArgumentException("Bifröst 服务器地址无效"))
         val cleanToken = token.trim()
         if (cleanToken.isEmpty()) {
             return Result.failure(IllegalArgumentException("GFS Token 为空"))
         }
 
         val endpoint = BridgeClient.resolveSocketEndpoint(normalized)
-            ?: return Result.failure(IllegalArgumentException("Bridge 服务器地址无效"))
+            ?: return Result.failure(IllegalArgumentException("Bifröst 服务器地址无效"))
 
         baseUrl = normalized
         val activeHttp = if (BridgeHealthClient.isLocalAddress(normalized)) localHttpClient else defaultHttpClient
@@ -57,7 +57,7 @@ class GfsClient {
         }
 
         val s = runCatching { IO.socket(endpoint.origin, options) }.getOrElse { err ->
-            return Result.failure(IllegalArgumentException("Bridge 服务器地址无效", err))
+            return Result.failure(IllegalArgumentException("Bifröst 服务器地址无效", err))
         }
         socket = s
 

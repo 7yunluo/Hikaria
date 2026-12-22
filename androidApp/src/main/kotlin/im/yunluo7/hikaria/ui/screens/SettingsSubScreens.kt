@@ -407,7 +407,7 @@ fun AccountsSettingsScreen(
             SectionGroup(title = "多账号") {
                 BasicComponent(
                     title = "添加新账号",
-                    summary = "独立存储聊天缓存、壁纸与 Bridge 凭证；长按主页顶部状态栏可快速切换",
+                    summary = "独立存储聊天缓存、壁纸与 Bifröst 凭证；长按主页顶部状态栏可快速切换",
                     startAction = { SettingIcon(MiuixIcons.Add) },
                     endActions = { ValueText("添加") },
                     onClick = { showAddDialog = true },
@@ -599,7 +599,7 @@ fun BridgeSettingsScreen(
     val prefs = store.prefsState
     val scope = rememberCoroutineScope()
     val withLocalNetwork = rememberLocalNetworkAction {
-        Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bridge", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bifröst", Toast.LENGTH_SHORT).show()
     }
     var showPrivateKeyDialog by remember { mutableStateOf(false) }
     var showAddEndpointDialog by remember { mutableStateOf(false) }
@@ -619,7 +619,7 @@ fun BridgeSettingsScreen(
     }
 
     SettingsSubPageScaffold(
-        title = "Bridge 服务端",
+        title = "Bifröst 服务端",
         insets = insets,
         onBack = onBack,
     ) {
@@ -783,14 +783,14 @@ fun BridgeSettingsScreen(
                 )
                 GroupDivider()
                 val sessionTitle = when (val s = store.sessionState) {
-                    BridgeSessionState.Disconnected -> if (prefs.bridgeConfig.privateKey.isBlank()) "连接实时 Bridge" else "已断开（点击重连）"
+                    BridgeSessionState.Disconnected -> if (prefs.bridgeConfig.privateKey.isBlank()) "连接实时 Bifröst" else "已断开（点击重连）"
                     BridgeSessionState.Connecting -> "正在建立 WebSocket 连接…"
                     is BridgeSessionState.Authenticating -> "正在 Ed25519 鉴权…"
                     is BridgeSessionState.NeedSetup -> "待登录 QQ（点击打开登录面板）"
                     is BridgeSessionState.Connected -> if (s.account.online) {
                         "已连接 · ${s.account.nick} (${s.account.uin})"
                     } else {
-                        "Bridge 已连接 · QQ 已掉线 (${s.account.uin})"
+                        "Bifröst 已连接 · QQ 已掉线 (${s.account.uin})"
                     }
                     is BridgeSessionState.AuthFailed -> "鉴权失败（点击重试）"
                     is BridgeSessionState.Error -> "连接失败（点击重连）"
@@ -798,8 +798,8 @@ fun BridgeSettingsScreen(
                 val sessionSummary = when (val s = store.sessionState) {
                     BridgeSessionState.Disconnected -> "使用 Socket.IO v4 + Ed25519 接入实时会话与消息"
                     BridgeSessionState.Connecting -> store.activeEndpoint.ifBlank { prefs.bridgeConfig.serverUrl }
-                    is BridgeSessionState.Authenticating -> "Bridge 协议 ${s.protocolVersion}"
-                    is BridgeSessionState.NeedSetup -> "Bridge 认证已通过，需要在服务器登录 QQ"
+                    is BridgeSessionState.Authenticating -> "Bifröst 协议 ${s.protocolVersion}"
+                    is BridgeSessionState.NeedSetup -> "Bifröst 认证已通过，需要在服务器登录 QQ"
                     is BridgeSessionState.Connected -> "协议 ${s.protocolVersion} · 点击可断开实时连接"
                     is BridgeSessionState.AuthFailed -> s.reason
                     is BridgeSessionState.Error -> s.reason
@@ -853,10 +853,10 @@ fun BridgeSettingsScreen(
         }
 
         item(key = "bridge_sticker_sync") {
-            SectionGroup(title = "Bridge 同步") {
+            SectionGroup(title = "Bifröst 同步") {
                 GlassSwitchPreference(
-                    title = "通过 Bridge 同步表情包",
-                    summary = "开启后与 Bridge 双向同步本地表情目录",
+                    title = "通过 Bifröst 同步表情包",
+                    summary = "开启后与 Bifröst 双向同步本地表情目录",
                     checked = prefs.bridgeStickerSync,
                     onCheckedChange = { store.setBridgeStickerSyncEnabled(it) },
                 )
@@ -864,9 +864,9 @@ fun BridgeSettingsScreen(
                     GroupDivider()
                     val syncSummary = when {
                         store.isSyncingStickers -> "正在同步表情包…"
-                        !store.isBridgeConnected -> "当前 Bridge 尚未连接"
-                        !store.supportsBridgeStickerSync -> "当前 Bridge 暂不支持表情包同步"
-                        else -> "立即与 Bridge 双向同步本地表情目录"
+                        !store.isBridgeConnected -> "当前 Bifröst 尚未连接"
+                        !store.supportsBridgeStickerSync -> "当前 Bifröst 暂不支持表情包同步"
+                        else -> "立即与 Bifröst 双向同步本地表情目录"
                     }
                     BasicComponent(
                         title = "立即同步",
@@ -1169,7 +1169,7 @@ private fun BridgeEndpointEditDialog(
     CenteredDialog(
         show = true,
         title = if (isEditing) "编辑连接地址" else "添加连接地址",
-        summary = "支持多个使用同一私钥的 Bridge 地址，系统会自动择优连接",
+        summary = "支持多个使用同一私钥的 Bifröst 地址，系统会自动择优连接",
         onDismissRequest = onDismiss,
         scrollableBody = true,
         footer = {
@@ -1201,7 +1201,7 @@ private fun BridgeEndpointEditDialog(
                 errorText = null
             },
             modifier = Modifier.fillMaxWidth(),
-            label = "Bridge 地址 (如 https://bridge.example.com)",
+            label = "Bifröst 地址 (如 https://bifrost.example.com)",
             useLabelAsPlaceholder = true,
             singleLine = true,
         )
@@ -1234,7 +1234,7 @@ private fun BridgePrivateKeyDialog(
     CenteredDialog(
         show = true,
         title = "配置 Ed25519 私钥",
-        summary = "用于与 Bridge 服务端建立安全鉴权连接",
+        summary = "用于与 Bifröst 服务端建立安全鉴权连接",
         onDismissRequest = onDismiss,
         scrollableBody = true,
         footer = {
@@ -1453,9 +1453,9 @@ fun ChatSettingsScreen(
             SectionGroup(title = "输入与消息处理") {
                 val draftSyncSummary = when {
                     !prefs.bridgeDraftSync -> "关闭后草稿仅保存在本地，不与其他设备同步"
-                    !store.isBridgeConnected -> "开启后将通过 Bridge 在多设备间同步私聊与群聊草稿（当前 Bridge 未连接）"
-                    !store.supportsBridgeDraftSync -> "开启后将通过 Bridge 在多设备间同步私聊与群聊草稿（当前 Bridge 暂不支持）"
-                    else -> "开启后在私聊与群聊中输入的草稿将通过 Bridge 跨设备实时同步"
+                    !store.isBridgeConnected -> "开启后将通过 Bifröst 在多设备间同步私聊与群聊草稿（当前 Bifröst 未连接）"
+                    !store.supportsBridgeDraftSync -> "开启后将通过 Bifröst 在多设备间同步私聊与群聊草稿（当前 Bifröst 暂不支持）"
+                    else -> "开启后在私聊与群聊中输入的草稿将通过 Bifröst 跨设备实时同步"
                 }
                 GlassSwitchPreference(
                     title = "跨设备同步草稿",
@@ -1468,7 +1468,7 @@ fun ChatSettingsScreen(
                     GroupDivider()
                     BasicComponent(
                         title = "立即同步草稿",
-                        summary = if (store.isSyncingDrafts) "正在与 Bridge 同步草稿…" else "立即拉取并合并 Bridge 云端草稿",
+                        summary = if (store.isSyncingDrafts) "正在与 Bifröst 同步草稿…" else "立即拉取并合并 Bifröst 云端草稿",
                         startAction = { SettingIcon(MiuixIcons.Refresh) },
                         endActions = {
                             ValueText(if (store.isSyncingDrafts) "同步中…" else "同步")
@@ -2151,6 +2151,18 @@ fun FeatureSettingsScreen(
             }
         }
 
+        item(key = "feature_interface") {
+            SectionGroup(title = "界面与标题") {
+                GlassSwitchPreference(
+                    title = "主界面标题显示 Hikaria",
+                    summary = "开启后主界面顶部标题将显示“Hikaria”而非“琉光”",
+                    startAction = { SettingIcon(MiuixIcons.Info) },
+                    checked = prefs.useHikariaMainTitle,
+                    onCheckedChange = store::setUseHikariaMainTitle,
+                )
+            }
+        }
+
         item(key = "privacy_chats") {
             SectionGroup(title = "会话管理") {
                 ArrowPreference(
@@ -2230,7 +2242,7 @@ fun KeepAliveSettingsScreen(
                 GroupDivider()
                 GlassSwitchPreference(
                     title = "开机与更新后自动启动",
-                    summary = "设备重启或应用更新后自动拉起 Bridge 保活与重连服务",
+                    summary = "设备重启或应用更新后自动拉起 Bifröst 保活与重连服务",
                     startAction = { SettingIcon(MiuixIcons.Refresh) },
                     checked = prefs.autoStartOnBoot,
                     onCheckedChange = store::setAutoStartOnBoot,

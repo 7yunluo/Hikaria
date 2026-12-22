@@ -1015,7 +1015,7 @@ fun ChatScreen(
     ): Boolean {
         if (items.isEmpty()) return false
         if (!store.isBridgeConnected) {
-            Toast.makeText(context, "Bridge 未连接，无法发送媒体", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Bifröst 未连接，无法发送媒体", Toast.LENGTH_SHORT).show()
             return false
         }
         val images = items.filter { !it.isVideo }
@@ -1169,7 +1169,7 @@ fun ChatScreen(
 
     fun launchCamera() {
         if (!store.isBridgeConnected) {
-            Toast.makeText(context, "Bridge 未连接，无法拍照发送", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Bifröst 未连接，无法拍照发送", Toast.LENGTH_SHORT).show()
             return
         }
         runCatching {
@@ -4130,7 +4130,7 @@ fun ChatScreen(
                         if (store.isBridgeConnected) {
                             showInAppImagePicker = true
                         } else {
-                            Toast.makeText(context, "Bridge 未连接，无法发图", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Bifröst 未连接，无法发图", Toast.LENGTH_SHORT).show()
                         }
                     },
                     onPickVideo = {
@@ -4139,7 +4139,7 @@ fun ChatScreen(
                         if (store.isBridgeConnected) {
                             showInAppVideoPicker = true
                         } else {
-                            Toast.makeText(context, "Bridge 未连接，无法发视频", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Bifröst 未连接，无法发视频", Toast.LENGTH_SHORT).show()
                         }
                     },
                     onTakePhoto = {
@@ -4149,7 +4149,7 @@ fun ChatScreen(
                     onPasteImage = {
                         showAttachPanel = false
                         if (!store.isBridgeConnected) {
-                            Toast.makeText(context, "Bridge 未连接，无法粘贴发图", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Bifröst 未连接，无法粘贴发图", Toast.LENGTH_SHORT).show()
                         } else {
                             val clip = clipboard?.primaryClip
                             val uri = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).uri else null
@@ -4168,7 +4168,7 @@ fun ChatScreen(
                         if (store.isBridgeConnected) {
                             filePickerLauncher.launch(arrayOf("*/*"))
                         } else {
-                            Toast.makeText(context, "Bridge 未连接，无法发文件", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Bifröst 未连接，无法发文件", Toast.LENGTH_SHORT).show()
                         }
                     },
                     onEnterVoiceReady = {
@@ -4178,7 +4178,7 @@ fun ChatScreen(
                         focusManager.clearFocus()
                         keyboardController?.hide()
                         if (!store.isBridgeConnected) {
-                            Toast.makeText(context, "Bridge 未连接，无法发送语音", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Bifröst 未连接，无法发送语音", Toast.LENGTH_SHORT).show()
                         } else {
                             voicePlayer.stop()
                             voiceRecorder.enterReady()
@@ -4186,7 +4186,7 @@ fun ChatScreen(
                     },
                     onBeginVoiceCapture = { targetMode ->
                         if (!store.isBridgeConnected) {
-                            Toast.makeText(context, "Bridge 未连接，无法发送语音", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Bifröst 未连接，无法发送语音", Toast.LENGTH_SHORT).show()
                             false
                         } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) !=
                             PackageManager.PERMISSION_GRANTED
@@ -4290,7 +4290,7 @@ fun ChatScreen(
     NonInlineSection {
         val quickSendFromPicker: (PendingMediaPreviewItem, Boolean) -> Unit = { item, useOriginal ->
             if (!store.isBridgeConnected) {
-                Toast.makeText(context, "Bridge 未连接，无法发送媒体", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Bifröst 未连接，无法发送媒体", Toast.LENGTH_SHORT).show()
             } else {
                 if (item.isVideo) {
                     store.sendVideoUris(
@@ -5164,7 +5164,7 @@ fun ChatScreen(
             ) {
                 if (groupMembers.isEmpty()) {
                     Text(
-                        text = "暂无成员数据，请确认已连接 Bridge",
+                        text = "暂无成员数据，请确认已连接 Bifröst",
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onBackgroundVariant,
                         modifier = Modifier.padding(vertical = 12.dp),

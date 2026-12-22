@@ -196,7 +196,7 @@ fun MainScreen(store: AppStore) {
     val topBarAccountBoundsRef = remember { arrayOf(Rect.Zero) }
     var showAddAccountDialog by remember { mutableStateOf(false) }
     val withLocalNetwork = rememberLocalNetworkAction {
-        Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bridge", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bifröst", Toast.LENGTH_SHORT).show()
     }
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -547,7 +547,11 @@ fun MainScreen(store: AppStore) {
             )
         }
 
-        val appName = stringResource(R.string.app_name)
+        val appName = if (store.prefsState.useHikariaMainTitle) {
+            "Hikaria"
+        } else {
+            stringResource(R.string.app_name)
+        }
         val tabTitle = when (store.selectedTab) {
             AppTab.ROOMS -> appName
             AppTab.SETTINGS -> "$appName 设置"

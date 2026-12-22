@@ -903,7 +903,7 @@ private fun RoomsEmptyPlaceholder(
             )
             if (sessionState !is BridgeSessionState.Connected) {
                 TextButton(
-                    text = if (sessionState is BridgeSessionState.NeedSetup) "登录 QQ" else "配置 Bridge",
+                    text = if (sessionState is BridgeSessionState.NeedSetup) "登录 QQ" else "配置 Bifröst",
                     colors = ButtonDefaults.textButtonColorsPrimary(),
                     onClick = {
                         if (sessionState is BridgeSessionState.NeedSetup) {

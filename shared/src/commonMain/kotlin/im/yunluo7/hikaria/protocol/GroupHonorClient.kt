@@ -98,7 +98,7 @@ class GroupHonorClient(
                 return Result.failure(
                     GroupWebApiException(
                         code = -1,
-                        message = if (looksLikeLogin) "登录态已失效，请确认 Bridge 在线" else "群荣誉页面暂不可用",
+                        message = if (looksLikeLogin) "登录态已失效，请确认 Bifröst 在线" else "群荣誉页面暂不可用",
                         isAuthError = looksLikeLogin,
                     ),
                 )

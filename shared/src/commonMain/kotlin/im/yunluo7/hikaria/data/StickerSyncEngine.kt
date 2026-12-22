@@ -467,7 +467,7 @@ class StickerSyncCoordinator(
     ): StickerSyncResult = mutex.withLock {
         val bridgeKey = normalizeBridgeSyncKey(bridgeUrl)
         if (bridgeKey.isEmpty()) {
-            return StickerSyncResult(ok = false, error = "Bridge 地址为空")
+            return StickerSyncResult(ok = false, error = "Bifröst 地址为空")
         }
 
         val baseline = readBaseline(bridgeKey)

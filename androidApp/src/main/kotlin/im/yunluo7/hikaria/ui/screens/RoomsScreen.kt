@@ -986,7 +986,7 @@ fun RoomsScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (isFiltering) "没有匹配的会话" else "暂无会话，请先连接 Bridge",
+                        text = if (isFiltering) "没有匹配的会话" else "暂无会话，请先连接 Bifröst",
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onBackgroundVariant,
                     )
@@ -1075,7 +1075,7 @@ private fun QqOfflineBannerHost(store: AppStore) {
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = "Bridge 上的 QQ 号已掉线",
+                    text = "Bifröst 上的 QQ 号已掉线",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MiuixTheme.colorScheme.onSurface,

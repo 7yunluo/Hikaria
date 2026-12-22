@@ -151,10 +151,10 @@ fun BridgeLoginDialog(
 
     CenteredDialog(
         show = true,
-        title = if (state.disableIdLogin) "初始化 Bridge 协议端" else "登录 Bridge QQ",
+        title = if (state.disableIdLogin) "初始化 Bifröst 协议端" else "登录 Bifröst QQ",
         summary = when {
             smsChallenge != null -> "需要进行安全验证以继续登录"
-            state.disableIdLogin -> "当前 Bridge 使用外部协议后端（Milky / OneBot），无需输入 QQ 号或密码"
+            state.disableIdLogin -> "当前 Bifröst 使用外部协议后端（Milky / OneBot），无需输入 QQ 号或密码"
             loginTabIndex == 0 -> "输入 QQ 号后获取二维码，支持本机保存后用 QQ 扫一扫"
             else -> "使用 QQ 号与密码登录（如遇风控将自动弹出验证）"
         },
@@ -425,7 +425,7 @@ fun BridgeLoginDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "当前 Bridge 托管外部协议端（Milky / OneBot）。点击下方「初始化并连接协议端」即可建立连接并同步会话数据。",
+                        text = "当前 Bifröst 托管外部协议端（Milky / OneBot）。点击下方「初始化并连接协议端」即可建立连接并同步会话数据。",
                         fontSize = 13.sp,
                         color = MiuixTheme.colorScheme.onSurface,
                     )
@@ -461,7 +461,7 @@ fun BridgeLoginDialog(
                 if (loginTabIndex == 0 && selectedCategory.id != "android_watch" && selectedCategory.id != "macos") {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "提示：Android / iPad 协议建议优先使用「密码登录」；扫码登录需与 Bridge 同网络且避免相册识图。",
+                        text = "提示：Android / iPad 协议建议优先使用「密码登录」；扫码登录需与 Bifröst 同网络且避免相册识图。",
                         fontSize = 11.5.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
@@ -516,7 +516,7 @@ fun BridgeLoginDialog(
                                 trackColor = MiuixTheme.colorScheme.primary.copy(alpha = 0.2f),
                             )
                             Text(
-                                text = "正在向 Bridge 请求登录二维码…",
+                                text = "正在向 Bifröst 请求登录二维码…",
                                 fontSize = 12.5.sp,
                                 color = MiuixTheme.colorScheme.onBackgroundVariant,
                             )
@@ -700,8 +700,8 @@ fun BridgeLoginDialog(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         AndroidSwitchRow(
-                            title = "Bridge 启动时自动登录",
-                            subtitle = "Bridge 重启后自动登录此 QQ",
+                            title = "Bifröst 启动时自动登录",
+                            subtitle = "Bifröst 重启后自动登录此 QQ",
                             checked = autologin,
                             onCheckedChange = { autologin = it },
                         )

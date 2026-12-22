@@ -1900,7 +1900,7 @@ class AppStore(
                         cancelLoginSubmitTimeout()
                         val curManual = manualLoginDialogState
                         manualLoginDialogState = if (curManual?.isSubmitting == true) {
-                            curManual.copy(isSubmitting = false, errorMessage = "与 Bridge 的连接已断开")
+                            curManual.copy(isSubmitting = false, errorMessage = "与 Bifröst 的连接已断开")
                         } else {
                             null
                         }
@@ -2399,12 +2399,12 @@ class AppStore(
         if (isRefreshingRooms) return
         val cfg = prefsState.bridgeConfig
         if (cfg.privateKey.isBlank()) {
-            emitToast("请先配置 Bridge 连接信息")
+            emitToast("请先配置 Bifröst 连接信息")
             return
         }
         if (!bridgeClient.isConnected) {
             connectBridge()
-            emitToast("正在重连 Bridge 并同步会话…")
+            emitToast("正在重连 Bifröst 并同步会话…")
             return
         }
         isRefreshingRooms = true
@@ -2935,7 +2935,7 @@ class AppStore(
             delay(timeoutMs)
             onMain {
                 if (sessionState is BridgeSessionState.Authenticating) {
-                    val reason = "鉴权已通过，但 Bridge 长时间未返回会话状态，请重试或检查服务端日志"
+                    val reason = "鉴权已通过，但 Bifröst 长时间未返回会话状态，请重试或检查服务端日志"
                     bridgeClient.disconnect()
                     sessionState = BridgeSessionState.Error(reason)
                     syncForegroundService()
@@ -2952,7 +2952,7 @@ class AppStore(
 
     private fun startLoginSubmitTimeout(
         timeoutMs: Long = 25_000L,
-        timeoutMessage: String = "Bridge 长时间未响应登录请求，请检查网络或刷新重试",
+        timeoutMessage: String = "Bifröst 长时间未响应登录请求，请检查网络或刷新重试",
     ) {
         loginSubmitTimeoutJob?.cancel()
         loginSubmitTimeoutJob = ioScope.launch {
@@ -3017,7 +3017,7 @@ class AppStore(
 
     fun reLoginQq() {
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，请先连接 Bridge")
+            emitToast("Bifröst 未连接，请先连接 Bifröst")
             return
         }
         if (isReLoggingInQq) return
@@ -3063,11 +3063,11 @@ class AppStore(
         if (!bridgeClient.isConnected) {
             applyLoginDialogUpdate {
                 it.copy(
-                    errorMessage = "Bridge 未连接，请先连接服务器",
+                    errorMessage = "Bifröst 未连接，请先连接服务器",
                     isSubmitting = false,
                 )
             }
-            emitToast("Bridge 未连接，请先连接服务器")
+            emitToast("Bifröst 未连接，请先连接服务器")
             return
         }
         val cleanUsername = form.username.trim()
@@ -3104,7 +3104,7 @@ class AppStore(
         if (!emitted) {
             applyLoginDialogUpdate {
                 it.copy(
-                    errorMessage = "Bridge 连接已断开，请重试",
+                    errorMessage = "Bifröst 连接已断开，请重试",
                     isSubmitting = false,
                 )
             }
@@ -3112,9 +3112,9 @@ class AppStore(
         }
         startLoginSubmitTimeout(
             timeoutMessage = if (isQrRequest) {
-                "获取二维码超时，请检查 Bridge 日志或重试"
+                "获取二维码超时，请检查 Bifröst 日志或重试"
             } else {
-                "登录请求超时，请检查 Bridge 状态或重试"
+                "登录请求超时，请检查 Bifröst 状态或重试"
             },
         )
     }
@@ -3122,11 +3122,11 @@ class AppStore(
     fun confirmQrScanned() {
         val current = activeLoginDialogState ?: return
         if (!bridgeClient.isConnected) {
-            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 未连接，请重新连接后重试", isSubmitting = false) }
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bifröst 未连接，请重新连接后重试", isSubmitting = false) }
             return
         }
         if (!bridgeClient.submitLogin(current.savedForm.copy(password = ""), forceRefreshQr = false)) {
-            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bifröst 连接已断开，请重试", isSubmitting = false) }
         }
     }
 
@@ -3138,7 +3138,7 @@ class AppStore(
         }
         applyLoginDialogUpdate { it.copy(sliderChallenge = null, isSubmitting = true, errorMessage = null) }
         if (!bridgeClient.submitSliderTicket(clean)) {
-            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bifröst 连接已断开，请重试", isSubmitting = false) }
             return
         }
         startLoginSubmitTimeout()
@@ -3154,7 +3154,7 @@ class AppStore(
         activeLoginDialogState ?: return
         applyLoginDialogUpdate { it.copy(deviceVerifyChallenge = null, isSubmitting = true, errorMessage = null) }
         if (!bridgeClient.submitVerifyReLogin()) {
-            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bifröst 连接已断开，请重试", isSubmitting = false) }
             return
         }
         startLoginSubmitTimeout()
@@ -3162,7 +3162,7 @@ class AppStore(
 
     fun sendSmsCode() {
         if (!bridgeClient.requestSmsCode()) {
-            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bifröst 连接已断开，请重试", isSubmitting = false) }
         }
     }
 
@@ -3173,7 +3173,7 @@ class AppStore(
         }
         applyLoginDialogUpdate { it.copy(isSubmitting = true, errorMessage = null) }
         if (!bridgeClient.submitSmsCode(code)) {
-            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bifröst 连接已断开，请重试", isSubmitting = false) }
             return
         }
         startLoginSubmitTimeout()
@@ -3183,7 +3183,7 @@ class AppStore(
         activeLoginDialogState ?: return
         applyLoginDialogUpdate { it.copy(smsChallenge = null, isSubmitting = true, errorMessage = null) }
         if (!bridgeClient.reLogin()) {
-            applyLoginDialogUpdate { it.copy(errorMessage = "Bridge 连接已断开，请重试", isSubmitting = false) }
+            applyLoginDialogUpdate { it.copy(errorMessage = "Bifröst 连接已断开，请重试", isSubmitting = false) }
             return
         }
         startLoginSubmitTimeout()
@@ -3879,7 +3879,7 @@ class AppStore(
     fun syncDraftsWithBridge(manual: Boolean = false) {
         if (!prefsState.bridgeDraftSync && !manual) return
         if (!isBridgeConnected || !supportsBridgeDraftSync) {
-            if (manual) emitToast("当前 Bridge 不支持或未连接草稿同步")
+            if (manual) emitToast("当前 Bifröst 不支持或未连接草稿同步")
             return
         }
         if (isSyncingDrafts) {
@@ -5306,7 +5306,7 @@ class AppStore(
         anchorMessageId: String? = null,
     ): Boolean {
         if (!bridgeClient.isConnected) {
-            emitToast("请先连接 Bridge")
+            emitToast("请先连接 Bifröst")
             return false
         }
         if (roomId in fetchingCloudHistoryRoomIds) {
@@ -5372,7 +5372,7 @@ class AppStore(
         }
 
         if (!bridgeClient.fetchHistory(resolvedAnchor, roomId, loadedCount)) {
-            emitToast("请先连接 Bridge")
+            emitToast("请先连接 Bifröst")
             return false
         }
         registerPendingCloudHistoryFetch(
@@ -5432,7 +5432,7 @@ class AppStore(
         if (sentOk) {
             schedulePendingTimeout(roomId, pendingId)
         } else {
-            emitToast(if (isConnectedNow) "发送失败，可点击重试" else "Bridge 未连接，消息发送失败")
+            emitToast(if (isConnectedNow) "发送失败，可点击重试" else "Bifröst 未连接，消息发送失败")
         }
         return pendingId
     }
@@ -5874,7 +5874,7 @@ class AppStore(
         val pendingMsg = current.firstOrNull { it.id == pendingId } ?: return
         if (pendingMsg.sendStatus != SendStatus.FAILED) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法重试发送")
+            emitToast("Bifröst 未连接，无法重试发送")
             return
         }
         pendingTimeoutJobs.remove(pendingId)?.cancel()
@@ -6759,7 +6759,7 @@ class AppStore(
         if (sentTargets > 0) {
             Result.success(sentTargets)
         } else {
-            Result.failure(IllegalStateException("Bridge 连接已断开，发送失败"))
+            Result.failure(IllegalStateException("Bifröst 连接已断开，发送失败"))
         }
     }
 
@@ -6901,7 +6901,7 @@ class AppStore(
             return false
         }
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法转发消息")
+            emitToast("Bifröst 未连接，无法转发消息")
             return false
         }
         val planned = sorted.mapNotNull { msg ->
@@ -7021,7 +7021,7 @@ class AppStore(
     fun markMessageUnreadFrom(roomId: Long, messageId: String) {
         if (messageId.isBlank()) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法标为未读")
+            emitToast("Bifröst 未连接，无法标为未读")
             return
         }
         ioScope.launch {
@@ -7062,7 +7062,7 @@ class AppStore(
             return false
         }
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法合并转发")
+            emitToast("Bifröst 未连接，无法合并转发")
             return false
         }
         val originGroupId = if (originRoomId < 0L) -originRoomId else null
@@ -7366,7 +7366,7 @@ class AppStore(
                     sendMessage(targetRoomId, text)
                 }
             }
-            emitToast("Bridge 未连接，无法发送分享的媒体或文件")
+            emitToast("Bifröst 未连接，无法发送分享的媒体或文件")
             return
         }
 
@@ -7495,7 +7495,7 @@ class AppStore(
         }
         if (!bridgeClient.isConnected) {
             cleanupFiles.forEach { it?.delete() }
-            emitToast("Bridge 未连接，无法发送图片")
+            emitToast("Bifröst 未连接，无法发送图片")
             return
         }
         val resolver = appContext?.contentResolver
@@ -7722,7 +7722,7 @@ class AppStore(
         asSticker: Boolean = false,
     ) {
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法发送图片")
+            emitToast("Bifröst 未连接，无法发送图片")
             return
         }
         val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
@@ -7886,7 +7886,7 @@ class AppStore(
         waveform: List<Int> = emptyList(),
     ): String? {
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法发送语音")
+            emitToast("Bifröst 未连接，无法发送语音")
             return null
         }
         if (audioBytes.isEmpty()) return null
@@ -7996,7 +7996,7 @@ class AppStore(
         mimeType: String = "application/octet-stream",
     ) {
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法上传文件")
+            emitToast("Bifröst 未连接，无法上传文件")
             return
         }
         reattachToLiveTailForOutgoing(roomId)
@@ -8078,7 +8078,7 @@ class AppStore(
         mimeType: String = "application/octet-stream",
     ) {
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法上传文件")
+            emitToast("Bifröst 未连接，无法上传文件")
             return
         }
         val appCtx = appContext ?: run {
@@ -8234,7 +8234,7 @@ class AppStore(
     ) {
         if (uris.isEmpty()) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法发送视频")
+            emitToast("Bifröst 未连接，无法发送视频")
             return
         }
         val appCtx = appContext
@@ -8646,7 +8646,7 @@ class AppStore(
     ) {
         if (roomId >= 0L) return
         if (!bridgeClient.isConnected) {
-            if (force && !silent) emitToast("Bridge 未连接，无法刷新群成员")
+            if (force && !silent) emitToast("Bifröst 未连接，无法刷新群成员")
             return
         }
         val expectedCount = maxOf(
@@ -8852,7 +8852,7 @@ class AppStore(
     fun renewMessage(roomId: Long, message: Message) {
         if (!CloudHistoryPolicy.isValidCloudAnchorMessageId(message.id)) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法刷新消息")
+            emitToast("Bifröst 未连接，无法刷新消息")
             return
         }
         bridgeClient.requestRenewMessage(roomId, message)
@@ -9715,7 +9715,7 @@ class AppStore(
         val shouldSendRemote = remoteSender != null || bridgeClient.isConnected
         if (shouldSendRemote) {
             if (remoteSender == null && !canSetMessageReaction) {
-                emitToast("当前 Bridge 适配器不支持表情回应")
+                emitToast("当前 Bifröst 适配器不支持表情回应")
                 return
             }
             if (targetMsg.sendStatus != SendStatus.SENT) {
@@ -9984,7 +9984,7 @@ class AppStore(
             return false
         }
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法复读消息")
+            emitToast("Bifröst 未连接，无法复读消息")
             return false
         }
         reattachToLiveTailForOutgoing(roomId)
@@ -10160,7 +10160,7 @@ class AppStore(
 
     fun handleSystemRequest(request: SystemRequest, accept: Boolean) {
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法处理验证消息")
+            emitToast("Bifröst 未连接，无法处理验证消息")
             return
         }
         if (request.flag in handlingSystemRequestFlags) return
@@ -10438,7 +10438,7 @@ class AppStore(
     ) {
         val connected = sessionState as? BridgeSessionState.Connected
         if (connected == null || !bridgeClient.isConnected) {
-            emitToast("Bridge 未连接")
+            emitToast("Bifröst 未连接")
             onDone(false)
             return
         }
@@ -10509,7 +10509,7 @@ class AppStore(
     ) {
         val connected = sessionState as? BridgeSessionState.Connected
         if (connected == null || !bridgeClient.isConnected) {
-            emitToast("Bridge 未连接")
+            emitToast("Bifröst 未连接")
             onDone(false)
             return
         }
@@ -10534,7 +10534,7 @@ class AppStore(
     ) {
         val connected = sessionState as? BridgeSessionState.Connected
         if (connected == null || !bridgeClient.isConnected) {
-            emitToast("Bridge 未连接")
+            emitToast("Bifröst 未连接")
             onDone(false)
             return
         }
@@ -10699,6 +10699,9 @@ class AppStore(
     }
     fun setCustomMessageSummary(text: String) = updatePrefs {
         it.copy(customMessageSummary = BridgeJsonMapper.sanitizeCustomMessageSummary(text))
+    }
+    fun setUseHikariaMainTitle(enabled: Boolean) = updatePrefs {
+        it.copy(useHikariaMainTitle = enabled)
     }
     fun addBlockedWord(rawWord: String): Boolean {
         val clean = rawWord.replace("\r", "").replace("\n", "").trim()
@@ -11034,7 +11037,7 @@ class AppStore(
 
     fun sendSticker(roomId: Long, stickerUrl: String, thumbnailUrl: String = stickerUrl): Boolean {
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法发送表情")
+            emitToast("Bifröst 未连接，无法发送表情")
             return false
         }
         val cleanThumb = thumbnailUrl.ifBlank { stickerUrl }
@@ -11213,7 +11216,7 @@ class AppStore(
         val lib = localStickerLibrary ?: return
         val coordinator = stickerSyncCoordinator ?: return
         if (!isBridgeConnected || !supportsBridgeStickerSync) {
-            if (manual) emitToast("当前 Bridge 不支持或未连接表情同步")
+            if (manual) emitToast("当前 Bifröst 不支持或未连接表情同步")
             return
         }
         if (isSyncingStickers) {
@@ -11228,7 +11231,7 @@ class AppStore(
                     pendingStickerResync = false
                     val url = bridgeClient.currentBaseUrl
                     if (url.isBlank() || !bridgeClient.isConnected || !bridgeClient.supportsStickerSync) {
-                        finalResult = StickerSyncResult(ok = false, error = "Bridge 连接已断开")
+                        finalResult = StickerSyncResult(ok = false, error = "Bifröst 连接已断开")
                         break
                     }
                     finalResult = coordinator.syncOnce(url, bridgeClient.stickerSyncTransport())
@@ -11535,7 +11538,7 @@ class AppStore(
 
     fun sendLocalSticker(roomId: Long, packId: String, entry: LocalStickerEntry): Boolean {
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法发送表情")
+            emitToast("Bifröst 未连接，无法发送表情")
             return false
         }
         val file = localStickerLibrary?.stickerFile(packId, entry.fileName)
@@ -11562,7 +11565,7 @@ class AppStore(
 
     suspend fun fetchForwardMessages(resId: String, fileName: String = "MultiMsg"): Result<List<Message>> {
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接"))
+            return Result.failure(IllegalStateException("Bifröst 未连接"))
         }
         return bridgeClient.fetchForwardMessages(resId, fileName)
     }
@@ -11786,7 +11789,7 @@ class AppStore(
                         )
                         val best = ordered.firstOrNull()?.let { results[it] }
                         connectionState = when {
-                            best == null -> ConnectionState.Unreachable("没有可用的 Bridge 地址")
+                            best == null -> ConnectionState.Unreachable("没有可用的 Bifröst 地址")
                             best.ok -> ConnectionState.Reachable(best.latencyMs, best.message)
                             else -> ConnectionState.Unreachable(best.message)
                         }
@@ -12166,7 +12169,7 @@ class AppStore(
     fun sendPoke(roomId: Long, userId: Long) {
         if (roomId == 0L || userId <= 0L) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法拍一拍")
+            emitToast("Bifröst 未连接，无法拍一拍")
             return
         }
         val selfUin = (sessionState as? BridgeSessionState.Connected)?.account?.uin ?: 0L
@@ -12184,7 +12187,7 @@ class AppStore(
     fun sendGroupSign(roomId: Long) {
         if (roomId >= 0L) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法群打卡")
+            emitToast("Bifröst 未连接，无法群打卡")
             return
         }
         bridgeClient.sendGroupSign(-roomId)
@@ -12195,7 +12198,7 @@ class AppStore(
         val clean = nick.trim()
         if (roomId >= 0L || clean.isEmpty()) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法修改群昵称")
+            emitToast("Bifröst 未连接，无法修改群昵称")
             return
         }
         bridgeClient.setGroupNick(-roomId, clean)
@@ -12222,7 +12225,7 @@ class AppStore(
         forceRefresh: Boolean = false,
     ): Result<String> {
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法获取登录凭证"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法获取登录凭证"))
         }
         val now = System.currentTimeMillis()
         if (!forceRefresh) {
@@ -12731,7 +12734,7 @@ class AppStore(
 
     suspend fun openGfsClient(groupId: Long): Result<GfsClient> {
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法访问群文件"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法访问群文件"))
         }
         val token = bridgeClient.requestGfsToken(groupId).getOrElse {
             return Result.failure(it)
@@ -12756,7 +12759,7 @@ class AppStore(
         onProgress: (Float) -> Unit,
     ): Result<Unit> {
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法上传群文件"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法上传群文件"))
         }
         return bridgeClient.uploadGroupFile(
             groupId = groupId,
@@ -12776,7 +12779,7 @@ class AppStore(
     ) {
         if (uris.isEmpty()) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法上传群文件")
+            emitToast("Bifröst 未连接，无法上传群文件")
             return
         }
         val ctx = appContext ?: run {
@@ -12845,7 +12848,7 @@ class AppStore(
 
     fun retryGroupFileUpload(taskId: String) {
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法上传群文件")
+            emitToast("Bifröst 未连接，无法上传群文件")
             return
         }
         val uri = groupFileUploadUris[taskId] ?: run {
@@ -12988,7 +12991,7 @@ class AppStore(
                     val coroutineCtx = currentCoroutineContext()
                     coroutineCtx.ensureActive()
                     if (!bridgeClient.isConnected) {
-                        throw IllegalStateException("Bridge 未连接，无法上传群文件")
+                        throw IllegalStateException("Bifröst 未连接，无法上传群文件")
                     }
                     groupFileUploadProgressClock.remove(taskId)
                     updateGroupFileUploadTask(taskId, attemptId) { task ->
@@ -13204,7 +13207,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("无效的群或成员参数"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法修改群名片"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法修改群名片"))
         }
         val clean = card.trim()
         val res = bridgeClient.setGroupCard(-roomId, userId, clean)
@@ -13223,7 +13226,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("无效的群或成员参数"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法执行禁言操作"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法执行禁言操作"))
         }
         val safeSec = durationSec.coerceIn(0, GroupManagementPolicy.MAX_MUTE_DURATION_SEC)
         val res = bridgeClient.setGroupBanAsync(-roomId, userId, safeSec)
@@ -13246,7 +13249,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("仅支持群聊全员禁言"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法操作全员禁言"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法操作全员禁言"))
         }
         val res = bridgeClient.setGroupBanAsync(-roomId, 0L, if (enable) 1 else 0)
         res.onSuccess {
@@ -13266,7 +13269,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("无效的群或成员参数"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法移出成员"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法移出成员"))
         }
         val res = bridgeClient.setGroupKickAsync(-roomId, userId, rejectAddRequest)
         res.onSuccess {
@@ -13288,7 +13291,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("无效的群或成员参数"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法设置管理员"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法设置管理员"))
         }
         val res = bridgeClient.setGroupAdmin(-roomId, userId, enable)
         res.onSuccess {
@@ -13308,7 +13311,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("无效的群或成员参数"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法设置专属头衔"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法设置专属头衔"))
         }
         val clean = title.trim()
         val res = bridgeClient.setGroupSpecialTitle(-roomId, userId, clean)
@@ -13333,7 +13336,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("群名称不能为空"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法修改群名称"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法修改群名称"))
         }
         val res = bridgeClient.setGroupName(-roomId, clean)
         res.onSuccess {
@@ -13363,7 +13366,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("仅支持群聊操作"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法退出或解散群聊"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法退出或解散群聊"))
         }
         val res = bridgeClient.setGroupLeaveAsync(-roomId, isDismiss)
         res.onSuccess {
@@ -13385,7 +13388,7 @@ class AppStore(
             ?: return Result.failure(IllegalArgumentException("请输入有效的 QQ 号（5-13 位数字）"))
         val target = UserProfileTarget(userId = uin)
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法查询用户资料"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法查询用户资料"))
         }
         val profile = loadUserProfileDetail(target)
         return Result.success(profile)
@@ -13411,7 +13414,7 @@ class AppStore(
             is AddFriendValidation.Valid -> check
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法发送好友申请"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法发送好友申请"))
         }
         val res = bridgeClient.addFriend(
             userId = validated.userId,
@@ -13439,7 +13442,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("不能删除自己的账号"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法删除好友"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法删除好友"))
         }
         val res = bridgeClient.deleteFriend(userId = userId, block = block)
         res.onSuccess {
@@ -13476,7 +13479,7 @@ class AppStore(
             return Result.failure(IllegalArgumentException("请至少选择一位好友"))
         }
         if (!bridgeClient.isConnected) {
-            return Result.failure(IllegalStateException("Bridge 未连接，无法邀请好友进群"))
+            return Result.failure(IllegalStateException("Bifröst 未连接，无法邀请好友进群"))
         }
         val rawGroupId = kotlin.math.abs(roomId)
         val existingMemberIds = groupMembersByRoom[roomId].orEmpty().map { it.userId }.toSet()
@@ -13523,7 +13526,7 @@ class AppStore(
     fun banGroupMember(roomId: Long, userId: Long, durationSec: Int) {
         if (roomId >= 0L || userId <= 0L) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法执行群管理操作")
+            emitToast("Bifröst 未连接，无法执行群管理操作")
             return
         }
         ioScope.launch {
@@ -13536,7 +13539,7 @@ class AppStore(
     fun kickGroupMember(roomId: Long, userId: Long) {
         if (roomId >= 0L || userId <= 0L) return
         if (!bridgeClient.isConnected) {
-            emitToast("Bridge 未连接，无法移出成员")
+            emitToast("Bifröst 未连接，无法移出成员")
             return
         }
         ioScope.launch {

@@ -42,7 +42,7 @@ class NotificationAndKeepAliveTest {
         )
         assertTrue(connectedOnline.shouldRunService)
         assertEquals("Hikaria · TestBot", connectedOnline.title)
-        assertEquals("Bridge 实时在线", connectedOnline.subtitle)
+        assertEquals("Bifröst 实时在线", connectedOnline.subtitle)
         assertFalse(connectedOnline.showReconnectAction)
 
         val localizedOnline = KeepAlivePolicy.resolveStatus(
@@ -95,7 +95,7 @@ class NotificationAndKeepAliveTest {
             isNetworkAvailable = true,
         )
         assertTrue(connecting.shouldRunService)
-        assertEquals("正在连接 Bridge…", connecting.subtitle)
+        assertEquals("正在连接 Bifröst…", connecting.subtitle)
 
         val needSetup = KeepAlivePolicy.resolveStatus(
             keepAliveEnabled = true,

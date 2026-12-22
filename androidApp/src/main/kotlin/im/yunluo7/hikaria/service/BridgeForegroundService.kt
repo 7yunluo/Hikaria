@@ -77,14 +77,14 @@ class BridgeForegroundService : Service() {
             KeepAliveStatus(
                 shouldRunService = true,
                 title = intent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: getString(R.string.app_name),
-                subtitle = intent.getStringExtra(EXTRA_SUBTITLE)?.takeIf { it.isNotBlank() } ?: "正在保持 Bridge 实时连接",
+                subtitle = intent.getStringExtra(EXTRA_SUBTITLE)?.takeIf { it.isNotBlank() } ?: "正在保持 Bifröst 实时连接",
                 showReconnectAction = intent.getBooleanExtra(EXTRA_SHOW_RECONNECT, false),
             )
         } else {
             store?.currentKeepAliveStatus() ?: KeepAliveStatus(
                 shouldRunService = true,
                 title = getString(R.string.app_name),
-                subtitle = "正在保持 Bridge 实时连接",
+                subtitle = "正在保持 Bifröst 实时连接",
                 showReconnectAction = false,
             )
         }

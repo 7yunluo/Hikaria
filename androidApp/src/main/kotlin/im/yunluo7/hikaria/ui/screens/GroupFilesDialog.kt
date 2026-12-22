@@ -565,7 +565,7 @@ fun GroupFilesDialog(
         CenteredDialog(
             show = true,
             title = "新建群文件夹",
-            summary = if (currentFid != "/") "注：Bridge 协议将在群根目录创建此文件夹" else "输入新建文件夹名称",
+            summary = if (currentFid != "/") "注：Bifröst 协议将在群根目录创建此文件夹" else "输入新建文件夹名称",
             onDismissRequest = { showMkdirDialog = false },
             scrollableBody = true,
             footer = {

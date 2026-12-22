@@ -230,10 +230,10 @@ object BridgeNotificationManager {
             if (channelsInitialized) return
             val statusChannel = NotificationChannel(
                 CHANNEL_STATUS,
-                "Bridge 后台连接",
+                "Bifröst 后台连接",
                 NotificationManager.IMPORTANCE_MIN,
             ).apply {
-                description = "保持与 Bridge 的实时 WebSocket 连接"
+                description = "保持与 Bifröst 的实时 WebSocket 连接"
                 setShowBadge(false)
             }
             val msgChannel = NotificationChannel(
@@ -259,7 +259,7 @@ object BridgeNotificationManager {
                 "验证与系统通知",
                 NotificationManager.IMPORTANCE_DEFAULT,
             ).apply {
-                description = "好友/群验证申请与 Bridge 状态提示"
+                description = "好友/群验证申请与 Bifröst 状态提示"
                 setShowBadge(true)
             }
             manager.createNotificationChannels(listOf(statusChannel, msgChannel, mentionChannel, systemChannel))
@@ -612,7 +612,7 @@ object BridgeNotificationManager {
         val notification = NotificationCompat.Builder(context, CHANNEL_SYSTEM)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("快捷回复发送失败")
-            .setContentText("$label：Bridge 连接不可用，点击打开会话重试")
+            .setContentText("$label：Bifröst 连接不可用，点击打开会话重试")
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()

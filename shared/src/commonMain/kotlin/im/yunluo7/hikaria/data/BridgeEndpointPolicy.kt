@@ -48,7 +48,7 @@ object BridgeEndpointPolicy {
     ): Result<String> {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) {
-            return Result.failure(IllegalArgumentException("请输入 Bridge 服务器地址"))
+            return Result.failure(IllegalArgumentException("请输入 Bifröst 服务器地址"))
         }
         val normalized = normalizeUrl(trimmed)
             ?: return Result.failure(IllegalArgumentException("服务器地址格式无效，请输入有效的 http/https 地址"))

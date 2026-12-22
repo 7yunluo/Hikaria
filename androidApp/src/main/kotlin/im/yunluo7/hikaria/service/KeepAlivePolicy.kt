@@ -36,7 +36,7 @@ object KeepAlivePolicy {
                 val nick = sessionState.account.nick.ifBlank { sessionState.account.uin.toString() }
                 val subtitle = when {
                     !isNetworkAvailable -> "网络已断开，等待恢复…"
-                    sessionState.account.online -> "Bridge 实时在线"
+                    sessionState.account.online -> "Bifröst 实时在线"
                     else -> "QQ 账号离线，等待恢复"
                 }
                 KeepAliveStatus(
@@ -49,7 +49,7 @@ object KeepAlivePolicy {
             BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> KeepAliveStatus(
                 shouldRunService = true,
                 title = resolvedAppName,
-                subtitle = if (isNetworkAvailable) "正在连接 Bridge…" else "网络已断开，等待恢复…",
+                subtitle = if (isNetworkAvailable) "正在连接 Bifröst…" else "网络已断开，等待恢复…",
                 showReconnectAction = false,
             )
             is BridgeSessionState.NeedSetup -> KeepAliveStatus(

@@ -152,6 +152,9 @@ fun SettingsScreen(
     }
     val featureSummary = buildString {
         append(if (prefs.antiRecallEnabled) "防撤回已开启" else "防撤回已关闭")
+        if (prefs.useHikariaMainTitle) {
+            append(" · Hikaria 标题")
+        }
         if (prefs.effectiveCustomMessageSummary != null) {
             append(" · 自定义外显")
         }
@@ -287,7 +290,7 @@ fun SettingsScreen(
                     if (!connectedSession.account.online) {
                         BasicComponent(
                             title = "QQ 账号已掉线",
-                            summary = store.qqOfflineReason ?: "Bridge 已连接，但 QQ 协议端未在线",
+                            summary = store.qqOfflineReason ?: "Bifröst 已连接，但 QQ 协议端未在线",
                             startAction = { SettingIcon(MiuixIcons.Refresh) },
                             endActions = { ValueText(if (store.isReLoggingInQq) "重登中…" else "重登 QQ") },
                             onClick = { store.reLoginQq() },
@@ -321,7 +324,7 @@ fun SettingsScreen(
                 )
                 GroupDivider()
                 ArrowPreference(
-                    title = "Bridge 服务端",
+                    title = "Bifröst 服务端",
                     summary = run {
                         val urls = prefs.bridgeConfig.serverUrls
                         val active = store.activeEndpoint.takeIf { it.isNotBlank() }
@@ -424,7 +427,7 @@ fun SettingsScreen(
             SectionGroup(title = "关于") {
                 BasicComponent(
                     title = "版本信息",
-                    summary = "琉光·Hikaria ${BuildConfig.VERSION_NAME} · 目标 Bridge 协议 ${BridgeConfig.PROTOCOL_VERSION}",
+                    summary = "琉光·Hikaria ${BuildConfig.VERSION_NAME} · 目标 Bifröst 协议 ${BridgeConfig.PROTOCOL_VERSION}",
                     startAction = { SettingIcon(MiuixIcons.Info) },
                 )
                 GroupDivider()

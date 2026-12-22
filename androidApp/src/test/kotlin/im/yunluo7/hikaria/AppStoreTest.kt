@@ -2352,7 +2352,7 @@ class AppStoreTest {
             val setupState = store.activeLoginDialogState
             assertNotNull(setupState)
             assertFalse(setupState!!.isSubmitting)
-            assertEquals("Bridge 未连接，请先连接服务器", setupState.errorMessage)
+            assertEquals("Bifröst 未连接，请先连接服务器", setupState.errorMessage)
 
             val extState = BridgeSessionState.NeedSetup(disableIdLogin = true)
             assertTrue(extState.disableIdLogin)
@@ -2362,11 +2362,25 @@ class AppStoreTest {
             val afterEmpty = store.activeLoginDialogState
             assertNotNull(afterEmpty)
             assertFalse(afterEmpty!!.isSubmitting)
-            assertEquals("Bridge 未连接，请先连接服务器", afterEmpty.errorMessage)
+            assertEquals("Bifröst 未连接，请先连接服务器", afterEmpty.errorMessage)
 
             val rawKey = "  0X${"A".repeat(32)}\n${"b".repeat(32)}  "
             store.updateBridgePrivateKey(rawKey, autoConnect = false)
             assertEquals("a".repeat(32) + "b".repeat(32), store.prefsState.bridgeConfig.privateKey)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun useHikariaMainTitleDefaultsFalseAndToggles() {
+        val store = createSeededStore()
+        try {
+            assertFalse(store.prefsState.useHikariaMainTitle)
+            store.setUseHikariaMainTitle(true)
+            assertTrue(store.prefsState.useHikariaMainTitle)
+            store.setUseHikariaMainTitle(false)
+            assertFalse(store.prefsState.useHikariaMainTitle)
         } finally {
             store.close()
         }

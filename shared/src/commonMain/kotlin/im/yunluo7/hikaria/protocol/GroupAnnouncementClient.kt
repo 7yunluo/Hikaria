@@ -396,7 +396,7 @@ class GroupAnnouncementClient(
         }
 
         internal fun mapErrorCode(ec: Int, em: String? = null): String = when (ec) {
-            1 -> "登录态已失效，请重新打开或检查 Bridge 登录状态"
+            1 -> "登录态已失效，请重新打开或检查 Bifröst 登录状态"
             2 -> "QQ 服务繁忙，请稍后重试"
             3 -> "参数错误"
             4 -> "鉴权校验失败（bkn 错误）"

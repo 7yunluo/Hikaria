@@ -174,7 +174,7 @@ private enum class SettingsCategory(
     val icon: ImageVector,
     val badgeColor: Color,
 ) {
-    BRIDGE("Bridge 服务端", MiuixIcons.CloudFill, Color(0xFF0088CC)),
+    BRIDGE("Bifröst 服务端", MiuixIcons.CloudFill, Color(0xFF0088CC)),
     ACCOUNTS("账号管理", MiuixIcons.ContactsCircle, Color(0xFF00A67E)),
     CHAT("聊天设置", MiuixIcons.Messages, Color(0xFF2AABEE)),
     APPEARANCE("外观与显示", MiuixIcons.Theme, Color(0xFF8E5AF7)),
@@ -483,7 +483,7 @@ private fun BridgeSettingsTab(
                 if (isEditingThis) {
                     DesktopEndpointInlineEditor(
                         value = editingDraft,
-                        placeholder = "Bridge 地址 (如 https://bridge.example.com)",
+                        placeholder = "Bifröst 地址 (如 https://bifrost.example.com)",
                         errorText = editingError,
                         confirmLabel = "保存",
                         onValueChange = {
@@ -708,7 +708,7 @@ private fun BridgeSettingsTab(
     SettingsSectionGroup("账号与登录状态") {
         val statusLabel = when (val ss = store.sessionState) {
             BridgeSessionState.Disconnected -> "未连接"
-            BridgeSessionState.Connecting -> "正在连接 Bridge…"
+            BridgeSessionState.Connecting -> "正在连接 Bifröst…"
             is BridgeSessionState.Authenticating -> "正在 Ed25519 鉴权…"
             is BridgeSessionState.NeedSetup -> "等待登录 QQ (${ss.errorMessage ?: "扫码/密码"})"
             is BridgeSessionState.Connected -> "已在线：${ss.account.nick} (${ss.account.uin}) · 状态：${store.currentOnlineStatus.label}"
@@ -768,10 +768,10 @@ private fun BridgeSettingsTab(
         }
     }
 
-    SettingsSectionGroup("Bridge 同步") {
+    SettingsSectionGroup("Bifröst 同步") {
         SettingsSwitchRow(
-            title = "通过 Bridge 同步表情包",
-            summary = "开启后与 Bridge 双向同步本地表情目录",
+            title = "通过 Bifröst 同步表情包",
+            summary = "开启后与 Bifröst 双向同步本地表情目录",
             icon = MiuixIcons.CloudFill,
             checked = prefs.bridgeStickerSync,
             onCheckedChange = { store.setBridgeStickerSyncEnabled(it) },
@@ -805,7 +805,7 @@ private fun AccountsSettingsTab(
 
     SettingsSectionGroup("多账号管理") {
         Text(
-            text = "每个账号的聊天缓存、壁纸、设置与 Bridge 登录凭证彼此独立；外观与窗口布局全局共享。右键左下角头像或顶部账号胶囊也可快速切换。",
+            text = "每个账号的聊天缓存、壁纸、设置与 Bifröst 登录凭证彼此独立；外观与窗口布局全局共享。右键左下角头像或顶部账号胶囊也可快速切换。",
             fontSize = 12.sp,
             color = liuli.onGlassSecondary,
         )
@@ -1130,9 +1130,9 @@ private fun ChatSettingsTab(
     SettingsSectionGroup("输入与消息处理") {
         val draftSyncSummary = when {
             !prefs.bridgeDraftSync -> "关闭后草稿仅保存在本地，不与其他设备同步"
-            !store.isBridgeConnected -> "开启后将通过 Bridge 在多设备间同步私聊与群聊草稿（当前 Bridge 未连接）"
-            !store.supportsBridgeDraftSync -> "开启后将通过 Bridge 在多设备间同步私聊与群聊草稿（当前 Bridge 暂不支持）"
-            else -> "开启后在私聊与群聊中输入的草稿将通过 Bridge 跨设备实时同步"
+            !store.isBridgeConnected -> "开启后将通过 Bifröst 在多设备间同步私聊与群聊草稿（当前 Bifröst 未连接）"
+            !store.supportsBridgeDraftSync -> "开启后将通过 Bifröst 在多设备间同步私聊与群聊草稿（当前 Bifröst 暂不支持）"
+            else -> "开启后在私聊与群聊中输入的草稿将通过 Bifröst 跨设备实时同步"
         }
         SettingsSwitchRow(
             title = "跨设备同步草稿",
@@ -3066,7 +3066,7 @@ private fun AboutSettingsTab() {
             Column(modifier = Modifier.weight(1f)) {
                 Text("版本信息", fontSize = 13.sp, color = liuli.onGlass)
                 Text(
-                    text = "琉光·Hikaria 桌面端 · 目标 Bridge 协议 ${BridgeConfig.PROTOCOL_VERSION}",
+                    text = "琉光·Hikaria 桌面端 · 目标 Bifröst 协议 ${BridgeConfig.PROTOCOL_VERSION}",
                     fontSize = 11.sp,
                     color = liuli.onGlassSecondary,
                 )
