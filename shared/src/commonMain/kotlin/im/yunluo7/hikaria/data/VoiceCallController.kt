@@ -36,6 +36,7 @@ data class VoiceLoginQrResult(
     val loggedIn: Boolean,
     val qrBase64: String? = null,
     val error: String? = null,
+    val restarting: Boolean = false,
 )
 
 interface VoiceSignalingTransport {
@@ -46,6 +47,8 @@ interface VoiceSignalingTransport {
         val (loggedIn, qr) = getLoginQr()
         return VoiceLoginQrResult(loggedIn = loggedIn, qrBase64 = qr)
     }
+    suspend fun relogin(): VoiceLoginQrResult =
+        VoiceLoginQrResult(loggedIn = false, error = "relogin_unsupported")
     suspend fun dial(peerUin: Long): Result<String>
     suspend fun accept(callId: String): Result<String>
     suspend fun reject(callId: String): Result<Unit>
@@ -106,6 +109,7 @@ class VoiceCallController(
     private var mediaWatchdogJob: Job? = null
     private var iceFailureJob: Job? = null
     private var qrFetchJob: Job? = null
+    private var reloginInFlight = false
     private var loginQrPromptDismissed = false
     private var activeMediaCallId: String? = null
     private val pendingIce = ArrayList<VoiceSignalMessage>()
@@ -147,6 +151,7 @@ class VoiceCallController(
             if (resetDismissed != null) {
                 loginQrPromptDismissed = resetDismissed
             }
+            reloginInFlight = false
             val j = qrFetchJob
             qrFetchJob = null
             j
@@ -159,6 +164,12 @@ class VoiceCallController(
             .filter { it.active && it.memberCount > 0 }
             .associateBy { it.groupCode }
         if (status.ntqqLoggedIn) {
+            if (synchronized(stateLock) { reloginInFlight }) {
+                _state.update { current ->
+                    current.copy(sidecarStatus = status, groupCallStatuses = nextGroups)
+                }
+                return
+            }
             val wasWaitingForQrInCall = _state.value.let { current ->
                 (current.loginQrVisible || current.loginQrBase64 != null) &&
                     (current.phase == VoiceCallPhase.DIALING || current.phase == VoiceCallPhase.CONNECTING) &&
@@ -285,11 +296,173 @@ class VoiceCallController(
         }
     }
 
+    fun reloginSidecar(retryDelayMs: Long = 1_800L, maxPollAttempts: Int = 6) {
+        val currentPhase = _state.value.phase
+        if (currentPhase != VoiceCallPhase.IDLE && currentPhase != VoiceCallPhase.ENDED) {
+            return
+        }
+        val reqId = qrFetchCounter.incrementAndGet()
+        val previousJob = synchronized(stateLock) {
+            loginQrPromptDismissed = false
+            reloginInFlight = true
+            val old = qrFetchJob
+            qrFetchJob = null
+            old
+        }
+        previousJob?.cancel()
+        _state.update {
+            it.copy(
+                loginQrBase64 = null,
+                loginQrVisible = true,
+                loginQrLoading = true,
+                loginQrError = null,
+            )
+        }
+        val job = scope.launch {
+            try {
+                val result = try {
+                    Result.success(transport.relogin())
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    Result.failure(error)
+                }
+                if (qrFetchCounter.get() != reqId) return@launch
+                if (result.isFailure) {
+                    val msg = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() } ?: "未知错误"
+                    _state.update {
+                        if (qrFetchCounter.get() != reqId) it
+                        else it.copy(
+                            loginQrLoading = false,
+                            loginQrError = "重新登录失败：$msg",
+                        )
+                    }
+                    return@launch
+                }
+                val reloginRes = result.getOrThrow()
+                if (!reloginRes.error.isNullOrBlank() && reloginRes.qrBase64.isNullOrBlank() && !reloginRes.restarting) {
+                    _state.update {
+                        if (qrFetchCounter.get() != reqId) it
+                        else it.copy(
+                            loginQrVisible = true,
+                            loginQrLoading = false,
+                            loginQrError = formatQrError(reloginRes.error),
+                        )
+                    }
+                    return@launch
+                }
+
+                // Sidecar relogin succeeded; reflect logged-out state immediately while presenting fresh QR.
+                _state.update {
+                    if (qrFetchCounter.get() != reqId) it
+                    else it.copy(
+                        sidecarStatus = it.sidecarStatus.copy(
+                            ntqqLoggedIn = false,
+                            selfUin = null,
+                            groupCallStatuses = emptyList(),
+                        ),
+                        groupCallStatuses = emptyMap(),
+                    )
+                }
+                synchronized(stateLock) {
+                    if (qrFetchCounter.get() == reqId) {
+                        reloginInFlight = false
+                    }
+                }
+
+                if (!reloginRes.qrBase64.isNullOrBlank()) {
+                    _state.update {
+                        if (qrFetchCounter.get() != reqId) it
+                        else it.copy(
+                            loginQrBase64 = reloginRes.qrBase64,
+                            loginQrVisible = true,
+                            loginQrLoading = false,
+                            loginQrError = null,
+                        )
+                    }
+                    return@launch
+                }
+
+                // NTQQ is transitioning or restarting into login window; poll for fresh QR.
+                var lastError: String? = reloginRes.error
+                for (attempt in 0 until maxPollAttempts.coerceAtLeast(1)) {
+                    if (qrFetchCounter.get() != reqId) return@launch
+                    if (attempt > 0 || reloginRes.restarting) {
+                        delay(retryDelayMs.coerceAtLeast(0L))
+                    }
+                    if (qrFetchCounter.get() != reqId) return@launch
+                    val qrResult = try {
+                        transport.getLoginQrDetailed(refresh = true)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Throwable) {
+                        VoiceLoginQrResult(loggedIn = false, error = error.message)
+                    }
+                    if (qrFetchCounter.get() != reqId) return@launch
+                    if (qrResult.loggedIn) {
+                        _state.update {
+                            if (qrFetchCounter.get() != reqId) it
+                            else it.copy(
+                                loginQrBase64 = null,
+                                loginQrVisible = false,
+                                loginQrLoading = false,
+                                loginQrError = null,
+                            )
+                        }
+                        refreshStatus()
+                        return@launch
+                    }
+                    if (!qrResult.qrBase64.isNullOrBlank()) {
+                        _state.update {
+                            if (qrFetchCounter.get() != reqId) it
+                            else it.copy(
+                                loginQrBase64 = qrResult.qrBase64,
+                                loginQrVisible = true,
+                                loginQrLoading = false,
+                                loginQrError = null,
+                            )
+                        }
+                        return@launch
+                    }
+                    lastError = qrResult.error
+                }
+
+                _state.update {
+                    if (qrFetchCounter.get() != reqId) it
+                    else it.copy(
+                        loginQrVisible = true,
+                        loginQrLoading = false,
+                        loginQrError = formatQrError(lastError),
+                    )
+                }
+            } finally {
+                synchronized(stateLock) {
+                    if (qrFetchCounter.get() == reqId) {
+                        reloginInFlight = false
+                    }
+                }
+            }
+        }
+        val shouldCancel = synchronized(stateLock) {
+            if (qrFetchCounter.get() != reqId) {
+                true
+            } else {
+                qrFetchJob = job
+                false
+            }
+        }
+        if (shouldCancel) {
+            job.cancel()
+        }
+    }
+
     private fun formatQrError(detail: String?): String = when (detail) {
         null, "" -> "暂时无法获取二维码，请点击刷新重试"
         "login_window_not_found" -> "未找到 NTQQ 登录窗口，请稍后点击刷新"
         "qr_not_ready" -> "二维码尚未就绪，请点击刷新重试"
         "voice_disabled" -> "服务端未启用语音通话"
+        "call_busy" -> "当前正在通话中，请先结束通话后再重新登录"
+        "relogin_unsupported" -> "当前 Bifröst 服务端暂不支持远程重新登录，请更新服务端"
         else -> "暂时无法获取二维码（$detail），请点击刷新重试"
     }
 

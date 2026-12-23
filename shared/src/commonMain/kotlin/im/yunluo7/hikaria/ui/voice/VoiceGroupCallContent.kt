@@ -80,6 +80,7 @@ fun VoiceGroupCallContent(
     onRefreshDevices: (() -> Unit)? = null,
     onRefreshQr: (() -> Unit)? = null,
     onDismissQr: (() -> Unit)? = null,
+    onSaveQr: ((String) -> Unit)? = null,
     resolveParticipantName: (VoiceGroupParticipant) -> String = { it.name?.takeIf(String::isNotBlank) ?: it.uin.toString() },
     topContentPadding: Dp = 14.dp,
     bottomContentPadding: Dp = 30.dp,
@@ -242,16 +243,7 @@ fun VoiceGroupCallContent(
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                if ((state.loginQrVisible || state.loginQrBase64 != null) && qrContent != null) {
-                    VoiceLoginQrCard(
-                        qrBase64 = state.loginQrBase64,
-                        isLoading = state.loginQrLoading,
-                        errorMessage = state.loginQrError,
-                        onRefresh = { onRefreshQr?.invoke() },
-                        onDismiss = { onDismissQr?.invoke() },
-                        qrContent = qrContent,
-                    )
-                } else if (effectiveParticipants.isEmpty()) {
+                if (effectiveParticipants.isEmpty()) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -437,6 +429,30 @@ fun VoiceGroupCallContent(
                     iconTint = Color.White,
                     buttonSize = 56.dp,
                     onClick = onLeave,
+                )
+            }
+        }
+
+        if ((state.loginQrVisible || state.loginQrBase64 != null) && qrContent != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                    ) {}
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                VoiceLoginQrCard(
+                    qrBase64 = state.loginQrBase64,
+                    isLoading = state.loginQrLoading,
+                    errorMessage = state.loginQrError,
+                    onRefresh = { onRefreshQr?.invoke() },
+                    onDismiss = { onDismissQr?.invoke() },
+                    onSaveQr = onSaveQr,
+                    qrContent = qrContent,
                 )
             }
         }

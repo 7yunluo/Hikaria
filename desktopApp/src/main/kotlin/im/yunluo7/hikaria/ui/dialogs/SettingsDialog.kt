@@ -36,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -92,6 +93,7 @@ import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqOnlineStatus
+import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVideoEngine
@@ -449,6 +451,7 @@ private fun BridgeSettingsTab(
     var isAddingEndpoint by remember { mutableStateOf(false) }
     var addingDraft by remember { mutableStateOf("") }
     var addingError by remember { mutableStateOf<String?>(null) }
+    var confirmVoiceRelogin by remember { mutableStateOf(false) }
 
     LaunchedEffect(endpoints) {
         if (editingUrl != null && editingUrl !in endpoints) {
@@ -461,6 +464,14 @@ private fun BridgeSettingsTab(
     LaunchedEffect(Unit) {
         if (store.endpointLatencies.isEmpty() && !store.isProbingEndpoints) {
             store.probeBridgeEndpoints(endpoints)
+        }
+    }
+
+    LaunchedEffect(store.supportsVoiceCall) {
+        if (store.supportsVoiceCall) {
+            store.voiceCallController.refreshStatus()
+        } else {
+            confirmVoiceRelogin = false
         }
     }
 
@@ -776,6 +787,115 @@ private fun BridgeSettingsTab(
                             store.connectBridge()
                         }
                     }
+                }
+            }
+        }
+    }
+
+    if (store.supportsVoiceCall) {
+        val voiceState by store.voiceCallController.state.collectAsState()
+        val sidecarStatus = voiceState.sidecarStatus
+        val isInActiveCall = voiceState.phase != VoiceCallPhase.IDLE && voiceState.phase != VoiceCallPhase.ENDED
+        val callStateLabel = when (sidecarStatus.callState) {
+            VoiceCallPhase.IDLE, VoiceCallPhase.ENDED -> "空闲"
+            VoiceCallPhase.DIALING -> "呼叫中"
+            VoiceCallPhase.RINGING -> "振铃中"
+            VoiceCallPhase.CONNECTING -> "连接中"
+            VoiceCallPhase.ACTIVE -> "通话中"
+        }
+        val dotColor = when {
+            !sidecarStatus.connected -> Color(0xFFE53935)
+            sidecarStatus.ntqqLoggedIn -> Color(0xFF16A34A)
+            else -> Color(0xFFD97706)
+        }
+        val statusHeadline = when {
+            !sidecarStatus.connected -> "Voice Sidecar 离线"
+            sidecarStatus.ntqqLoggedIn -> buildString {
+                append("已登录")
+                sidecarStatus.selfUin?.let { append(" · QQ $it") }
+            }
+            else -> "未登录 QQ"
+        }
+        val statusDetail = when {
+            !sidecarStatus.connected -> "Bifröst 已启用语音模块，但当前未能连接到 Voice Sidecar 容器"
+            sidecarStatus.ntqqLoggedIn -> "语音模块在线 · 当前状态：$callStateLabel"
+            else -> "语音模块在线，请使用手机 QQ 扫码登录以启用语音与群语音通话"
+        }
+        val statusHint = when {
+            !sidecarStatus.connected -> "离线"
+            sidecarStatus.ntqqLoggedIn -> "已登录"
+            else -> "待扫码"
+        }
+        SettingsSectionGroup(
+            title = "语音通话模块 (Voice Sidecar)",
+            hint = statusHint,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+                Text(
+                    text = statusHeadline,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.onGlass,
+                )
+            }
+            Text(
+                text = statusDetail,
+                fontSize = 12.sp,
+                color = liuli.onGlassSecondary,
+            )
+            if (confirmVoiceRelogin && sidecarStatus.connected && sidecarStatus.ntqqLoggedIn) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFD97706).copy(alpha = 0.12f))
+                        .border(1.dp, Color(0xFFD97706).copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "确认退出当前语音模块登录态并重新扫码？",
+                        fontSize = 12.sp,
+                        color = liuli.onGlass,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsActionBtn("确认重登", primary = true) {
+                        confirmVoiceRelogin = false
+                        store.voiceCallController.reloginSidecar()
+                    }
+                    SettingsActionBtn("取消") {
+                        confirmVoiceRelogin = false
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (sidecarStatus.connected) {
+                    if (!sidecarStatus.ntqqLoggedIn) {
+                        SettingsActionBtn("扫码登录", primary = true) {
+                            store.voiceCallController.requestLoginQr(forceRefresh = true)
+                        }
+                    } else {
+                        SettingsActionBtn(
+                            text = "重新登录",
+                            enabled = !isInActiveCall && !confirmVoiceRelogin,
+                        ) {
+                            confirmVoiceRelogin = true
+                        }
+                    }
+                }
+                SettingsActionBtn("刷新状态") {
+                    store.voiceCallController.refreshStatus()
+                    store.emitLocalToast("已刷新语音模块状态")
                 }
             }
         }

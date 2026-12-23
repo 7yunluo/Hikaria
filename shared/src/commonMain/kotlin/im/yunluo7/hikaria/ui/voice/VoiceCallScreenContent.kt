@@ -78,6 +78,7 @@ fun VoiceCallScreenContent(
     onRefreshDevices: (() -> Unit)? = null,
     onRefreshQr: (() -> Unit)? = null,
     onDismissQr: (() -> Unit)? = null,
+    onSaveQr: ((String) -> Unit)? = null,
     avatarSize: Dp = 144.dp,
     topContentPadding: Dp = 16.dp,
     bottomContentPadding: Dp = 36.dp,
@@ -226,18 +227,6 @@ fun VoiceCallScreenContent(
                 }
             }
 
-            if ((state.loginQrVisible || state.loginQrBase64 != null) && qrContent != null) {
-                Spacer(modifier = Modifier.height(16.dp))
-                VoiceLoginQrCard(
-                    qrBase64 = state.loginQrBase64,
-                    isLoading = state.loginQrLoading,
-                    errorMessage = state.loginQrError,
-                    onRefresh = { onRefreshQr?.invoke() },
-                    onDismiss = { onDismissQr?.invoke() },
-                    qrContent = qrContent,
-                )
-            }
-
             Spacer(modifier = Modifier.weight(1.15f))
 
             if (state.phase == VoiceCallPhase.RINGING) {
@@ -253,6 +242,30 @@ fun VoiceCallScreenContent(
                         if (!showDevicePicker) onRefreshDevices?.invoke()
                         showDevicePicker = !showDevicePicker
                     },
+                )
+            }
+        }
+
+        if ((state.loginQrVisible || state.loginQrBase64 != null) && qrContent != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                    ) {}
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                VoiceLoginQrCard(
+                    qrBase64 = state.loginQrBase64,
+                    isLoading = state.loginQrLoading,
+                    errorMessage = state.loginQrError,
+                    onRefresh = { onRefreshQr?.invoke() },
+                    onDismiss = { onDismissQr?.invoke() },
+                    onSaveQr = onSaveQr,
+                    qrContent = qrContent,
                 )
             }
         }

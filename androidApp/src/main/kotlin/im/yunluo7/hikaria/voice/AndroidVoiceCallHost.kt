@@ -4,9 +4,17 @@
 package im.yunluo7.hikaria.voice
 
 import android.Manifest
+import android.content.ContentValues
+import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Color as AndroidColor
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -46,8 +54,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -163,11 +173,9 @@ fun AndroidVoiceCallHost(
             Image(
                 bitmap = bmp,
                 contentDescription = "语音 Sidecar 登录二维码",
-                modifier = Modifier
-                    .size(192.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White)
-                    .padding(6.dp),
+                contentScale = ContentScale.Fit,
+                filterQuality = if (bmp.width < 320 && bmp.height < 320) FilterQuality.None else FilterQuality.High,
+                modifier = Modifier.fillMaxSize(),
             )
         } else {
             BasicText(
@@ -177,6 +185,14 @@ fun AndroidVoiceCallHost(
             )
         }
     }
+    val onSaveQr: (String) -> Unit = { b64 ->
+        val ok = saveVoiceQrBase64ToGallery(context, b64)
+        Toast.makeText(
+            context,
+            if (ok) "已保存到相册，可打开 QQ 扫一扫选择相册图片" else "保存二维码失败",
+            Toast.LENGTH_SHORT,
+        ).show()
+    }
 
     if (!isVisible && state.loginQrVisible) {
         Dialog(
@@ -184,7 +200,7 @@ fun AndroidVoiceCallHost(
             properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             Box(
-                modifier = Modifier.padding(horizontal = 24.dp),
+                modifier = Modifier.padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 VoiceLoginQrCard(
@@ -193,6 +209,7 @@ fun AndroidVoiceCallHost(
                     errorMessage = state.loginQrError,
                     onRefresh = { controller.requestLoginQr(forceRefresh = true) },
                     onDismiss = { controller.dismissQrOverlay() },
+                    onSaveQr = onSaveQr,
                     qrContent = qrRenderer,
                 )
             }
@@ -221,6 +238,7 @@ fun AndroidVoiceCallHost(
                     onCycleAudioRoute = { controller.cycleAudioRoute() },
                     onRefreshQr = { controller.requestLoginQr(forceRefresh = true) },
                     onDismissQr = { controller.dismissQrOverlay() },
+                    onSaveQr = onSaveQr,
                     topContentPadding = sysInsets.calculateTopPadding() + 8.dp,
                     bottomContentPadding = sysInsets.calculateBottomPadding() + 28.dp,
                     qrContent = qrRenderer,
@@ -267,6 +285,7 @@ fun AndroidVoiceCallHost(
                     onCycleAudioRoute = { controller.cycleAudioRoute() },
                     onRefreshQr = { controller.requestLoginQr(forceRefresh = true) },
                     onDismissQr = { controller.dismissQrOverlay() },
+                    onSaveQr = onSaveQr,
                     topContentPadding = sysInsets.calculateTopPadding() + 8.dp,
                     bottomContentPadding = sysInsets.calculateBottomPadding() + 34.dp,
                     qrContent = qrRenderer,
@@ -367,3 +386,33 @@ fun AndroidVoiceCallHost(
         }
     }
 }
+
+private fun saveVoiceQrBase64ToGallery(context: Context, base64: String): Boolean = runCatching {
+    val bytes = Base64.decode(base64.substringAfter("base64,"), Base64.DEFAULT)
+    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return false
+    val quietMargin = (maxOf(decoded.width, decoded.height) / 10).coerceAtLeast(24)
+    val padded = Bitmap.createBitmap(
+        decoded.width + quietMargin * 2,
+        decoded.height + quietMargin * 2,
+        Bitmap.Config.ARGB_8888,
+    )
+    val canvas = AndroidCanvas(padded)
+    canvas.drawColor(AndroidColor.WHITE)
+    canvas.drawBitmap(decoded, quietMargin.toFloat(), quietMargin.toFloat(), null)
+    val fileName = "hikaria_voice_qr_${System.currentTimeMillis()}.png"
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Hikaria")
+        put(MediaStore.Images.Media.IS_PENDING, 1)
+    }
+    val resolver = context.contentResolver
+    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+    resolver.openOutputStream(uri)?.use { out ->
+        padded.compress(Bitmap.CompressFormat.PNG, 100, out)
+    } ?: return false
+    values.clear()
+    values.put(MediaStore.Images.Media.IS_PENDING, 0)
+    resolver.update(uri, values, null, null)
+    true
+}.getOrDefault(false)

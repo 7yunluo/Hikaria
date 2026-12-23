@@ -45,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -86,6 +87,8 @@ import im.yunluo7.hikaria.data.MIN_UI_SCALE
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.model.NotificationMode
+import im.yunluo7.hikaria.model.VoiceCallPhase
+import im.yunluo7.hikaria.model.VoiceSidecarStatus
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.Ed25519Auth
@@ -604,6 +607,7 @@ fun BridgeSettingsScreen(
     var showPrivateKeyDialog by remember { mutableStateOf(false) }
     var showAddEndpointDialog by remember { mutableStateOf(false) }
     var editingEndpointUrl by remember { mutableStateOf<String?>(null) }
+    var showVoiceReloginConfirm by remember { mutableStateOf(false) }
 
     val endpoints = prefs.bridgeConfig.serverUrls
     val pinnedUrl = prefs.bridgeConfig.pinnedServerUrl
@@ -615,6 +619,12 @@ fun BridgeSettingsScreen(
             endpoints.none { needsLocalNetworkPermission(context, it) }
         ) {
             store.probeBridgeEndpoints(endpoints)
+        }
+    }
+
+    LaunchedEffect(store.supportsVoiceCall) {
+        if (store.supportsVoiceCall) {
+            store.voiceCallController?.refreshStatus()
         }
     }
 
@@ -852,6 +862,80 @@ fun BridgeSettingsScreen(
             }
         }
 
+        if (store.supportsVoiceCall) {
+            item(key = "bridge_voice_module") {
+                val voiceController = store.voiceCallController
+                val voiceState = voiceController?.state?.collectAsState()?.value
+                val sidecarStatus = voiceState?.sidecarStatus ?: VoiceSidecarStatus(enabled = true)
+                val activePhase = voiceState?.phase ?: VoiceCallPhase.IDLE
+                val isInActiveCall = activePhase != VoiceCallPhase.IDLE && activePhase != VoiceCallPhase.ENDED
+                val callStateLabel = when (sidecarStatus.callState) {
+                    VoiceCallPhase.IDLE, VoiceCallPhase.ENDED -> "空闲"
+                    VoiceCallPhase.DIALING -> "呼叫中"
+                    VoiceCallPhase.RINGING -> "振铃中"
+                    VoiceCallPhase.CONNECTING -> "连接中"
+                    VoiceCallPhase.ACTIVE -> "通话中"
+                }
+                val statusTitle = when {
+                    !sidecarStatus.connected -> "语音模块离线"
+                    sidecarStatus.ntqqLoggedIn -> buildString {
+                        append("已登录")
+                        sidecarStatus.selfUin?.let { append(" · QQ $it") }
+                    }
+                    else -> "未登录 QQ"
+                }
+                val statusSummary = when {
+                    !sidecarStatus.connected -> "Bifröst 已启用语音模块，但当前未连接到 Voice Sidecar 服务"
+                    sidecarStatus.ntqqLoggedIn -> "Voice Sidecar 在线 · 当前状态：$callStateLabel"
+                    else -> "Voice Sidecar 在线，扫码登录后即可发起或接听语音通话"
+                }
+                SectionGroup(title = "语音通话模块 (Voice Sidecar)") {
+                    BasicComponent(
+                        title = statusTitle,
+                        summary = statusSummary,
+                        startAction = { SettingIcon(MiuixIcons.Info) },
+                        endActions = { ValueText("刷新") },
+                        onClick = {
+                            voiceController?.refreshStatus()
+                            Toast.makeText(context, "已刷新语音模块状态", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                    if (sidecarStatus.connected) {
+                        GroupDivider()
+                        if (!sidecarStatus.ntqqLoggedIn) {
+                            BasicComponent(
+                                title = "扫码登录",
+                                summary = "获取 Voice Sidecar 登录二维码，使用手机 QQ 扫描完成登录",
+                                startAction = { SettingIcon(MiuixIcons.Refresh) },
+                                endActions = { ValueText("扫码") },
+                                onClick = {
+                                    voiceController?.requestLoginQr(forceRefresh = true)
+                                },
+                            )
+                        } else {
+                            BasicComponent(
+                                title = "重新登录",
+                                summary = if (isInActiveCall) {
+                                    "当前正在通话中，请先结束通话后再重新登录"
+                                } else {
+                                    "退出当前语音模块登录态并重新扫码登录"
+                                },
+                                startAction = { SettingIcon(MiuixIcons.Refresh) },
+                                endActions = { ValueText("重登") },
+                                onClick = {
+                                    if (isInActiveCall) {
+                                        Toast.makeText(context, "当前正在通话中，请先结束通话", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        showVoiceReloginConfirm = true
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item(key = "bridge_sticker_sync") {
             SectionGroup(title = "Bifröst 同步") {
                 GlassSwitchPreference(
@@ -936,6 +1020,26 @@ fun BridgeSettingsScreen(
                 if (Ed25519Auth.isValidPrivateKeyHex(key)) {
                     withLocalNetwork(store.prefsState.bridgeConfig.serverUrls) { store.connectBridge() }
                 }
+            },
+        )
+    }
+
+    if (showVoiceReloginConfirm) {
+        CenteredDialog(
+            show = true,
+            title = "重新登录语音模块",
+            summary = "确定退出当前 Voice Sidecar 的 QQ 登录态并重新获取扫码二维码吗？",
+            onDismissRequest = { showVoiceReloginConfirm = false },
+            footer = {
+                TextButton(text = "取消", onClick = { showVoiceReloginConfirm = false })
+                TextButton(
+                    text = "重新登录",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = {
+                        showVoiceReloginConfirm = false
+                        store.voiceCallController?.reloginSidecar()
+                    },
+                )
             },
         )
     }

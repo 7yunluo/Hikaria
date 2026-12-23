@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,6 +32,7 @@ import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 
 private val DialogShape = RoundedCornerShape(22.dp)
 private val ButtonShape = RoundedCornerShape(999.dp)
+private val QrContainerShape = RoundedCornerShape(16.dp)
 
 /**
  * Standalone modal card displayed when the voice sidecar requires QR code authentication.
@@ -43,14 +46,17 @@ fun VoiceLoginQrCard(
     onDismiss: () -> Unit,
     qrContent: @Composable (String) -> Unit,
     modifier: Modifier = Modifier,
+    onSaveQr: ((String) -> Unit)? = null,
 ) {
+    val hasQr = !qrBase64.isNullOrBlank()
     Column(
         modifier = modifier
-            .widthIn(min = 280.dp, max = 336.dp)
+            .widthIn(min = 308.dp, max = 360.dp)
             .clip(DialogShape)
             .background(Color(0xFF1E222A))
             .border(1.dp, Color.White.copy(alpha = 0.14f), DialogShape)
-            .padding(horizontal = 24.dp, vertical = 22.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -78,13 +84,14 @@ fun VoiceLoginQrCard(
 
         Box(
             modifier = Modifier
-                .size(204.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color.White.copy(alpha = 0.08f)),
+                .size(268.dp)
+                .clip(QrContainerShape)
+                .background(if (hasQr) Color.White else Color.White.copy(alpha = 0.08f))
+                .padding(if (hasQr) 14.dp else 0.dp),
             contentAlignment = Alignment.Center,
         ) {
             when {
-                isLoading && qrBase64.isNullOrBlank() -> {
+                isLoading && !hasQr -> {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -99,8 +106,8 @@ fun VoiceLoginQrCard(
                         )
                     }
                 }
-                !qrBase64.isNullOrBlank() -> {
-                    qrContent(qrBase64)
+                hasQr -> {
+                    qrContent(qrBase64!!)
                 }
                 else -> {
                     BasicText(
@@ -116,7 +123,7 @@ fun VoiceLoginQrCard(
             }
         }
 
-        if (!qrBase64.isNullOrBlank() && !errorMessage.isNullOrBlank()) {
+        if (hasQr && !errorMessage.isNullOrBlank()) {
             BasicText(
                 text = errorMessage,
                 style = TextStyle(
@@ -129,7 +136,7 @@ fun VoiceLoginQrCard(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
             BasicText(
                 text = if (isLoading) "刷新中…" else "刷新二维码",
@@ -142,8 +149,23 @@ fun VoiceLoginQrCard(
                     .clip(ButtonShape)
                     .background(Color(0xFF3B82F6).copy(alpha = if (isLoading) 0.55f else 0.92f))
                     .clickable(enabled = !isLoading, onClick = onRefresh)
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
             )
+            if (hasQr && onSaveQr != null) {
+                BasicText(
+                    text = "保存二维码",
+                    style = TextStyle(
+                        color = Color.White.copy(alpha = 0.94f),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    modifier = Modifier
+                        .clip(ButtonShape)
+                        .background(Color.White.copy(alpha = 0.16f))
+                        .clickable { onSaveQr(qrBase64!!) }
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
             BasicText(
                 text = "关闭",
                 style = TextStyle(
@@ -155,7 +177,7 @@ fun VoiceLoginQrCard(
                     .clip(ButtonShape)
                     .background(Color.White.copy(alpha = 0.14f))
                     .clickable(onClick = onDismiss)
-                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             )
         }
     }

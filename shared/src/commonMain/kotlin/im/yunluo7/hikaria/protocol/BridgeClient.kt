@@ -3327,6 +3327,21 @@ class BridgeClient(
             return VoiceLoginQrResult(loggedIn = loggedIn, qrBase64 = qr, error = error)
         }
 
+        override suspend fun relogin(): VoiceLoginQrResult {
+            val obj = emitVoiceAck("voice:relogin", timeoutMs = 16_000L)
+                ?: return VoiceLoginQrResult(loggedIn = false, error = "请求超时或未连接")
+            val loggedIn = obj.optBoolean("loggedIn", false)
+            val qr = obj.optString("qrBase64", "").takeIf { it.isNotEmpty() }
+            val error = obj.optString("error", "").takeIf { it.isNotEmpty() }
+            val restarting = obj.optBoolean("restarting", false)
+            return VoiceLoginQrResult(
+                loggedIn = loggedIn,
+                qrBase64 = qr,
+                error = error,
+                restarting = restarting,
+            )
+        }
+
         override suspend fun dial(peerUin: Long): Result<String> {
             val payload = JSONObject().put("peerUin", peerUin).put("mode", "audio")
             val obj = emitVoiceAck("voice:dial", payload)

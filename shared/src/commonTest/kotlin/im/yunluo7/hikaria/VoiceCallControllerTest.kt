@@ -46,7 +46,10 @@ private class FakeTransport : VoiceSignalingTransport {
     var joinGroupResult: Result<String> = Result.success("grp-300")
     var loginQrGate: CompletableDeferred<Pair<Boolean, String?>>? = null
     var loginQrDetailedGate: CompletableDeferred<VoiceLoginQrResult>? = null
+    var reloginResult: VoiceLoginQrResult = VoiceLoginQrResult(loggedIn = false, qrBase64 = "relogin-qr")
+    var reloginGate: CompletableDeferred<VoiceLoginQrResult>? = null
     val loginQrRefreshCalls = mutableListOf<Boolean>()
+    var reloginCallCount = 0
     var leaveGroupGate: CompletableDeferred<Result<Unit>>? = null
     var sentSignals = mutableListOf<VoiceSignalMessage>()
     var lastMuted: Boolean? = null
@@ -67,6 +70,10 @@ private class FakeTransport : VoiceSignalingTransport {
         if (detailed != null) return detailed.await()
         val (loggedIn, qr) = getLoginQr()
         return VoiceLoginQrResult(loggedIn = loggedIn, qrBase64 = qr)
+    }
+    override suspend fun relogin(): VoiceLoginQrResult {
+        reloginCallCount += 1
+        return reloginGate?.await() ?: reloginResult
     }
     override suspend fun dial(peerUin: Long): Result<String> =
         if (dialGates.isNotEmpty()) dialGates.removeAt(0).await() else dialResult
@@ -767,6 +774,71 @@ class VoiceCallControllerTest {
         controller.onBridgeDisconnected()
         assertEquals(false, controller.state.value.loginQrVisible)
         assertNull(controller.state.value.loginQrBase64)
+        scope.cancel()
+    }
+
+    @Test
+    fun reloginSidecarShowsFreshQrAndIgnoresStaleLoggedInHeartbeatWhileInFlight() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val gate = CompletableDeferred<VoiceLoginQrResult>()
+        val transport = FakeTransport().apply {
+            reloginGate = gate
+        }
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            endedDismissDelayMs = 0L,
+            mediaConnectTimeoutMs = 0L,
+        )
+
+        controller.updateSidecarStatus(
+            VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = true, selfUin = 10001L),
+        )
+        controller.reloginSidecar(retryDelayMs = 0L, maxPollAttempts = 2)
+        assertEquals(true, controller.state.value.loginQrVisible)
+        assertEquals(true, controller.state.value.loginQrLoading)
+
+        // A stale heartbeat arriving before relogin finishes must NOT dismiss the relogin QR modal.
+        controller.updateSidecarStatus(
+            VoiceSidecarStatus(enabled = true, connected = true, ntqqLoggedIn = true, selfUin = 10001L),
+        )
+        assertEquals(true, controller.state.value.loginQrVisible)
+
+        gate.complete(VoiceLoginQrResult(loggedIn = false, qrBase64 = "fresh-relogin-qr"))
+        assertEquals(1, transport.reloginCallCount)
+        assertEquals(false, controller.state.value.sidecarStatus.ntqqLoggedIn)
+        assertNull(controller.state.value.sidecarStatus.selfUin)
+        assertEquals(true, controller.state.value.loginQrVisible)
+        assertEquals(false, controller.state.value.loginQrLoading)
+        assertEquals("fresh-relogin-qr", controller.state.value.loginQrBase64)
+        scope.cancel()
+    }
+
+    @Test
+    fun reloginSidecarPollsQrWhenRestarting() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val transport = FakeTransport().apply {
+            reloginResult = VoiceLoginQrResult(loggedIn = false, qrBase64 = null, restarting = true)
+            loginQrDetailedGate = CompletableDeferred<VoiceLoginQrResult>().apply {
+                complete(VoiceLoginQrResult(loggedIn = false, qrBase64 = "polled-qr"))
+            }
+        }
+        val media = FakeMediaEngine()
+        val controller = VoiceCallController(
+            scope = scope,
+            transport = transport,
+            mediaEngine = media,
+            endedDismissDelayMs = 0L,
+            mediaConnectTimeoutMs = 0L,
+        )
+
+        controller.reloginSidecar(retryDelayMs = 0L, maxPollAttempts = 3)
+        assertEquals(true, controller.state.value.loginQrVisible)
+        assertEquals(false, controller.state.value.loginQrLoading)
+        assertEquals("polled-qr", controller.state.value.loginQrBase64)
+        assertTrue(transport.loginQrRefreshCalls.isNotEmpty())
         scope.cancel()
     }
 }

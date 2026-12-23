@@ -23,7 +23,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -37,12 +39,15 @@ import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
 import im.yunluo7.hikaria.model.VoicePresentationMode
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
+import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.voice.VoiceCallScreenContent
 import im.yunluo7.hikaria.ui.voice.VoiceFloatingPill
 import im.yunluo7.hikaria.ui.voice.VoiceGroupCallContent
 import im.yunluo7.hikaria.ui.voice.VoiceLoginQrCard
+import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.util.Base64
 import javax.imageio.ImageIO
 
@@ -68,11 +73,9 @@ fun ApplicationScope.DesktopVoiceCallWindows(
             Image(
                 bitmap = bitmap,
                 contentDescription = "语音 Sidecar 登录二维码",
-                modifier = Modifier
-                    .size(188.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White)
-                    .padding(6.dp),
+                contentScale = ContentScale.Fit,
+                filterQuality = if (bitmap.width < 320 && bitmap.height < 320) FilterQuality.None else FilterQuality.High,
+                modifier = Modifier.fillMaxSize(),
             )
         } else {
             BasicText(
@@ -82,11 +85,35 @@ fun ApplicationScope.DesktopVoiceCallWindows(
             )
         }
     }
+    val onSaveQr: (String) -> Unit = { b64 ->
+        runCatching {
+            val raw = Base64.getDecoder().decode(b64.substringAfter("base64,"))
+            val paddedBytes = runCatching {
+                val decoded = ImageIO.read(ByteArrayInputStream(raw)) ?: return@runCatching raw
+                val margin = (maxOf(decoded.width, decoded.height) / 10).coerceAtLeast(24)
+                val outImg = BufferedImage(
+                    decoded.width + margin * 2,
+                    decoded.height + margin * 2,
+                    BufferedImage.TYPE_INT_ARGB,
+                )
+                val g = outImg.createGraphics()
+                g.color = java.awt.Color.WHITE
+                g.fillRect(0, 0, outImg.width, outImg.height)
+                g.drawImage(decoded, margin, margin, null)
+                g.dispose()
+                ByteArrayOutputStream().use { baos ->
+                    ImageIO.write(outImg, "png", baos)
+                    baos.toByteArray()
+                }
+            }.getOrDefault(raw)
+            DesktopPlatform.saveBytesToFile("hikaria_voice_qr_${System.currentTimeMillis()}.png", paddedBytes)
+        }
+    }
 
     if (state.phase == VoiceCallPhase.IDLE) {
         if (state.loginQrVisible) {
             val qrWindowState = rememberWindowState(
-                size = DpSize(width = 396.dp, height = 456.dp),
+                size = DpSize(width = 420.dp, height = 516.dp),
                 position = WindowPosition(Alignment.Center),
             )
             Window(
@@ -95,7 +122,7 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                 undecorated = true,
                 transparent = true,
                 resizable = false,
-                alwaysOnTop = false,
+                alwaysOnTop = true,
                 title = "语音 Sidecar 登录",
             ) {
                 Box(
@@ -111,6 +138,7 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                             errorMessage = state.loginQrError,
                             onRefresh = { controller.requestLoginQr(forceRefresh = true) },
                             onDismiss = { controller.dismissQrOverlay() },
+                            onSaveQr = onSaveQr,
                             qrContent = qrRenderer,
                             modifier = Modifier.shadow(16.dp, RoundedCornerShape(22.dp)),
                         )
@@ -170,6 +198,7 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                             onRefreshDevices = { controller.refreshAudioDevices() },
                             onRefreshQr = { controller.requestLoginQr(forceRefresh = true) },
                             onDismissQr = { controller.dismissQrOverlay() },
+                            onSaveQr = onSaveQr,
                             topContentPadding = 12.dp,
                             bottomContentPadding = 26.dp,
                             qrContent = qrRenderer,
@@ -216,6 +245,7 @@ fun ApplicationScope.DesktopVoiceCallWindows(
                             onRefreshDevices = { controller.refreshAudioDevices() },
                             onRefreshQr = { controller.requestLoginQr(forceRefresh = true) },
                             onDismissQr = { controller.dismissQrOverlay() },
+                            onSaveQr = onSaveQr,
                             avatarSize = 152.dp,
                             topContentPadding = 12.dp,
                             bottomContentPadding = 32.dp,
