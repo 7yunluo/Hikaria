@@ -26,6 +26,7 @@ import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomHistoryFetchAck
 import im.yunluo7.hikaria.model.RoomHistoryFetchProgress
+import im.yunluo7.hikaria.model.NotificationSyncResult
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.model.SystemRequest
@@ -208,6 +209,11 @@ object BridgeJsonMapper {
         raw == true || (raw is Number && raw.toInt() != 0) -> MentionType.ME
         else -> MentionType.NONE
     }
+
+    fun parseNotificationSyncResult(obj: JSONObject): NotificationSyncResult = NotificationSyncResult(
+        syncedGroups = obj.optInt("syncedGroups", 0).coerceAtLeast(0),
+        syncedFriends = obj.optInt("syncedFriends", 0).coerceAtLeast(0),
+    )
 
     fun parseNotifyEvent(obj: JSONObject, serverBaseUrl: String): BridgeNotifyEvent? {
         val roomId = obj.optLong("roomId", 0L)

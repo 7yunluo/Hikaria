@@ -501,6 +501,25 @@ data class Message(
 )
 
 @Immutable
+data class NotificationSyncResult(
+    val syncedGroups: Int = 0,
+    val syncedFriends: Int = 0,
+) {
+    val syncedTotal: Int get() = syncedGroups + syncedFriends
+
+    fun toSummaryToast(): String = when {
+        syncedGroups > 0 && syncedFriends > 0 ->
+            "已从 QQ 同步 $syncedGroups 个群聊和 $syncedFriends 个私聊的通知设置"
+        syncedGroups > 0 ->
+            "已从 QQ 同步 $syncedGroups 个群聊的通知设置"
+        syncedFriends > 0 ->
+            "已从 QQ 同步 $syncedFriends 个私聊的通知设置"
+        else ->
+            "QQ 通知设置已是最新"
+    }
+}
+
+@Immutable
 data class BridgeNotifyEvent(
     val priority: Int,
     val notifyMode: RoomNotifyMode? = null,

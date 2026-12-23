@@ -2833,6 +2833,7 @@ class AppStore(
                 lastMessage = LastMessage(content = "开始新的会话", timestamp = "刚刚"),
             )
             rooms = listOf(created) + rooms
+            persistRooms(rooms)
             if (sessionState is BridgeSessionState.Connected) {
                 bridgeClient.addRoom(created)
             }
@@ -9206,8 +9207,8 @@ class AppStore(
             val result = bridgeClient.syncNotificationSettings()
             onMain {
                 isSyncingNotificationSettings = false
-                result.onSuccess { count ->
-                    emitToast(if (count > 0) "已从 QQ 同步 $count 个群的通知设置" else "QQ 群通知设置已是最新")
+                result.onSuccess { syncResult ->
+                    emitToast(syncResult.toSummaryToast())
                 }.onFailure { err ->
                     emitToast(err.message ?: "同步 QQ 通知设置失败")
                 }

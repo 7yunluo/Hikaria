@@ -1800,7 +1800,7 @@ class BridgeClient(
         socket?.takeIf { it.connected() }?.emit("setRoomNotifyMode", roomId, normalized.code)
     }
 
-    suspend fun syncNotificationSettings(): Result<Int> {
+    suspend fun syncNotificationSettings(): Result<im.yunluo7.hikaria.model.NotificationSyncResult> {
         val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val obj = withTimeoutOrNull(10_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
@@ -1813,7 +1813,7 @@ class BridgeClient(
             }
         } ?: return Result.failure(IllegalStateException("同步 QQ 通知设置超时"))
         return if (obj.optBoolean("ok", false)) {
-            Result.success(obj.optInt("syncedGroups", 0))
+            Result.success(BridgeJsonMapper.parseNotificationSyncResult(obj))
         } else {
             Result.failure(IllegalStateException(obj.optString("error").ifBlank { "同步 QQ 通知设置失败" }))
         }

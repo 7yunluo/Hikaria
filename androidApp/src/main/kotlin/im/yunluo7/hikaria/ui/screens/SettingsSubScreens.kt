@@ -1922,9 +1922,9 @@ fun NotificationSettingsScreen(
                     BasicComponent(
                         title = "同步 QQ 通知设置",
                         summary = if (store.isSyncingNotificationSettings) {
-                            "正在从 QQ 拉取群消息设置…"
+                            "正在从 QQ 拉取群聊与私聊消息提醒设置…"
                         } else {
-                            "从 QQ 拉取群消息提醒、免打扰、群助手与屏蔽设置"
+                            "从 QQ 拉取群聊与私聊的消息提醒、免打扰、群助手与屏蔽设置（新会话将自动同步）"
                         },
                         startAction = { SettingIcon(MiuixIcons.Refresh) },
                         endActions = {

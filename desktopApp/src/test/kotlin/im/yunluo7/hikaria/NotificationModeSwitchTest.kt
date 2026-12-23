@@ -17,6 +17,8 @@ import im.yunluo7.hikaria.platform.DesktopNotificationPolicy
 import im.yunluo7.hikaria.platform.DesktopTrayMenuBuilder
 import im.yunluo7.hikaria.platform.TrayAction
 import im.yunluo7.hikaria.platform.TrayMenuNode
+import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -190,5 +192,68 @@ class NotificationModeSwitchTest {
         assertTrue(blocked.isBlockedIn(NotificationMode.QQ_NATIVE))
         assertFalse(blocked.isBlockedIn(NotificationMode.PRIORITY))
         assertTrue(blocked.isMutedIn(NotificationMode.PRIORITY, 3))
+    }
+
+    @Test
+    fun newMutedGroupAndPrivateChatSuppressDesktopNotificationBeforeRoomExistsLocally() {
+        val prefs = AppPreferencesState(notificationsEnabled = true)
+        val newGroupMsg = Message(
+            id = "g1",
+            roomId = -8888L,
+            senderId = 1001L,
+            username = "Member",
+            content = "hello",
+            timestamp = "12:00",
+            time = 1000L,
+        )
+        val newPrivateMsg = Message(
+            id = "p1",
+            roomId = 2002L,
+            senderId = 2002L,
+            username = "Friend",
+            content = "hi",
+            timestamp = "12:01",
+            time = 2000L,
+        )
+
+        assertFalse(
+            DesktopNotificationPolicy.shouldNotifyIncomingMessage(
+                room = null,
+                message = newGroupMsg,
+                prefs = prefs,
+                isForegroundViewingRoom = false,
+                effectivePriority = 1,
+                effectiveNotifyMode = RoomNotifyMode.RECEIVE_NO_NOTIFY,
+                notificationMode = NotificationMode.QQ_NATIVE,
+            ),
+        )
+        assertFalse(
+            DesktopNotificationPolicy.shouldNotifyIncomingMessage(
+                room = null,
+                message = newPrivateMsg,
+                prefs = prefs,
+                isForegroundViewingRoom = false,
+                effectivePriority = 1,
+                effectiveNotifyMode = RoomNotifyMode.RECEIVE_NO_NOTIFY,
+                notificationMode = NotificationMode.QQ_NATIVE,
+            ),
+        )
+        assertTrue(
+            DesktopNotificationPolicy.shouldNotifyIncomingMessage(
+                room = null,
+                message = newPrivateMsg,
+                prefs = prefs,
+                isForegroundViewingRoom = false,
+                effectivePriority = 4,
+                effectiveNotifyMode = RoomNotifyMode.NOTIFY,
+                notificationMode = NotificationMode.QQ_NATIVE,
+            ),
+        )
+
+        val parsed = BridgeJsonMapper.parseNotificationSyncResult(
+            JSONObject().put("syncedGroups", 2).put("syncedFriends", 3),
+        )
+        assertEquals(5, parsed.syncedTotal)
+        assertEquals("已从 QQ 同步 2 个群聊和 3 个私聊的通知设置", parsed.toSummaryToast())
     }
 }
