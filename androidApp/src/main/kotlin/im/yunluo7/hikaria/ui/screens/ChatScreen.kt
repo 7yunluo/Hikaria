@@ -312,6 +312,8 @@ import im.yunluo7.hikaria.ui.components.resolveAttachPopoverEndPaddingDp
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
 import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
+import im.yunluo7.hikaria.ui.components.ChatBubbleWidthProfile
+import im.yunluo7.hikaria.ui.components.chatBubbleMaxWidth
 import im.yunluo7.hikaria.ui.components.computeMessageGrouping
 import im.yunluo7.hikaria.ui.components.drawSwipeBackEdgeShadow
 import im.yunluo7.hikaria.ui.components.rememberChatWallpaperStyle
@@ -6841,8 +6843,26 @@ internal fun MessageRow(
             Spacer(modifier = Modifier.width(6.dp))
         }
 
+        val hasOwnSideAvatar = (!message.isSelf && showSenderAvatarSlot) || (message.isSelf && showSelfAvatar)
+        val hasOwnSideSelection = multiSelectMode && !message.isSelf
+        val hasOppositeSelection = multiSelectMode && message.isSelf
+        val hasOppositePlusOne = showPlusOne && !multiSelectMode
+        val ownSideOccupiedDp = (if (hasOwnSideAvatar) 38f else 0f) +
+            (if (hasOwnSideSelection) 30f else 0f)
+        val oppositeSideOccupiedDp = (if (hasOppositeSelection) 30f else 0f) +
+            (if (hasOppositePlusOne) 34f else 0f)
+        val chatFontSizeSp = LocalChatFontSizeSp.current
+
         Column(
-            modifier = Modifier.weight(1f, fill = false).widthIn(max = 298.dp),
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .chatBubbleMaxWidth(
+                    profile = ChatBubbleWidthProfile.MOBILE,
+                    rowHorizontalPaddingDp = 12f,
+                    ownSideOccupiedDp = ownSideOccupiedDp,
+                    oppositeSideOccupiedDp = oppositeSideOccupiedDp,
+                    fontSizeSp = chatFontSizeSp,
+                ),
             horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
         ) {
             val bubbleSenderHeader = if (showSenderHeader) {

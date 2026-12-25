@@ -155,6 +155,9 @@ import im.yunluo7.hikaria.ui.components.MessageBubbleGrouping
 import im.yunluo7.hikaria.ui.components.buildGroupMuteMenuItems
 import im.yunluo7.hikaria.ui.components.CHAT_BUBBLE_TAIL_WIDTH_DP
 import im.yunluo7.hikaria.ui.components.ChatBubbleShape
+import im.yunluo7.hikaria.ui.components.ChatBubbleWidthPolicy
+import im.yunluo7.hikaria.ui.components.ChatBubbleWidthProfile
+import im.yunluo7.hikaria.ui.components.chatBubbleMaxWidth
 import im.yunluo7.hikaria.ui.components.computeMessageGrouping
 import im.yunluo7.hikaria.ui.components.chatPhotoShape
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
@@ -459,20 +462,33 @@ private fun BubbleStackedContentLayout(
     replyContent: (@Composable () -> Unit)?,
     bodyContent: (@Composable () -> Unit)?,
     timestampContent: (@Composable () -> Unit)?,
+    buttonsContent: (@Composable () -> Unit)? = null,
+    defaultButtonsMaxWidth: Dp = 360.dp,
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val timeGapPx = with(density) { 3.dp.roundToPx() }
+    val defaultButtonsMaxWidthPx = with(density) { defaultButtonsMaxWidth.roundToPx() }
     val hasHeader = headerContent != null
     val hasReply = replyContent != null
     val hasBody = bodyContent != null
+    val hasButtons = buttonsContent != null
     val hasTimestamp = timestampContent != null
-    val measurePolicy = remember(hasHeader, hasReply, hasBody, hasTimestamp, timeGapPx) {
+    val measurePolicy = remember(
+        hasHeader,
+        hasReply,
+        hasBody,
+        hasButtons,
+        hasTimestamp,
+        timeGapPx,
+        defaultButtonsMaxWidthPx,
+    ) {
         MeasurePolicy { measurables, constraints ->
             var cursor = 0
             val headerMeasurable = if (hasHeader) measurables[cursor++] else null
             val replyMeasurable = if (hasReply) measurables[cursor++] else null
             val bodyMeasurable = if (hasBody) measurables[cursor++] else null
+            val buttonsMeasurable = if (hasButtons) measurables[cursor++] else null
             val timeMeasurable = if (hasTimestamp) measurables[cursor] else null
 
             val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
@@ -485,12 +501,24 @@ private fun BubbleStackedContentLayout(
             val timeW = timePlaceable?.width ?: 0
             val replyNaturalW = replyMeasurable?.maxIntrinsicWidth(constraints.maxHeight)
                 ?.coerceAtMost(constraints.maxWidth) ?: 0
-            val finalWidth = computeBubbleStretchedWidth(
+            val contentWidth = computeBubbleStretchedWidth(
                 baseWidth = maxOf(headerW, bodyW, timeW),
                 replyNaturalWidth = replyNaturalW,
                 minWidth = constraints.minWidth,
                 maxWidth = constraints.maxWidth,
             )
+            val buttonsPlaceable = buttonsMeasurable?.let { measurable ->
+                val buttonsMaxW = maxOf(
+                    contentWidth,
+                    minOf(constraints.maxWidth, defaultButtonsMaxWidthPx),
+                ).coerceIn(constraints.minWidth, constraints.maxWidth)
+                val buttonsMinW = contentWidth.coerceIn(0, buttonsMaxW)
+                measurable.measure(
+                    constraints.copy(minWidth = buttonsMinW, maxWidth = buttonsMaxW, minHeight = 0),
+                )
+            }
+            val finalWidth = maxOf(contentWidth, buttonsPlaceable?.width ?: 0)
+                .coerceIn(constraints.minWidth, constraints.maxWidth)
             val replyPlaceable = replyMeasurable?.measure(
                 constraints.copy(minWidth = finalWidth, maxWidth = finalWidth, minHeight = 0),
             )
@@ -498,8 +526,9 @@ private fun BubbleStackedContentLayout(
             val headerH = headerPlaceable?.height ?: 0
             val replyH = replyPlaceable?.height ?: 0
             val bodyH = bodyPlaceable?.height ?: 0
+            val buttonsH = buttonsPlaceable?.height ?: 0
             val timeSectionH = if (timePlaceable != null) timeGapPx + timePlaceable.height else 0
-            val finalHeight = (headerH + replyH + bodyH + timeSectionH)
+            val finalHeight = (headerH + replyH + bodyH + buttonsH + timeSectionH)
                 .coerceIn(constraints.minHeight, constraints.maxHeight)
 
             layout(finalWidth, finalHeight) {
@@ -513,6 +542,10 @@ private fun BubbleStackedContentLayout(
                     y += it.height
                 }
                 bodyPlaceable?.let {
+                    it.placeRelative(0, y)
+                    y += it.height
+                }
+                buttonsPlaceable?.let {
                     it.placeRelative(0, y)
                     y += it.height
                 }
@@ -534,6 +567,9 @@ private fun BubbleStackedContentLayout(
             }
             if (bodyContent != null) {
                 Column { bodyContent() }
+            }
+            if (buttonsContent != null) {
+                buttonsContent()
             }
             if (timestampContent != null) {
                 timestampContent()
@@ -1457,9 +1493,27 @@ fun DesktopMessageRow(
             Spacer(modifier = Modifier.width(6.dp))
         }
 
+        val hasOwnSideAvatar = (!message.isSelf && showLeftAvatarSlot) || showRightAvatar
+        val hasOwnSideSelection = selectionMode && !message.isSelf
+        val hasOppositeSelection = selectionMode && message.isSelf
+        val hasOppositePlusOne = showPlusOne && !selectionMode && onRepeatMessage != null
+        val ownSideOccupiedDp = (if (hasOwnSideAvatar) 38f else 0f) +
+            (if (hasOwnSideSelection) 28f else 0f)
+        val oppositeSideOccupiedDp = (if (hasOppositeSelection) 28f else 0f) +
+            (if (hasOppositePlusOne) 34f else 0f)
+        val chatFontSizeSp = LocalChatFontSizeSp.current
+
         Column(
             horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
-            modifier = Modifier.weight(1f, fill = false).widthIn(max = 298.dp),
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .chatBubbleMaxWidth(
+                    profile = ChatBubbleWidthProfile.DESKTOP,
+                    rowHorizontalPaddingDp = 10f,
+                    ownSideOccupiedDp = ownSideOccupiedDp,
+                    oppositeSideOccupiedDp = oppositeSideOccupiedDp,
+                    fontSizeSp = chatFontSizeSp,
+                ),
         ) {
             val openImageByFileIndex: (Int) -> Unit = { fileIdx ->
                 if (selectionMode) {
@@ -2308,7 +2362,11 @@ private fun DesktopMessageVisualContent(
             ) {
                 val hasHeader = senderHeader != null
                 val hasReply = resolvedReplyTo != null
-                val mediaCaptionMeasurePolicy = remember(hasHeader, hasReply) {
+                val hasSticker = message.files.indices.any { idx -> isEffectiveSticker(idx, message.files[idx]) }
+                val minMediaCaptionWidthPx = with(LocalDensity.current) {
+                    ChatBubbleWidthPolicy.MEDIA_CAPTION_MIN_WIDTH_DP.dp.roundToPx()
+                }
+                val mediaCaptionMeasurePolicy = remember(hasHeader, hasReply, hasSticker, minMediaCaptionWidthPx) {
                     MeasurePolicy { measurables, constraints ->
                         var cursor = 0
                         val headerMeasurable = if (hasHeader) measurables[cursor++] else null
@@ -2317,22 +2375,32 @@ private fun DesktopMessageVisualContent(
                         val captionMeasurable = measurables[cursor]
 
                         val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
-                        val headerPlaceable = headerMeasurable?.measure(looseConstraints)
                         val mediaPlaceable = mediaMeasurable.measure(looseConstraints)
-
-                        val headerW = headerPlaceable?.width ?: 0
                         val mediaW = mediaPlaceable.width
+                        val mediaBubbleMaxW = ChatBubbleWidthPolicy.computeMediaCaptionMaxWidthPx(
+                            mediaWidthPx = mediaW,
+                            maxBubbleContentWidthPx = constraints.maxWidth,
+                            minCaptionWidthPx = minMediaCaptionWidthPx,
+                            allowExpandBeyondMedia = hasSticker,
+                        )
+                        val mediaBoundConstraints = constraints.copy(
+                            minWidth = 0,
+                            maxWidth = mediaBubbleMaxW,
+                            minHeight = 0,
+                        )
+                        val headerPlaceable = headerMeasurable?.measure(mediaBoundConstraints)
+                        val headerW = headerPlaceable?.width ?: 0
                         val replyNaturalW = replyMeasurable?.maxIntrinsicWidth(constraints.maxHeight)
-                            ?.coerceAtMost(constraints.maxWidth) ?: 0
-                        val captionMinWidth = maxOf(headerW, replyNaturalW, mediaW).coerceIn(0, constraints.maxWidth)
+                            ?.coerceAtMost(mediaBubbleMaxW) ?: 0
+                        val captionMinWidth = maxOf(headerW, replyNaturalW, mediaW).coerceIn(0, mediaBubbleMaxW)
                         val captionPlaceable = captionMeasurable.measure(
-                            constraints.copy(minWidth = captionMinWidth, minHeight = 0),
+                            constraints.copy(minWidth = captionMinWidth, maxWidth = mediaBubbleMaxW, minHeight = 0),
                         )
                         val totalWidth = computeBubbleStretchedWidth(
                             baseWidth = maxOf(headerW, mediaW, captionPlaceable.width),
                             replyNaturalWidth = replyNaturalW,
-                            minWidth = constraints.minWidth,
-                            maxWidth = constraints.maxWidth,
+                            minWidth = constraints.minWidth.coerceAtMost(mediaBubbleMaxW),
+                            maxWidth = mediaBubbleMaxW,
                         )
                         val replyPlaceable = replyMeasurable?.measure(
                             constraints.copy(minWidth = totalWidth, maxWidth = totalWidth, minHeight = 0),
@@ -2351,7 +2419,8 @@ private fun DesktopMessageVisualContent(
                                 it.placeRelative(0, y)
                                 y += it.height
                             }
-                            mediaPlaceable.placeRelative(0, y)
+                            val mediaX = if (!hasSticker && totalWidth > mediaW) (totalWidth - mediaW) / 2 else 0
+                            mediaPlaceable.placeRelative(mediaX, y)
                             y += mediaPlaceable.height
                             captionPlaceable.placeRelative(0, y)
                         }
@@ -2385,7 +2454,6 @@ private fun DesktopMessageVisualContent(
                         }
 
                         Column {
-                            val hasSticker = message.files.indices.any { idx -> isEffectiveSticker(idx, message.files[idx]) }
                             if (hasSticker) {
                                 Column(
                                     modifier = Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp),
@@ -2799,7 +2867,7 @@ private fun DesktopMessageVisualContent(
                         },
                     )
                 } else {
-                    val hasBodyContent = attachmentsSlot != null || showTextBody || hasVisibleButtons
+                    val hasBodyContent = attachmentsSlot != null || showTextBody
                     val bodySlot: (@Composable () -> Unit)? = if (hasBodyContent) {
                         {
                             attachmentsSlot?.invoke()
@@ -2836,23 +2904,26 @@ private fun DesktopMessageVisualContent(
                                     )
                                 }
                             }
-
-                            if (hasVisibleButtons) {
-                                BotButtonGrid(
-                                    messageId = message.id,
-                                    rows = message.buttonRows,
-                                    fgColor = bubbleFg,
-                                    accentColor = liuli.brand,
-                                    selectionMode = selectionMode,
-                                    onClickButton = { btn ->
-                                        if (selectionMode) {
-                                            onToggleSelect()
-                                        } else {
-                                            onHandleActionUrl(btn.url)
-                                        }
-                                    },
-                                )
-                            }
+                        }
+                    } else {
+                        null
+                    }
+                    val buttonsSlot: (@Composable () -> Unit)? = if (hasVisibleButtons) {
+                        {
+                            BotButtonGrid(
+                                messageId = message.id,
+                                rows = message.buttonRows,
+                                fgColor = bubbleFg,
+                                accentColor = liuli.brand,
+                                selectionMode = selectionMode,
+                                onClickButton = { btn ->
+                                    if (selectionMode) {
+                                        onToggleSelect()
+                                    } else {
+                                        onHandleActionUrl(btn.url)
+                                    }
+                                },
+                            )
                         }
                     } else {
                         null
@@ -2861,6 +2932,7 @@ private fun DesktopMessageVisualContent(
                         headerContent = headerSlot,
                         replyContent = replySlot,
                         bodyContent = bodySlot,
+                        buttonsContent = buttonsSlot,
                         timestampContent = if (!isPureVoiceMessage) {
                             {
                                 BubbleTimestampRow(
@@ -4558,6 +4630,7 @@ private fun FileAttachmentCard(
     }
     Row(
         modifier = modifier
+            .widthIn(max = 340.dp)
             .fillMaxWidth()
             .clip(AttachmentCardShape)
             .background(bubbleFg.copy(alpha = 0.08f))
@@ -4660,6 +4733,7 @@ private fun ForwardMessageCard(
     }
     Column(
         modifier = Modifier
+            .widthIn(max = 360.dp)
             .fillMaxWidth()
             .padding(bottom = 4.dp)
             .clip(AttachmentCardShape)
@@ -4722,8 +4796,8 @@ private fun RichAppCard(
 
     Column(
         modifier = Modifier
+            .widthIn(min = 210.dp, max = 360.dp)
             .fillMaxWidth()
-            .widthIn(min = 210.dp)
             .padding(bottom = 4.dp)
             .clip(AttachmentCardShape)
             .background(fgColor.copy(alpha = 0.08f))

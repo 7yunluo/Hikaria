@@ -345,7 +345,6 @@ private fun MarkdownBlockColumn(
                 is MarkdownBlock.BlockQuote -> {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .height(IntrinsicSize.Min),
                     ) {
                         Box(
@@ -532,17 +531,17 @@ private fun MarkdownImageBlock(
         }
     }
     val boxModifier = Modifier
-        .widthIn(min = 120.dp, max = 260.dp)
+        .widthIn(min = 120.dp, max = 340.dp)
         .then(
             if (aspect != null) {
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(aspect)
-                    .heightIn(min = 56.dp, max = 280.dp)
+                    .heightIn(min = 56.dp, max = 300.dp)
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 96.dp, max = 240.dp)
+                    .heightIn(min = 96.dp, max = 260.dp)
             },
         )
         .clip(MarkdownImageShape)
@@ -565,7 +564,7 @@ private fun MarkdownImageBlock(
         )
 
     val imageCacheKey = remember(image.url) { MediaCacheKey.forUrl(image.url) }
-    val decodeMaxDimPx = with(LocalDensity.current) { 280.dp.roundToPx() }.coerceIn(256, 960)
+    val decodeMaxDimPx = with(LocalDensity.current) { 360.dp.roundToPx() }.coerceIn(256, 1080)
     Box(
         modifier = boxModifier,
         contentAlignment = Alignment.Center,
@@ -610,7 +609,6 @@ private fun MarkdownBulletListBlock(
         list.items.forEachIndexed { idx, item ->
             val marker = if (list.ordered) "${list.startNumber + idx}." else "•"
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
             ) {
                 Text(
@@ -815,10 +813,9 @@ private fun MarkdownTableBlock(
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
     val tableScrollState = rememberScrollState()
     val hasTableScroll by remember(tableScrollState) { derivedStateOf { tableScrollState.maxValue > 0 } }
-    Box(modifier = Modifier.fillMaxWidth()) {
+    Box {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
                 .horizontalScroll(tableScrollState)
                 .padding(bottom = if (hasTableScroll) 6.dp else 0.dp),
         ) {

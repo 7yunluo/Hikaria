@@ -262,7 +262,6 @@ private fun MarkdownBlockColumn(
                 is MarkdownBlock.BlockQuote -> {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
                             .height(IntrinsicSize.Min),
                     ) {
                         Box(
@@ -568,7 +567,6 @@ private fun MarkdownBulletListBlock(
         list.items.forEachIndexed { idx, item ->
             val marker = if (list.ordered) "${list.startNumber + idx}." else "•"
             Row(
-                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Top,
             ) {
                 Text(
@@ -793,7 +791,6 @@ private fun MarkdownTableBlock(
     val tableScrollState = rememberScrollState()
     Box(
         modifier = Modifier
-            .fillMaxWidth()
             .horizontalScrollbar(tableScrollState, compact = true)
             .horizontalScroll(tableScrollState),
     ) {
