@@ -1254,12 +1254,6 @@ fun MainScreen(store: AppStore) {
                             store = store,
                             insets = stableSystemInsets,
                             onBack = popSettingsPage,
-                            onOpenFontSettings = { settingsBackStack.add(SettingsDestination.Font) },
-                        )
-                        SettingsDestination.Font -> FontSettingsScreen(
-                            store = store,
-                            insets = stableSystemInsets,
-                            onBack = popSettingsPage,
                         )
                         SettingsDestination.Notifications -> NotificationSettingsScreen(
                             store = store,

@@ -70,7 +70,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
-import im.yunluo7.hikaria.data.AppFontSelection
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.BridgeEndpointLatencyBadge
 import im.yunluo7.hikaria.data.BridgeEndpointPolicy
@@ -159,7 +158,6 @@ sealed interface SettingsDestination {
     data object Bridge : SettingsDestination
     data object Chat : SettingsDestination
     data object Appearance : SettingsDestination
-    data object Font : SettingsDestination
     data object Notifications : SettingsDestination
     data object Features : SettingsDestination
     data object Storage : SettingsDestination
@@ -1739,10 +1737,10 @@ fun AppearanceSettingsScreen(
     store: AppStore,
     insets: WindowInsets,
     onBack: () -> Unit,
-    onOpenFontSettings: () -> Unit,
 ) {
     val prefs = store.prefsState
     val glassSupported = remember { isRuntimeShaderSupported() }
+    val fontPickerState = rememberAppearanceFontPickerState(store = store)
     var sliderScale by remember { mutableFloatStateOf(prefs.uiScale) }
     LaunchedEffect(prefs.uiScale) {
         sliderScale = prefs.uiScale
@@ -1902,28 +1900,16 @@ fun AppearanceSettingsScreen(
             }
         }
 
-        item(key = "app_font_group") {
-            SectionGroup(title = "应用字体") {
-                ArrowPreference(
-                    title = "字体选择与导入",
-                    summary = "支持选用手机系统字体，或从本地导入 .ttf / .otf / .ttc 字体文件",
-                    startAction = { SettingIcon(MiuixIcons.Edit) },
-                    endActions = { ValueText(prefs.appFont.effectiveDisplayName) },
-                    onClick = onOpenFontSettings,
-                )
-                if (!prefs.appFont.isSystemDefault) {
-                    GroupDivider()
-                    BasicComponent(
-                        title = "恢复系统默认字体",
-                        summary = "当前使用：${prefs.appFont.effectiveDisplayName}",
-                        startAction = { SettingIcon(MiuixIcons.Refresh) },
-                        endActions = { ValueText("还原") },
-                        onClick = { store.setAppFont(AppFontSelection.DEFAULT) },
-                    )
-                }
-            }
-        }
+        appearanceFontSettingsItems(
+            store = store,
+            state = fontPickerState,
+        )
     }
+
+    AppearanceFontDialogs(
+        store = store,
+        state = fontPickerState,
+    )
 }
 
 @Composable
