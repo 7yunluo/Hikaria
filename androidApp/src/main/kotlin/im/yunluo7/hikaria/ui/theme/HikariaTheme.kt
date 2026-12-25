@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -29,12 +30,16 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import im.yunluo7.hikaria.data.AndroidFontManager
+import im.yunluo7.hikaria.data.AppFontSelection
+import im.yunluo7.hikaria.data.AppFontSource
 import im.yunluo7.hikaria.data.DEFAULT_CHAT_FONT_SIZE_SP
 import im.yunluo7.hikaria.data.DEFAULT_UI_SCALE
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
@@ -47,8 +52,10 @@ import top.yukonga.miuix.kmp.shader.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.Colors
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.TextStyles
 import top.yukonga.miuix.kmp.theme.ThemeController
 import top.yukonga.miuix.kmp.theme.darkColorScheme
+import top.yukonga.miuix.kmp.theme.defaultTextStyles
 import top.yukonga.miuix.kmp.theme.lightColorScheme
 
 /** 当前是否启用液态玻璃（用户开启且设备支持 RuntimeShader）。 */
@@ -192,6 +199,8 @@ fun HikariaTheme(
     dropletAnimationEnabled: Boolean = true,
     uiScale: Float = DEFAULT_UI_SCALE,
     chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
+    appFont: AppFontSelection = AppFontSelection.DEFAULT,
+    onHealAppFont: ((AppFontSelection) -> Unit)? = null,
     showMessageSeconds: Boolean = true,
     chatTextDisplayOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(),
     loadOriginalImagesByDefault: Boolean = false,
@@ -200,6 +209,23 @@ fun HikariaTheme(
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
+    val resolvedFontFamily = remember(appFont, context) {
+        AndroidFontManager.resolveFontFamily(context, appFont)
+    }
+    var healedFontFamily by remember(appFont) { mutableStateOf<FontFamily?>(null) }
+    LaunchedEffect(appFont, resolvedFontFamily) {
+        if (appFont.source == AppFontSource.SYSTEM_FONT && resolvedFontFamily === FontFamily.Default) {
+            val healed = AndroidFontManager.healSelectionIfNeeded(context, appFont)
+            if (healed != null) {
+                healedFontFamily = AndroidFontManager.resolveFontFamily(context, healed)
+                onHealAppFont?.invoke(healed)
+            }
+        }
+    }
+    val effectiveFontFamily = healedFontFamily ?: resolvedFontFamily
+    val appTextStyles = remember(effectiveFontFamily) {
+        androidMiuixTextStyles(effectiveFontFamily)
+    }
     val baseDensity = LocalDensity.current
     val scaledDensity = remember(baseDensity, uiScale) {
         if (uiScale == 1f) {
@@ -230,7 +256,10 @@ fun HikariaTheme(
     }
 
     CompositionLocalProvider(LocalDensity provides scaledDensity) {
-        MiuixTheme(controller = themeController) {
+        MiuixTheme(
+            controller = themeController,
+            textStyles = appTextStyles,
+        ) {
             SystemBarAppearance(dark = dark, backgroundColor = miuixColors.background)
             val shaderSupported = remember { isRuntimeShaderSupported() }
             val liquidGlass = liquidGlassEnabled && shaderSupported
@@ -254,6 +283,7 @@ fun HikariaTheme(
                 LocalAnimationsActive provides isResumed,
                 LocalChatColors provides chatColors,
                 LocalChatFontSizeSp provides chatFontSizeSp,
+                LocalAppFontFamily provides effectiveFontFamily,
                 LocalShowMessageSeconds provides showMessageSeconds,
                 LocalChatTextDisplayOptions provides chatTextDisplayOptions,
                 LocalLoadOriginalImagesByDefault provides loadOriginalImagesByDefault,
@@ -264,6 +294,27 @@ fun HikariaTheme(
             }
         }
     }
+}
+
+internal fun androidMiuixTextStyles(fontFamily: FontFamily): TextStyles {
+    val base = defaultTextStyles()
+    if (fontFamily == FontFamily.Default) return base
+    return base.copy(
+        main = base.main.copy(fontFamily = fontFamily),
+        paragraph = base.paragraph.copy(fontFamily = fontFamily),
+        body1 = base.body1.copy(fontFamily = fontFamily),
+        body2 = base.body2.copy(fontFamily = fontFamily),
+        button = base.button.copy(fontFamily = fontFamily),
+        footnote1 = base.footnote1.copy(fontFamily = fontFamily),
+        footnote2 = base.footnote2.copy(fontFamily = fontFamily),
+        headline1 = base.headline1.copy(fontFamily = fontFamily),
+        headline2 = base.headline2.copy(fontFamily = fontFamily),
+        subtitle = base.subtitle.copy(fontFamily = fontFamily),
+        title1 = base.title1.copy(fontFamily = fontFamily),
+        title2 = base.title2.copy(fontFamily = fontFamily),
+        title3 = base.title3.copy(fontFamily = fontFamily),
+        title4 = base.title4.copy(fontFamily = fontFamily),
+    )
 }
 
 internal fun applyWindowSystemBarAppearance(

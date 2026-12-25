@@ -10727,6 +10727,10 @@ class AppStore(
         it.copy(chatFontSizeSp = sizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
     }
 
+    fun setAppFont(selection: AppFontSelection) = updatePrefs {
+        it.copy(appFont = selection)
+    }
+
     fun setUiScale(scale: Float) = updatePrefs {
         it.copy(uiScale = scale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE))
     }

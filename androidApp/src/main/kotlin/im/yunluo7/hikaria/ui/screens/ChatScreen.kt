@@ -4212,6 +4212,7 @@ fun ChatScreen(
 
         MessageEnterTransitionOverlay(
             controller = transitionController,
+            fontFamily = im.yunluo7.hikaria.ui.theme.LocalAppFontFamily.current,
             targetTextContent = { body, color ->
                 RichMessageText(displayBody = body, textColor = color)
             },

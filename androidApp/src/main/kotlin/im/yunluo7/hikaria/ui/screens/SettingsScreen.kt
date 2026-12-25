@@ -185,7 +185,16 @@ fun SettingsScreen(
         if (prefs.enterToSend) append(" · 回车发送")
         if (prefs.bridgeDraftSync) append(" · 草稿同步")
     }
-    val appearanceSummary = "${prefs.themeMode.label} · 缩放 ${(prefs.uiScale * 100f).roundToInt()}%"
+    val appearanceSummary = buildString {
+        append(prefs.themeMode.label)
+        append(" · 缩放 ")
+        append((prefs.uiScale * 100f).roundToInt())
+        append("%")
+        if (!prefs.appFont.isSystemDefault) {
+            append(" · ")
+            append(prefs.appFont.effectiveDisplayName)
+        }
+    }
     val notificationSummary = if (prefs.notificationsEnabled) {
         if (prefs.disableAtAll) "已开启 · 屏蔽 @全体" else "已开启"
     } else {

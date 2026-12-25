@@ -65,6 +65,7 @@ data class AppPreferencesState(
     val showSelfAvatarInChat: Boolean = false,
     val antiRecallEnabled: Boolean = false,
     val chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
+    val appFont: AppFontSelection = AppFontSelection.DEFAULT,
     val uiScale: Float = DEFAULT_UI_SCALE,
     val enterToSend: Boolean = false,
     val globalChatWallpaper: ChatWallpaper = ChatWallpaper(),
@@ -161,6 +162,7 @@ class AppPreferences(
         antiRecallEnabled = accountPrefs.getBoolean(KEY_ANTI_RECALL_ENABLED, false),
         chatFontSizeSp = globalPrefs.getFloat(KEY_CHAT_FONT_SIZE_SP, DEFAULT_CHAT_FONT_SIZE_SP)
             .coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP),
+        appFont = AppFontSelection.decode(globalPrefs.getString(KEY_APP_FONT, null)),
         uiScale = globalPrefs.getFloat(KEY_UI_SCALE, DEFAULT_UI_SCALE)
             .coerceIn(MIN_UI_SCALE, MAX_UI_SCALE),
         enterToSend = globalPrefs.getBoolean(KEY_ENTER_TO_SEND, false),
@@ -228,6 +230,7 @@ class AppPreferences(
         if (prev == null || prev.maxCacheSize != state.maxCacheSize) gEdit().putString(KEY_MAX_CACHE_SIZE, state.maxCacheSize.id)
         if (prev == null || prev.showSelfAvatarInChat != state.showSelfAvatarInChat) gEdit().putBoolean(KEY_SHOW_SELF_AVATAR_IN_CHAT, state.showSelfAvatarInChat)
         if (prev == null || prev.chatFontSizeSp != normFont) gEdit().putFloat(KEY_CHAT_FONT_SIZE_SP, normFont)
+        if (prev == null || prev.appFont != state.appFont) gEdit().putString(KEY_APP_FONT, state.appFont.toJson().toString())
         if (prev == null || prev.uiScale != normScale) gEdit().putFloat(KEY_UI_SCALE, normScale)
         if (prev == null || prev.enterToSend != state.enterToSend) gEdit().putBoolean(KEY_ENTER_TO_SEND, state.enterToSend)
         if (prev == null || prev.voicePlaybackSpeed != normVoiceSpeed) gEdit().putFloat(KEY_VOICE_PLAYBACK_SPEED, normVoiceSpeed)
@@ -422,6 +425,7 @@ class AppPreferences(
         private const val KEY_SHOW_SELF_AVATAR_IN_CHAT = "show_self_avatar_in_chat"
         private const val KEY_ANTI_RECALL_ENABLED = "anti_recall_enabled"
         private const val KEY_CHAT_FONT_SIZE_SP = "chat_font_size_sp"
+        private const val KEY_APP_FONT = "app_font"
         private const val KEY_UI_SCALE = "ui_scale"
         private const val KEY_ENTER_TO_SEND = "enter_to_send"
         private const val KEY_GLOBAL_CHAT_WALLPAPER = "global_chat_wallpaper"

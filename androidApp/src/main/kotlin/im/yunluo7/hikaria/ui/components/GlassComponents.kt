@@ -358,7 +358,7 @@ fun GlassSearchField(
         }
     }
     val field: @Composable (Color) -> Unit = { color ->
-        MiuixTheme(colors = fieldColors) {
+        MiuixTheme(colors = fieldColors, textStyles = MiuixTheme.textStyles) {
             InputField(
                 query = query,
                 onQueryChange = onQueryChange,

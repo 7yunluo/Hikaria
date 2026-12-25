@@ -146,6 +146,7 @@ import im.yunluo7.hikaria.ui.media.StaticOnlyCrossfadeTransitionFactory
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
+import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalCacheRevisionProvider
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
@@ -2899,11 +2900,13 @@ internal fun RichMessageText(
             }
         }
     }
-    val textStyle = remember(textColor, chatFontSizeSp, lineHeightSp) {
+    val appFontFamily = LocalAppFontFamily.current
+    val textStyle = remember(textColor, chatFontSizeSp, lineHeightSp, appFontFamily) {
         TextStyle(
             color = textColor,
             fontSize = chatFontSizeSp.sp,
             lineHeight = lineHeightSp.sp,
+            fontFamily = appFontFamily,
         )
     }
     BasicText(

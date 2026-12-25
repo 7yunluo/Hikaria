@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import im.yunluo7.hikaria.data.VoiceCallController
 import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
@@ -180,7 +181,11 @@ fun AndroidVoiceCallHost(
         } else {
             BasicText(
                 text = "二维码解析失败，请点击刷新",
-                style = TextStyle(color = Color(0xFFFFB4A9), fontSize = 13.sp),
+                style = TextStyle(
+                    color = Color(0xFFFFB4A9),
+                    fontSize = 13.sp,
+                    fontFamily = LocalAppFontFamily.current,
+                ),
                 modifier = Modifier.padding(horizontal = 12.dp),
             )
         }
@@ -378,7 +383,12 @@ fun AndroidVoiceCallHost(
                     ) {
                         BasicText(
                             text = "开启悬浮窗权限以支持切后台全局悬浮",
-                            style = TextStyle(color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                            style = TextStyle(
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = LocalAppFontFamily.current,
+                            ),
                         )
                     }
                 }

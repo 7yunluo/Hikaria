@@ -347,6 +347,7 @@ fun HikariaDesktopTheme(
                 LocalWallpaperAnalysis provides wallpaperAnalysis,
                 LocalEffectiveSeedArgb provides effectiveSeed,
                 LocalLiuliFontFamily provides customFontFamily,
+                LocalAppFontFamily provides customFontFamily,
                 LocalContextMenuRepresentation provides LiuliContextMenuRepresentation,
                 LocalScrollbarStyle provides scrollbarStyle,
             ) {

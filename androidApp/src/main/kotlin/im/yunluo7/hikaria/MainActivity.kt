@@ -83,6 +83,8 @@ class MainActivity : ComponentActivity() {
                 dropletAnimationEnabled = prefs.dropletAnimationEnabled,
                 uiScale = prefs.uiScale,
                 chatFontSizeSp = prefs.chatFontSizeSp,
+                appFont = prefs.appFont,
+                onHealAppFont = { healed -> store.setAppFont(healed) },
                 showMessageSeconds = prefs.showMessageSeconds,
                 chatTextDisplayOptions = prefs.chatTextDisplayOptions,
                 loadOriginalImagesByDefault = prefs.loadOriginalImagesByDefault,

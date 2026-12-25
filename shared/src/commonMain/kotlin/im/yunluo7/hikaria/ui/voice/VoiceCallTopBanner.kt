@@ -114,6 +114,7 @@ fun VoiceCallTopBanner(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     fontFeatureSettings = "tnum",
+                    fontFamily = im.yunluo7.hikaria.ui.theme.LocalAppFontFamily.current,
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

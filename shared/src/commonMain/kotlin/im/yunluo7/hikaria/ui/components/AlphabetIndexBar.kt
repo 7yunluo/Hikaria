@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.ContactAlphabetIndex
+import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import kotlin.math.roundToInt
 
 fun resolveIndexSlotFromOffset(
@@ -159,29 +160,33 @@ fun AlphabetIndexBar(
         } else {
             activeLetter
         }
+        val appFontFamily = LocalAppFontFamily.current
         val pillSize = (barWidth - 4.dp).coerceAtMost(slotHeightDp).coerceAtLeast(11.dp)
-        val activeSlotStyle = remember(colors.activeTextColor, letterFontSize) {
+        val activeSlotStyle = remember(colors.activeTextColor, letterFontSize, appFontFamily) {
             TextStyle(
                 color = colors.activeTextColor,
                 fontSize = letterFontSize,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
+                fontFamily = appFontFamily,
             )
         }
-        val availableSlotStyle = remember(colors.availableTextColor, letterFontSize) {
+        val availableSlotStyle = remember(colors.availableTextColor, letterFontSize, appFontFamily) {
             TextStyle(
                 color = colors.availableTextColor,
                 fontSize = letterFontSize,
                 fontWeight = FontWeight.SemiBold,
                 textAlign = TextAlign.Center,
+                fontFamily = appFontFamily,
             )
         }
-        val unavailableSlotStyle = remember(colors.unavailableTextColor, letterFontSize) {
+        val unavailableSlotStyle = remember(colors.unavailableTextColor, letterFontSize, appFontFamily) {
             TextStyle(
                 color = colors.unavailableTextColor,
                 fontSize = letterFontSize,
                 fontWeight = FontWeight.Normal,
                 textAlign = TextAlign.Center,
+                fontFamily = appFontFamily,
             )
         }
 
@@ -391,12 +396,14 @@ private fun AlphabetPreviewBubble(
     }
     if (!isVisible) return
 
-    val previewTextStyle = remember(colors.previewTextColor) {
+    val appFontFamily = LocalAppFontFamily.current
+    val previewTextStyle = remember(colors.previewTextColor, appFontFamily) {
         TextStyle(
             color = colors.previewTextColor,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
+            fontFamily = appFontFamily,
         )
     }
 

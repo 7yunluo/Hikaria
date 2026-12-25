@@ -398,13 +398,14 @@ fun ComposerAttachActionGrid(
 ) {
     val effectiveColumns = resolveAttachGridColumns(actions.size, columns)
     val rows = remember(actions, effectiveColumns) { actions.chunked(effectiveColumns) }
-    val labelStyle = remember(labelColor, labelFontSizeSp, fontFamily) {
+    val effectiveFontFamily = fontFamily ?: im.yunluo7.hikaria.ui.theme.LocalAppFontFamily.current
+    val labelStyle = remember(labelColor, labelFontSizeSp, effectiveFontFamily) {
         TextStyle(
             color = labelColor,
             fontSize = labelFontSizeSp.sp,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
-            fontFamily = fontFamily,
+            fontFamily = effectiveFontFamily,
         )
     }
 

@@ -78,6 +78,7 @@ import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import kotlinx.coroutines.delay
@@ -229,12 +230,14 @@ private fun MarkdownBlockColumn(
                             onLinkClick = linkClickForwarder,
                         )
                     }
-                    val headingStyle = remember(textColor, fontSize, lineHeight) {
+                    val appFontFamily = LocalAppFontFamily.current
+                    val headingStyle = remember(textColor, fontSize, lineHeight, appFontFamily) {
                         TextStyle(
                             color = textColor,
                             fontSize = fontSize,
                             lineHeight = lineHeight,
                             fontWeight = FontWeight.Bold,
+                            fontFamily = appFontFamily,
                         )
                     }
                     BasicText(
@@ -347,11 +350,13 @@ private fun MarkdownParagraphBlock(
 ) {
     val parts = remember(lines) { splitParagraphParts(lines) }
     val lineHeightSp = baseFontSizeSp * 1.42f
-    val paragraphStyle = remember(textColor, baseFontSizeSp, lineHeightSp) {
+    val appFontFamily = LocalAppFontFamily.current
+    val paragraphStyle = remember(textColor, baseFontSizeSp, lineHeightSp, appFontFamily) {
         TextStyle(
             color = textColor,
             fontSize = baseFontSizeSp.sp,
             lineHeight = lineHeightSp.sp,
+            fontFamily = appFontFamily,
         )
     }
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
@@ -695,11 +700,13 @@ private fun MarkdownDisplayMathBlock(
     val singleStyled = block.nodes.singleOrNull() as? MarkdownTexNode.Styled
     val pillBgColor = singleStyled?.backgroundColor?.let(::parseCssColor)
 
-    val mathTextStyle = remember(textColor, baseFontSizeSp) {
+    val appFontFamily = LocalAppFontFamily.current
+    val mathTextStyle = remember(textColor, baseFontSizeSp, appFontFamily) {
         TextStyle(
             color = textColor,
             fontSize = baseFontSizeSp.sp,
             lineHeight = (baseFontSizeSp * 1.35f).sp,
+            fontFamily = appFontFamily,
         )
     }
     if (pillBgColor != null) {
@@ -762,19 +769,22 @@ private fun MarkdownTableBlock(
     val headerBg = textColor.copy(alpha = 0.08f)
     val cellFontSize = (baseFontSizeSp * 0.9f).sp
     val cellLineHeight = (baseFontSizeSp * 1.3f).sp
-    val headerCellStyle = remember(textColor, cellFontSize, cellLineHeight) {
+    val appFontFamily = LocalAppFontFamily.current
+    val headerCellStyle = remember(textColor, cellFontSize, cellLineHeight, appFontFamily) {
         TextStyle(
             color = textColor,
             fontSize = cellFontSize,
             lineHeight = cellLineHeight,
             fontWeight = FontWeight.SemiBold,
+            fontFamily = appFontFamily,
         )
     }
-    val bodyCellStyle = remember(textColor, cellFontSize, cellLineHeight) {
+    val bodyCellStyle = remember(textColor, cellFontSize, cellLineHeight, appFontFamily) {
         TextStyle(
             color = textColor,
             fontSize = cellFontSize,
             lineHeight = cellLineHeight,
+            fontFamily = appFontFamily,
         )
     }
 

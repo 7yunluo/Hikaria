@@ -110,6 +110,7 @@ import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_BLUR_DP
 import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_TINT_ALPHA_DARK
 import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_TINT_ALPHA_LIGHT
 import im.yunluo7.hikaria.ui.components.glassFrostedRimBrush
+import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BadgedBox
 import top.yukonga.miuix.kmp.basic.Icon
@@ -845,11 +846,15 @@ private fun TabItemContent(
         label = "tabBadgeScale",
     )
 
+    val appFontFamily = LocalAppFontFamily.current
+    val badgeTextStyle = remember(appFontFamily) {
+        TabBadgeTextStyle.copy(fontFamily = appFontFamily)
+    }
     val textMeasurer = rememberTextMeasurer()
     val displayText = badgeText ?: lastNonEmptyText
-    val textLayout = remember(displayText, textMeasurer) {
+    val textLayout = remember(displayText, textMeasurer, badgeTextStyle) {
         if (displayText.isNotEmpty()) {
-            textMeasurer.measure(text = displayText, style = TabBadgeTextStyle, maxLines = 1)
+            textMeasurer.measure(text = displayText, style = badgeTextStyle, maxLines = 1)
         } else {
             null
         }

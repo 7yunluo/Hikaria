@@ -165,6 +165,7 @@ private fun PinnedVoiceCard(
             }
         }
 
+        val appFontFamily = im.yunluo7.hikaria.ui.theme.LocalAppFontFamily.current
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -175,6 +176,7 @@ private fun PinnedVoiceCard(
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
+                    fontFamily = appFontFamily,
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -209,6 +211,7 @@ private fun PinnedVoiceCard(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         fontFeatureSettings = "tnum",
+                        fontFamily = appFontFamily,
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -230,6 +233,7 @@ private fun PinnedVoiceCard(
                     color = actionTextColor,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
+                    fontFamily = appFontFamily,
                 ),
                 maxLines = 1,
             )

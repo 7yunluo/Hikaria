@@ -634,6 +634,7 @@ fun MessageEnterTransitionOverlay(
     sendIconContent: @Composable (tint: Color) -> Unit = {},
 ) {
     if (controller.activeTransitions.isEmpty()) return
+    val effectiveFontFamily = fontFamily ?: im.yunluo7.hikaria.ui.theme.LocalAppFontFamily.current
     val transitions = controller.activeTransitions.toList()
     val listTopY = controller.listTopY
     val clipShape = remember(listTopY) {
@@ -677,14 +678,14 @@ fun MessageEnterTransitionOverlay(
                     is ActiveMessageTransition.Text -> TextTransitionLayer(
                         controller = controller,
                         transition = transition,
-                        fontFamily = fontFamily,
+                        fontFamily = effectiveFontFamily,
                         targetTextContent = targetTextContent,
                         sendIconContent = sendIconContent,
                     )
                     is ActiveMessageTransition.Voice -> VoiceTransitionLayer(
                         controller = controller,
                         transition = transition,
-                        fontFamily = fontFamily,
+                        fontFamily = effectiveFontFamily,
                     )
                 }
             }
