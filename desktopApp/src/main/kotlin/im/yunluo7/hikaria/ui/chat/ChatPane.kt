@@ -120,6 +120,8 @@ import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.ScheduledMessageFormatter
+import im.yunluo7.hikaria.model.ScheduledMessageItem
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
@@ -1201,6 +1203,10 @@ fun WindowScope.ChatPane(
 
     var topOverlayHeightDp by remember(topSafeInsetDp) { mutableStateOf(topSafeInsetDp + 54.dp) }
     var bottomOverlayHeightDp by remember(bottomSafeInsetDp) { mutableStateOf(bottomSafeInsetDp + 66.dp) }
+    val scheduledMessagesForRoom by remember(store, room.roomId) {
+        derivedStateOf { store.scheduledMessagesFor(room.roomId) }
+    }
+    val editingScheduledMessageState = remember(room.roomId) { mutableStateOf<ScheduledMessageItem?>(null) }
     val stickerDropletState = rememberDropletAdhesionState(
         targetOpen = showStickerPanel,
         resetKey = Unit,
@@ -1474,7 +1480,10 @@ fun WindowScope.ChatPane(
                             alpha = p
                             translationY = 14.dp.toPx() * (1f - p) + panelShiftY
                         },
-                    contentPadding = PaddingValues(top = topOverlayHeightDp + 8.dp, bottom = settledListBottomPaddingDp + 10.dp),
+                    contentPadding = PaddingValues(
+                        top = topOverlayHeightDp + 8.dp + (if (scheduledMessagesForRoom.isNotEmpty()) 54.dp else 0.dp),
+                        bottom = settledListBottomPaddingDp + 10.dp,
+                    ),
                     verticalArrangement = Arrangement.Bottom,
                 ) {
                     item(key = "bottom_anchor", contentType = "bottom_anchor") {
@@ -1790,6 +1799,7 @@ fun WindowScope.ChatPane(
                 }
 
                 // 滚动时顶部居中悬浮日期胶囊（点击打开按日期跳转子界面）
+                val scheduledBannerOffsetDp = if (scheduledMessagesForRoom.isNotEmpty()) 54.dp else 0.dp
                 DesktopChatFloatingDateOverlay(
                     roomId = room.roomId,
                     listState = listState,
@@ -1805,7 +1815,7 @@ fun WindowScope.ChatPane(
                         .graphicsLayer {
                             alpha = messageFocusController.unfocusedAlpha(0.32f)
                         }
-                        .padding(top = topOverlayHeightDp + 10.dp),
+                        .padding(top = topOverlayHeightDp + scheduledBannerOffsetDp + 10.dp),
                 )
 
                 // 顶部未读定位横幅与 @提及 跳转横幅
@@ -1829,7 +1839,7 @@ fun WindowScope.ChatPane(
                         .graphicsLayer {
                             alpha = messageFocusController.unfocusedAlpha(0.32f)
                         }
-                        .padding(top = topOverlayHeightDp + 10.dp, end = 16.dp),
+                        .padding(top = topOverlayHeightDp + scheduledBannerOffsetDp + 10.dp, end = 16.dp),
                 )
 
                 // 右下角回底 / 返回跳转浮钮
@@ -2055,6 +2065,25 @@ fun WindowScope.ChatPane(
                             onClose = onCloseSessionSearchCallback,
                         )
 
+                        ComposerDropletVisibility(
+                            visible = scheduledMessagesForRoom.isNotEmpty(),
+                            resetKey = room.roomId,
+                            style = ComposerDropletStyle.CAPSULE,
+                            direction = DropletExpandDirection.DOWN,
+                            pivotX = 0.5f,
+                            enableBridge = false,
+                            panelCornerRadius = 14.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            DesktopScheduledMessagesTopBanner(
+                                roomId = room.roomId,
+                                items = scheduledMessagesForRoom,
+                                onSendNow = { item -> store.sendScheduledMessageNow(item.id, item.roomId) },
+                                onEdit = { item -> editingScheduledMessageState.value = item },
+                                onCancel = { item -> store.cancelScheduledMessage(item.id, item.roomId) },
+                            )
+                        }
+
                         ChatVoicePlaybackTopBarHost(
                             roomId = room.roomId,
                             store = store,
@@ -2115,7 +2144,7 @@ fun WindowScope.ChatPane(
                             externalDropTextRequest = externalDropTextRequest,
                             onConsumeExternalDropText = onConsumeExternalDropText,
                             focusComposerRequest = focusComposerRequest,
-                            canAutoFocusComposer = canAutoFocusComposer,
+                            canAutoFocusComposer = canAutoFocusComposer && editingScheduledMessageState.value == null,
                             pendingScreenshotMessagesState = pendingScreenshotMessagesState,
                             pendingDeleteMessagesState = pendingDeleteMessagesState,
                             menuAnchorState = menuAnchorState,
@@ -2210,6 +2239,27 @@ fun WindowScope.ChatPane(
                 onMentionMember = onMentionMemberFromRow,
                 onOpenVideoViewer = currentOnOpenVideoViewer,
                 onOpenForwardTargets = currentOnOpenForwardTargets,
+            )
+        }
+
+        editingScheduledMessageState.value?.let { editing ->
+            val canEditText = isDesktopScheduledItemTextEditable(editing)
+            DesktopScheduleSendDialog(
+                title = "修改定时消息",
+                confirmLabel = "保存修改",
+                previewText = if (!canEditText) ScheduledMessageFormatter.formatPreviewText(editing) else null,
+                initialScheduledAtMs = editing.scheduledAt,
+                editableContent = if (canEditText) editing.content else null,
+                allowEmptyContent = editing.mediaSummary != null,
+                onDismiss = { editingScheduledMessageState.value = null },
+                onConfirm = { newScheduledAtMs, editedText ->
+                    editingScheduledMessageState.value = null
+                    store.updateScheduledMessage(
+                        id = editing.id,
+                        scheduledAt = newScheduledAtMs,
+                        content = if (canEditText) editedText else null,
+                    )
+                },
             )
         }
 

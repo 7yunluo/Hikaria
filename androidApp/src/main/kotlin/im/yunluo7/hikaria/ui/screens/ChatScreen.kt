@@ -257,6 +257,8 @@ import im.yunluo7.hikaria.ui.animation.isFreshOutgoingMessage
 import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
 import im.yunluo7.hikaria.ui.animation.rememberMessageBottomEnterModifier
 import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.model.ScheduledMessageFormatter
+import im.yunluo7.hikaria.model.ScheduledMessageItem
 import im.yunluo7.hikaria.model.SearchTimeRange
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.model.SenderBadge
@@ -600,9 +602,18 @@ fun ChatScreen(
     val showGroupVoiceBanner = store.supportsVoiceCall && room.isGroup && (ongoingGroupVoice != null || joinedThisGroupVoice)
     var showGroupVoiceEntrySheet by remember(room.roomId) { mutableStateOf(false) }
 
+    val scheduledMessages by remember(store, room.roomId) {
+        derivedStateOf { store.scheduledMessagesFor(room.roomId) }
+    }
+    val showScheduledBanner = scheduledMessages.isNotEmpty()
+    var showScheduleSendDialog by remember(room.roomId) { mutableStateOf(false) }
+    var scheduleDialogIsVoice by remember(room.roomId) { mutableStateOf(false) }
+    var editingScheduledMessage by remember(room.roomId) { mutableStateOf<ScheduledMessageItem?>(null) }
+
     val topBarInsetPadding = insets.only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
     val listTopPadding = (if (showTopBar) topBarInsetPadding + 68.dp else externalTopPadding + 8.dp) +
         (if (showGroupVoiceBanner) 56.dp else 0.dp) +
+        (if (showScheduledBanner) 54.dp else 0.dp) +
         (if (showVoicePlayerBar) 44.dp else 0.dp)
 
     val allMessages = remember(store, room.roomId) {
@@ -3559,6 +3570,28 @@ fun ChatScreen(
             }
 
             AnimatedVisibility(
+                visible = showScheduledBanner,
+                enter = fadeIn() + slideInVertically { -it / 2 },
+                exit = fadeOut() + slideOutVertically { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(3f)
+                    .padding(
+                        top = (if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp) +
+                            if (showGroupVoiceBanner) 56.dp else 0.dp,
+                    ),
+            ) {
+                ScheduledMessagesTopBanner(
+                    roomId = room.roomId,
+                    items = scheduledMessages,
+                    backdrop = backdrop,
+                    onSendNow = { item -> store.sendScheduledMessageNow(item.id, item.roomId) },
+                    onEdit = { item -> editingScheduledMessage = item },
+                    onCancel = { item -> store.cancelScheduledMessage(item.id, item.roomId) },
+                )
+            }
+
+            AnimatedVisibility(
                 visible = showVoicePlayerBar,
                 enter = fadeIn() + slideInVertically { -it / 2 },
                 exit = fadeOut() + slideOutVertically { -it / 2 },
@@ -3566,7 +3599,8 @@ fun ChatScreen(
                     .align(Alignment.TopCenter)
                     .padding(
                         top = (if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp) +
-                            if (showGroupVoiceBanner) 56.dp else 0.dp,
+                            (if (showGroupVoiceBanner) 56.dp else 0.dp) +
+                            if (showScheduledBanner) 54.dp else 0.dp,
                     ),
             ) {
                 VoicePlaybackTopBar(
@@ -3610,6 +3644,7 @@ fun ChatScreen(
                     .padding(
                         top = (if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp) +
                             (if (showGroupVoiceBanner) 56.dp else 0.dp) +
+                            (if (showScheduledBanner) 54.dp else 0.dp) +
                             if (showVoicePlayerBar) 48.dp else 0.dp,
                     ),
             )
@@ -4097,6 +4132,20 @@ fun ChatScreen(
                         localStickerFolderLauncher.launch(null)
                     },
                     onSend = dispatchComposerSend,
+                    onLongPressSend = {
+                        val isVoiceMode = voiceRecorder.mode == VoiceRecordingMode.LOCKED ||
+                            voiceRecorder.mode == VoiceRecordingMode.PAUSED_PREVIEW
+                        val hasTextOrMedia = pendingComposerMedia.isNotEmpty() || store.draftFor(room.roomId).isNotBlank()
+                        if (!isVoiceMode && !hasTextOrMedia) return@ChatComposer
+                        if (!store.isBridgeConnected) {
+                            Toast.makeText(context, "Bifröst 未连接，无法定时发送", Toast.LENGTH_SHORT).show()
+                        } else if (!store.supportsBridgeScheduledMessages) {
+                            Toast.makeText(context, "当前 Bifröst 服务端暂不支持定时发送，请更新 Bridge", Toast.LENGTH_SHORT).show()
+                        } else {
+                            scheduleDialogIsVoice = isVoiceMode
+                            showScheduleSendDialog = true
+                        }
+                    },
                     pendingAttachments = pendingComposerMedia,
                     sendOriginalImages = sendOriginalImages,
                     sendOriginalVideos = sendOriginalVideos,
@@ -4318,6 +4367,135 @@ fun ChatScreen(
                     pendingComposerMedia = filtered
                 }
             }
+        }
+
+        if (showScheduleSendDialog) {
+            val draftPreview = remember(scheduleDialogIsVoice, pendingComposerMedia, room.roomId) {
+                if (scheduleDialogIsVoice) {
+                    "[语音消息]"
+                } else {
+                    val draft = store.draftFor(room.roomId).trim()
+                    val imgCount = pendingComposerMedia.count { !it.isVideo }
+                    val vidCount = pendingComposerMedia.count { it.isVideo }
+                    val prefix = buildString {
+                        if (imgCount > 0) append(if (imgCount > 1) "[${imgCount} 张图片]" else "[图片]")
+                        if (vidCount > 0) {
+                            if (isNotEmpty()) append(" ")
+                            append(if (vidCount > 1) "[${vidCount} 个视频]" else "[视频]")
+                        }
+                    }
+                    when {
+                        prefix.isNotEmpty() && draft.isNotEmpty() -> "$prefix $draft"
+                        prefix.isNotEmpty() -> prefix
+                        else -> draft
+                    }
+                }
+            }
+            ScheduleSendTimeDialog(
+                title = "定时发送",
+                confirmLabel = "定时发送",
+                previewText = draftPreview.ifBlank { null },
+                onDismiss = { showScheduleSendDialog = false },
+                onConfirm = { scheduledAtMs, _ ->
+                    showScheduleSendDialog = false
+                    if (scheduleDialogIsVoice) {
+                        if (voicePlayer.isPreviewMode) voicePlayer.stop()
+                        scope.launch {
+                            voiceRecorder.finishForSendSuspend()
+                                .onSuccess { payload ->
+                                    store.scheduleAudioMessage(
+                                        roomId = room.roomId,
+                                        audioBytes = payload.wavBytes,
+                                        mimeType = payload.mimeType,
+                                        scheduledAt = scheduledAtMs,
+                                    )
+                                }
+                                .onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "录音失败", Toast.LENGTH_SHORT).show()
+                                }
+                        }
+                    } else if (pendingComposerMedia.isNotEmpty()) {
+                        val items = pendingComposerMedia
+                        val useOrigImg = sendOriginalImages
+                        val useOrigVid = sendOriginalVideos
+                        val images = items.filter { !it.isVideo }
+                        val videos = items.filter { it.isVideo }
+                        val unusedSources = images.mapNotNull { it.unusedSourceCleanupFile() }
+                        if (unusedSources.isNotEmpty()) {
+                            scope.launch(Dispatchers.IO) {
+                                unusedSources.forEach { runCatching { it.delete() } }
+                            }
+                        }
+                        val cleanCaption = store.draftFor(room.roomId).trim()
+                        val activeMentions = filterActiveMentions(cleanCaption, pendingMentionsState.value)
+                        pendingComposerMedia = emptyList()
+                        sendOriginalImages = false
+                        sendOriginalVideos = false
+                        showMediaPreviewDialog = false
+                        initialPreviewEditorTab = null
+                        if (cleanCaption.isNotEmpty()) {
+                            pendingMentions = emptyList()
+                        }
+                        var remainingCaption = cleanCaption
+                        if (images.isNotEmpty()) {
+                            store.scheduleImageUris(
+                                roomId = room.roomId,
+                                uris = images.map { it.uri },
+                                scheduledAt = scheduledAtMs,
+                                caption = remainingCaption,
+                                mentions = activeMentions,
+                                cleanupFiles = images.map { it.activeUriCleanupFile() },
+                                sendOriginal = useOrigImg,
+                            )
+                            remainingCaption = ""
+                        }
+                        if (videos.isNotEmpty()) {
+                            store.scheduleVideoUris(
+                                roomId = room.roomId,
+                                uris = videos.map { it.uri },
+                                scheduledAt = scheduledAtMs + images.size * 500L,
+                                caption = remainingCaption,
+                                mentions = if (remainingCaption.isNotEmpty()) activeMentions else emptyList(),
+                                sendOriginal = useOrigVid,
+                            )
+                        }
+                    } else {
+                        val currentDraft = store.draftFor(room.roomId)
+                        val activeMentions = filterActiveMentions(currentDraft, pendingMentionsState.value)
+                        store.scheduleTextMessage(
+                            roomId = room.roomId,
+                            rawContent = currentDraft,
+                            scheduledAt = scheduledAtMs,
+                            mentions = activeMentions,
+                        ) { res ->
+                            if (res.isSuccess) {
+                                pendingMentions = emptyList()
+                            }
+                        }
+                    }
+                },
+            )
+        }
+
+        editingScheduledMessage?.let { editing ->
+            val canEditText = isScheduledItemTextEditable(editing)
+            ScheduleSendTimeDialog(
+                title = "修改定时消息",
+                confirmLabel = "保存修改",
+                previewText = if (!canEditText) ScheduledMessageFormatter.formatPreviewText(editing) else null,
+                initialScheduledAtMs = editing.scheduledAt,
+                editableContent = if (canEditText) editing.content else null,
+                allowEmptyContent = editing.mediaSummary != null,
+                onDismiss = { editingScheduledMessage = null },
+                onConfirm = { newScheduledAtMs, editedText ->
+                    editingScheduledMessage = null
+                    store.updateScheduledMessage(
+                        id = editing.id,
+                        scheduledAt = newScheduledAtMs,
+                        content = if (canEditText) editedText else null,
+                    )
+                },
+            )
         }
 
         if (showInAppImagePicker) {
@@ -7506,6 +7684,7 @@ private fun ChatComposer(
     onRequestImportLocalZip: (String?, String?) -> Unit,
     onRequestImportLocalFolder: (String?, String?) -> Unit,
     onSend: () -> Unit,
+    onLongPressSend: () -> Unit = {},
     pendingAttachments: List<PendingMediaPreviewItem> = emptyList(),
     sendOriginalImages: Boolean = false,
     sendOriginalVideos: Boolean = false,
@@ -7716,6 +7895,7 @@ private fun ChatComposer(
                 transitionController = transitionController,
                 onDraftChange = onDraftChange,
                 onSend = onSend,
+                onLongPressSend = onLongPressSend,
                 onSendVoiceRecord = onSendVoiceRecord,
                 onToggleStickerPanel = onToggleStickerPanel,
                 onToggleAttachPanel = onToggleAttachPanel,
@@ -9019,6 +9199,7 @@ private fun ComposerHoldMicOverlaySlot(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ComposerSendActionButton(
     store: AppStore,
@@ -9030,7 +9211,9 @@ private fun ComposerSendActionButton(
     voicePlayer: VoicePlayerController,
     onSendVoiceRecord: () -> Unit,
     onSend: () -> Unit,
+    onLongPressSend: () -> Unit,
 ) {
+    val haptics = LocalHapticFeedback.current
     val hasDraft by remember(store, roomId) {
         derivedStateOf { store.draftFor(roomId).isNotBlank() }
     }
@@ -9049,7 +9232,7 @@ private fun ComposerSendActionButton(
                 },
             )
             .clip(CircleShape)
-            .clickable(
+            .combinedClickable(
                 enabled = sendEnabled,
                 onClick = {
                     if (isVoiceSend) {
@@ -9058,6 +9241,10 @@ private fun ComposerSendActionButton(
                     } else {
                         onSend()
                     }
+                },
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPressSend()
                 },
             ),
         contentAlignment = Alignment.Center,
@@ -9092,6 +9279,7 @@ private fun ComposerInputRowSection(
     transitionController: MessageEnterTransitionController,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
+    onLongPressSend: () -> Unit,
     onSendVoiceRecord: () -> Unit,
     onToggleStickerPanel: () -> Unit,
     onToggleAttachPanel: () -> Unit,
@@ -9377,6 +9565,7 @@ private fun ComposerInputRowSection(
                 voicePlayer = voicePlayer,
                 onSendVoiceRecord = onSendVoiceRecord,
                 onSend = onSend,
+                onLongPressSend = onLongPressSend,
             )
         }
     }

@@ -53,6 +53,10 @@ import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomHistoryFetchProgress
 import im.yunluo7.hikaria.model.RoomNotifyMode
+import im.yunluo7.hikaria.model.ScheduledMessageCodec
+import im.yunluo7.hikaria.model.ScheduledMessageFormatter
+import im.yunluo7.hikaria.model.ScheduledMessageItem
+import im.yunluo7.hikaria.model.ScheduledMessagesUpdateEvent
 import im.yunluo7.hikaria.model.SelfProfile
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.model.SliderCaptchaChallenge
@@ -514,6 +518,17 @@ class AppStore(
 
     var supportsBridgeDraftSync by mutableStateOf(false)
         private set
+
+    var supportsBridgeScheduledMessages by mutableStateOf(false)
+        private set
+
+    var scheduledMessagesByRoom by mutableStateOf<Map<Long, List<ScheduledMessageItem>>>(emptyMap())
+        private set
+
+    private var scheduledMessagesRefreshJob: Job? = null
+
+    fun scheduledMessagesFor(roomId: Long): List<ScheduledMessageItem> =
+        scheduledMessagesByRoom[roomId].orEmpty()
 
     var supportsVoiceCall by mutableStateOf(false)
         private set
@@ -1267,12 +1282,16 @@ class AppStore(
                     }
                     supportsBridgeStickerSync = bridgeClient.supportsStickerSync
                     supportsBridgeDraftSync = bridgeClient.supportsDraftSync
+                    supportsBridgeScheduledMessages = bridgeClient.supportsScheduledMessages
                     supportsBridgeHistorySyncProgress = bridgeClient.supportsHistorySyncProgressCapability
                     if (prefsState.bridgeStickerSync && supportsBridgeStickerSync) {
                         scheduleStickerSync(300L)
                     }
                     if (prefsState.bridgeDraftSync && supportsBridgeDraftSync) {
                         scheduleDraftReconcile(200L)
+                    }
+                    if (supportsBridgeScheduledMessages) {
+                        refreshScheduledMessages()
                     }
                     refreshContactsFromBridge()
                     refreshSystemRequests()
@@ -1640,6 +1659,17 @@ class AppStore(
                     supportsBridgeDraftSync = supported
                 }
 
+                override fun onScheduledMessagesCapabilityChanged(supported: Boolean) = onMain {
+                    supportsBridgeScheduledMessages = supported
+                    if (supported) {
+                        refreshScheduledMessages()
+                    }
+                }
+
+                override fun onScheduledMessagesUpdated(event: ScheduledMessagesUpdateEvent) = onMain {
+                    scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(scheduledMessagesByRoom, event)
+                }
+
                 override fun onHistorySyncCapabilityChanged(supported: Boolean) = onMain {
                     supportsBridgeHistorySyncProgress = supported
                 }
@@ -1719,7 +1749,10 @@ class AppStore(
                     isReLoggingInQq = false
                     supportsBridgeStickerSync = false
                     supportsBridgeDraftSync = false
+                    supportsBridgeScheduledMessages = false
                     supportsBridgeHistorySyncProgress = false
+                    scheduledMessagesRefreshJob?.cancel()
+                    scheduledMessagesRefreshJob = null
                     stickerSyncDebounceJob?.cancel()
                     stickerSyncDebounceJob = null
                     draftSyncReconcileJob?.cancel()
@@ -2244,6 +2277,10 @@ class AppStore(
         bridgeDisableIdLogin = null
         clearAllPendingNotifies()
         clearAllCloudHistoryFetches()
+        supportsBridgeScheduledMessages = false
+        scheduledMessagesRefreshJob?.cancel()
+        scheduledMessagesRefreshJob = null
+        scheduledMessagesByRoom = emptyMap()
         supportsBridgeHistorySyncProgress = false
         bridgeClient.disconnect()
         sessionState = BridgeSessionState.Disconnected
@@ -4490,6 +4527,518 @@ class AppStore(
         rawContent: String,
         mentions: List<AtMention> = emptyList(),
     ): Boolean = sendMessageReturningPendingId(roomId, rawContent, mentions) != null
+
+    fun refreshScheduledMessages(roomId: Long? = null) {
+        if (!bridgeClient.isConnected || !supportsBridgeScheduledMessages) return
+        scheduledMessagesRefreshJob?.cancel()
+        scheduledMessagesRefreshJob = ioScope.launch {
+            bridgeClient.fetchScheduledMessages(roomId).onSuccess { snapshot ->
+                onMain {
+                    if (roomId != null && roomId != 0L) {
+                        val next = LinkedHashMap(scheduledMessagesByRoom)
+                        if (snapshot.items.isEmpty()) {
+                            next.remove(roomId)
+                        } else {
+                            next[roomId] = snapshot.items
+                        }
+                        scheduledMessagesByRoom = next
+                    } else {
+                        scheduledMessagesByRoom = ScheduledMessageCodec.groupByRoomSorted(snapshot.items)
+                    }
+                }
+            }
+        }
+    }
+
+    fun scheduleTextMessage(
+        roomId: Long,
+        rawContent: String,
+        scheduledAt: Long,
+        mentions: List<AtMention> = emptyList(),
+        onResult: ((Result<ScheduledMessageItem>) -> Unit)? = null,
+    ) {
+        val text = rawContent.trim()
+        if (text.isEmpty()) {
+            onResult?.invoke(Result.failure(IllegalArgumentException("消息内容不能为空")))
+            return
+        }
+        if (!bridgeClient.isConnected) {
+            emitToast("Bifröst 未连接，无法定时发送")
+            onResult?.invoke(Result.failure(IllegalStateException("Bifröst 未连接")))
+            return
+        }
+        if (!supportsBridgeScheduledMessages) {
+            emitToast("当前 Bifröst 服务端暂不支持定时发送，请更新 Bridge")
+            onResult?.invoke(Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持定时发送")))
+            return
+        }
+        val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
+        val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
+
+        ioScope.launch {
+            val res = bridgeClient.scheduleTextMessage(
+                roomId = roomId,
+                scheduledAt = scheduledAt,
+                content = text,
+                replyTo = replyMsg,
+                atMentions = activeMentions,
+            )
+            onMain {
+                res.onSuccess { item ->
+                    scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(
+                        scheduledMessagesByRoom,
+                        ScheduledMessagesUpdateEvent.Upsert(revision = 0L, item = item),
+                    )
+                    replyingTo = null
+                    clearDraftAfterSend(roomId, clearText = true, clearReply = true)
+                    emitToast("已定时于 ${ScheduledMessageFormatter.formatScheduledTime(item.scheduledAt)} 发送")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "定时发送设置失败")
+                }
+                onResult?.invoke(res)
+            }
+        }
+    }
+
+    fun scheduleImageFiles(
+        roomId: Long,
+        files: List<File>,
+        scheduledAt: Long,
+        caption: String = "",
+        mentions: List<AtMention> = emptyList(),
+        cleanupFiles: List<File?> = emptyList(),
+        sendOriginal: Boolean = false,
+        onDone: ((Boolean) -> Unit)? = null,
+    ) {
+        if (files.isEmpty()) {
+            cleanupFiles.forEach { it?.delete() }
+            onDone?.invoke(false)
+            return
+        }
+        if (!bridgeClient.isConnected) {
+            cleanupFiles.forEach { it?.delete() }
+            emitToast("Bifröst 未连接，无法定时发送图片")
+            onDone?.invoke(false)
+            return
+        }
+        if (!supportsBridgeScheduledMessages) {
+            cleanupFiles.forEach { it?.delete() }
+            emitToast("当前 Bifröst 服务端暂不支持定时发送，请更新 Bridge")
+            onDone?.invoke(false)
+            return
+        }
+        val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
+        val trimmedCaption = caption.trim()
+        val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
+        val customSummary = prefsState.effectiveCustomMessageSummary
+
+        ioScope.launch {
+            var successCount = 0
+            var firstError: String? = null
+            var lastScheduledAt = scheduledAt
+            files.forEachIndexed { idx, file ->
+                val cleanupFile = cleanupFiles.getOrNull(idx)
+                val rawBytes = try {
+                    runCatching { file.readBytes() }.getOrNull()
+                } finally {
+                    cleanupFile?.delete()
+                }
+                if (rawBytes == null || rawBytes.isEmpty()) {
+                    if (firstError == null) firstError = "无法读取图片内容"
+                    return@forEachIndexed
+                }
+                val initialMime = DesktopPlatform.guessMimeType(file).ifBlank { "image/jpeg" }
+                val overOriginalLimit = sendOriginal && rawBytes.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
+                val effectiveSendOriginal = sendOriginal && !overOriginalLimit
+                val prepared = DesktopImageProcessor.prepare(
+                    rawBytes = rawBytes,
+                    mimeType = initialMime,
+                    sendOriginal = effectiveSendOriginal,
+                )
+                val itemCaption = if (idx == 0) trimmedCaption else ""
+                val itemMentions = if (itemCaption.isNotEmpty()) activeMentions else emptyList()
+                val itemReply = if (idx == 0) replyMsg else null
+                val res = bridgeClient.scheduleImageMessage(
+                    roomId = roomId,
+                    scheduledAt = scheduledAt + idx * 500L,
+                    imageBytes = prepared.bytes,
+                    mimeType = prepared.mimeType,
+                    caption = itemCaption,
+                    replyTo = itemReply,
+                    atMentions = itemMentions,
+                    imageSummary = customSummary,
+                    original = effectiveSendOriginal,
+                )
+                res.onSuccess { item ->
+                    successCount += 1
+                    lastScheduledAt = item.scheduledAt
+                    onMain {
+                        scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(
+                            scheduledMessagesByRoom,
+                            ScheduledMessagesUpdateEvent.Upsert(revision = 0L, item = item),
+                        )
+                    }
+                }.onFailure { err ->
+                    if (firstError == null) firstError = err.message ?: "定时发送图片失败"
+                }
+            }
+            onMain {
+                if (successCount > 0) {
+                    replyingTo = null
+                    clearDraftAfterSend(roomId, clearText = trimmedCaption.isNotEmpty(), clearReply = true)
+                    val label = ScheduledMessageFormatter.formatScheduledTime(lastScheduledAt)
+                    emitToast(
+                        if (successCount == files.size) "已定时于 $label 发送"
+                        else "已定时 $successCount/${files.size} 张图片：${firstError.orEmpty()}",
+                    )
+                    onDone?.invoke(true)
+                } else {
+                    emitToast(firstError ?: "定时发送图片失败")
+                    onDone?.invoke(false)
+                }
+            }
+        }
+    }
+
+    fun scheduleVideoFiles(
+        roomId: Long,
+        files: List<File>,
+        scheduledAt: Long,
+        caption: String = "",
+        mentions: List<AtMention> = emptyList(),
+        sendOriginal: Boolean = false,
+        displayNames: List<String?> = emptyList(),
+        onDone: ((Boolean) -> Unit)? = null,
+    ) {
+        if (files.isEmpty()) {
+            onDone?.invoke(false)
+            return
+        }
+        if (!bridgeClient.isConnected) {
+            emitToast("Bifröst 未连接，无法定时发送视频")
+            onDone?.invoke(false)
+            return
+        }
+        if (!supportsBridgeScheduledMessages) {
+            emitToast("当前 Bifröst 服务端暂不支持定时发送，请更新 Bridge")
+            onDone?.invoke(false)
+            return
+        }
+        val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
+        val trimmedCaption = caption.trim()
+        val activeMentions = if (prefsState.disableAtAll) mentions.filterNot { it.isAll } else mentions
+
+        ioScope.launch {
+            var successCount = 0
+            var firstError: String? = null
+            files.forEachIndexed { idx, sourceFile ->
+                if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
+                    if (firstError == null) firstError = "视频文件不存在"
+                    return@forEachIndexed
+                }
+                val preferredName = displayNames.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                val rawName = preferredName ?: sourceFile.name.ifBlank { "video_${System.currentTimeMillis()}" }
+                val rawMime = DesktopPlatform.guessMimeType(sourceFile)
+                val mimeType = OutgoingMediaPolicy.normalizeVideoMimeType(rawMime, rawName)
+                val effectiveName = OutgoingMediaPolicy.ensureVideoFileName(rawName, mimeType)
+                val info = DesktopVideoEngine.probeVideo(sourceFile.absolutePath)
+                val width = info?.width ?: 0
+                val height = info?.height ?: 0
+                val durationMs = info?.durationMs ?: 0L
+
+                val action = if (DesktopVideoEngine.isFfmpegAvailable()) {
+                    OutgoingMediaPolicy.decideVideoAction(
+                        mimeType = mimeType,
+                        byteSize = sourceFile.length(),
+                        width = width.takeIf { it > 0 },
+                        height = height.takeIf { it > 0 },
+                        sendOriginal = sendOriginal,
+                    )
+                } else {
+                    OutgoingVideoAction.PASSTHROUGH
+                }
+
+                var uploadFile = sourceFile
+                var uploadMime = mimeType
+                var uploadName = effectiveName
+                var outTmp: File? = null
+                try {
+                    if (action == OutgoingVideoAction.COMPRESS) {
+                        val baseName = effectiveName.substringBeforeLast('.', effectiveName).ifBlank { "video" }
+                        val tmpDir = (paths?.cacheDir ?: File(System.getProperty("java.io.tmpdir"))).apply { mkdirs() }
+                        val compressedOut = File(tmpDir, "sched_video_${System.currentTimeMillis()}_$idx.mp4")
+                        outTmp = compressedOut
+                        val compressed = DesktopVideoEngine.compressVideo(
+                            inputFile = sourceFile,
+                            outputFile = compressedOut,
+                            totalDurationMs = durationMs,
+                        ).getOrNull()
+                        if (compressed != null && compressed.exists() && compressed.length() > 0L &&
+                            (compressed.length() < sourceFile.length() || !mimeType.equals("video/mp4", ignoreCase = true))
+                        ) {
+                            uploadFile = compressed
+                            uploadMime = "video/mp4"
+                            uploadName = "$baseName.mp4"
+                        }
+                    }
+                    if (uploadFile.length() > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
+                        if (firstError == null) firstError = "$uploadName 超过 100 MB 限制"
+                        return@forEachIndexed
+                    }
+                    val durationSec = if (durationMs > 0L) ((durationMs + 500L) / 1000L).toInt().coerceAtLeast(1) else null
+                    val res = bridgeClient.scheduleChunkedFileMessage(
+                        roomId = roomId,
+                        scheduledAt = scheduledAt + idx * 500L,
+                        fileName = uploadName,
+                        file = uploadFile,
+                        mimeType = uploadMime,
+                        asVideo = true,
+                        videoWidth = width.takeIf { it > 0 },
+                        videoHeight = height.takeIf { it > 0 },
+                        videoDurationSec = durationSec,
+                    )
+                    res.onSuccess { item ->
+                        successCount += 1
+                        onMain {
+                            scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(
+                                scheduledMessagesByRoom,
+                                ScheduledMessagesUpdateEvent.Upsert(revision = 0L, item = item),
+                            )
+                        }
+                    }.onFailure { err ->
+                        if (firstError == null) firstError = err.message ?: "定时发送视频失败"
+                    }
+                } finally {
+                    runCatching { outTmp?.delete() }
+                }
+            }
+            if (trimmedCaption.isNotEmpty() && successCount > 0) {
+                bridgeClient.scheduleTextMessage(
+                    roomId = roomId,
+                    scheduledAt = scheduledAt + files.size * 500L,
+                    content = trimmedCaption,
+                    replyTo = replyMsg,
+                    atMentions = activeMentions,
+                ).onSuccess { item ->
+                    onMain {
+                        scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(
+                            scheduledMessagesByRoom,
+                            ScheduledMessagesUpdateEvent.Upsert(revision = 0L, item = item),
+                        )
+                    }
+                }
+            }
+            onMain {
+                if (successCount > 0) {
+                    replyingTo = null
+                    clearDraftAfterSend(roomId, clearText = trimmedCaption.isNotEmpty(), clearReply = true)
+                    emitToast("已定时于 ${ScheduledMessageFormatter.formatScheduledTime(scheduledAt)} 发送")
+                    onDone?.invoke(true)
+                } else {
+                    emitToast(firstError ?: "定时发送视频失败")
+                    onDone?.invoke(false)
+                }
+            }
+        }
+    }
+
+    fun scheduleFiles(
+        roomId: Long,
+        files: List<Pair<File, String>>,
+        scheduledAt: Long,
+        displayNames: List<String?> = emptyList(),
+        onDone: ((Boolean) -> Unit)? = null,
+    ) {
+        if (files.isEmpty()) {
+            onDone?.invoke(false)
+            return
+        }
+        if (!bridgeClient.isConnected || !supportsBridgeScheduledMessages) {
+            emitToast(if (!bridgeClient.isConnected) "Bifröst 未连接，无法定时发送文件" else "当前 Bifröst 服务端暂不支持定时发送，请更新 Bridge")
+            onDone?.invoke(false)
+            return
+        }
+        ioScope.launch {
+            var successCount = 0
+            var firstError: String? = null
+            files.forEachIndexed { idx, (file, mime) ->
+                val name = displayNames.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: file.name
+                val res = bridgeClient.scheduleChunkedFileMessage(
+                    roomId = roomId,
+                    scheduledAt = scheduledAt + idx * 500L,
+                    fileName = name,
+                    file = file,
+                    mimeType = mime.ifBlank { "application/octet-stream" },
+                )
+                res.onSuccess { item ->
+                    successCount += 1
+                    onMain {
+                        scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(
+                            scheduledMessagesByRoom,
+                            ScheduledMessagesUpdateEvent.Upsert(revision = 0L, item = item),
+                        )
+                    }
+                }.onFailure { err ->
+                    if (firstError == null) firstError = err.message ?: "定时发送文件失败"
+                }
+            }
+            onMain {
+                if (successCount > 0) {
+                    emitToast("已定时于 ${ScheduledMessageFormatter.formatScheduledTime(scheduledAt)} 发送")
+                    onDone?.invoke(true)
+                } else {
+                    emitToast(firstError ?: "定时发送文件失败")
+                    onDone?.invoke(false)
+                }
+            }
+        }
+    }
+
+    fun scheduleAudioMessage(
+        roomId: Long,
+        audioBytes: ByteArray,
+        mimeType: String,
+        scheduledAt: Long,
+        onDone: ((Boolean) -> Unit)? = null,
+    ) {
+        if (audioBytes.isEmpty()) {
+            onDone?.invoke(false)
+            return
+        }
+        if (!bridgeClient.isConnected) {
+            emitToast("Bifröst 未连接，无法定时发送语音")
+            onDone?.invoke(false)
+            return
+        }
+        if (!supportsBridgeScheduledMessages) {
+            emitToast("当前 Bifröst 服务端暂不支持定时发送，请更新 Bridge")
+            onDone?.invoke(false)
+            return
+        }
+        val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
+        ioScope.launch {
+            val res = bridgeClient.scheduleAudioMessage(
+                roomId = roomId,
+                scheduledAt = scheduledAt,
+                audioBytes = audioBytes,
+                mimeType = mimeType,
+                replyTo = replyMsg,
+            )
+            onMain {
+                res.onSuccess { item ->
+                    scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(
+                        scheduledMessagesByRoom,
+                        ScheduledMessagesUpdateEvent.Upsert(revision = 0L, item = item),
+                    )
+                    replyingTo = null
+                    clearDraftAfterSend(roomId, clearText = false, clearReply = true)
+                    emitToast("已定时于 ${ScheduledMessageFormatter.formatScheduledTime(item.scheduledAt)} 发送语音")
+                    onDone?.invoke(true)
+                }.onFailure { err ->
+                    emitToast(err.message ?: "定时发送语音失败")
+                    onDone?.invoke(false)
+                }
+            }
+        }
+    }
+
+    fun updateScheduledMessage(
+        id: String,
+        scheduledAt: Long? = null,
+        content: String? = null,
+        atMentions: List<AtMention>? = null,
+        onResult: ((Result<ScheduledMessageItem>) -> Unit)? = null,
+    ) {
+        if (!bridgeClient.isConnected || !supportsBridgeScheduledMessages) {
+            emitToast("Bifröst 未连接，无法修改定时消息")
+            onResult?.invoke(Result.failure(IllegalStateException("Bifröst 未连接")))
+            return
+        }
+        ioScope.launch {
+            val res = bridgeClient.updateScheduledMessage(
+                id = id,
+                scheduledAt = scheduledAt,
+                content = content,
+                atMentions = atMentions,
+            )
+            onMain {
+                res.onSuccess { item ->
+                    scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(
+                        scheduledMessagesByRoom,
+                        ScheduledMessagesUpdateEvent.Upsert(revision = 0L, item = item),
+                    )
+                    emitToast("已更新定时消息")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "修改定时消息失败")
+                }
+                onResult?.invoke(res)
+            }
+        }
+    }
+
+    fun cancelScheduledMessage(
+        id: String,
+        roomId: Long,
+        onResult: ((Result<Unit>) -> Unit)? = null,
+    ) {
+        if (!bridgeClient.isConnected || !supportsBridgeScheduledMessages) {
+            emitToast("Bifröst 未连接，无法取消定时消息")
+            onResult?.invoke(Result.failure(IllegalStateException("Bifröst 未连接")))
+            return
+        }
+        ioScope.launch {
+            val res = bridgeClient.cancelScheduledMessage(id)
+            onMain {
+                res.onSuccess {
+                    scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(
+                        scheduledMessagesByRoom,
+                        ScheduledMessagesUpdateEvent.Remove(
+                            revision = 0L,
+                            id = id,
+                            roomId = roomId,
+                            reason = "cancelled",
+                        ),
+                    )
+                    emitToast("已取消定时发送")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "取消定时消息失败")
+                }
+                onResult?.invoke(res)
+            }
+        }
+    }
+
+    fun sendScheduledMessageNow(
+        id: String,
+        roomId: Long,
+        onResult: ((Result<Unit>) -> Unit)? = null,
+    ) {
+        if (!bridgeClient.isConnected || !supportsBridgeScheduledMessages) {
+            emitToast("Bifröst 未连接，无法立即发送")
+            onResult?.invoke(Result.failure(IllegalStateException("Bifröst 未连接")))
+            return
+        }
+        ioScope.launch {
+            val res = bridgeClient.sendScheduledMessageNow(id)
+            onMain {
+                res.onSuccess {
+                    scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(
+                        scheduledMessagesByRoom,
+                        ScheduledMessagesUpdateEvent.Remove(
+                            revision = 0L,
+                            id = id,
+                            roomId = roomId,
+                            reason = "sent",
+                        ),
+                    )
+                    emitToast("已立即发送")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "立即发送失败")
+                }
+                onResult?.invoke(res)
+            }
+        }
+    }
 
     fun sendMessageReturningPendingId(
         roomId: Long,
@@ -13044,6 +13593,9 @@ class AppStore(
         pendingTimeoutJobs.values.forEach { it.cancel() }
         pendingTimeoutJobs.clear()
         supportsBridgeDraftSync = false
+        supportsBridgeScheduledMessages = false
+        scheduledMessagesRefreshJob?.cancel()
+        scheduledMessagesRefreshJob = null
         bridgeClient.disconnect()
         if (ioScopeLazy.isInitialized()) {
             ioScopeLazy.value.cancel()

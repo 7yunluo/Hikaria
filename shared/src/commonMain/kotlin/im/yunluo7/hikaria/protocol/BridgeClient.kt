@@ -42,6 +42,10 @@ import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomHistoryFetchAck
 import im.yunluo7.hikaria.model.RoomHistoryFetchProgress
+import im.yunluo7.hikaria.model.ScheduledMessageCodec
+import im.yunluo7.hikaria.model.ScheduledMessageItem
+import im.yunluo7.hikaria.model.ScheduledMessagesSnapshot
+import im.yunluo7.hikaria.model.ScheduledMessagesUpdateEvent
 import im.yunluo7.hikaria.model.SelfProfile
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.model.SystemRequest
@@ -134,6 +138,8 @@ interface BridgeCallbacks {
     fun onStickerSyncUpdated(revision: Long) = Unit
     fun onDraftSyncCapabilityChanged(supported: Boolean) = Unit
     fun onDraftSyncUpdated(event: DraftSyncUpdateEvent) = Unit
+    fun onScheduledMessagesCapabilityChanged(supported: Boolean) = Unit
+    fun onScheduledMessagesUpdated(event: ScheduledMessagesUpdateEvent) = Unit
     fun onVoiceCallCapabilityChanged(supported: Boolean) = Unit
     fun onVoiceStatusUpdated(status: VoiceSidecarStatus) = Unit
     fun onVoiceIncomingCall(incoming: VoiceIncomingCall) = Unit
@@ -260,6 +266,9 @@ class BridgeClient(
     private var draftSync: Boolean = false
 
     @Volatile
+    private var scheduledMessages: Boolean = false
+
+    @Volatile
     private var supportsNotifyMode: Boolean = false
 
     @Volatile
@@ -280,6 +289,7 @@ class BridgeClient(
     val hasActiveSocket: Boolean get() = socket != null
     val supportsStickerSync: Boolean get() = stickerSync && isConnected
     val supportsDraftSync: Boolean get() = draftSync && isConnected
+    val supportsScheduledMessages: Boolean get() = scheduledMessages && isConnected
     val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
     val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
 
@@ -368,6 +378,7 @@ class BridgeClient(
         selfUin = 0L
         stickerSync = false
         draftSync = false
+        scheduledMessages = false
         supportsNotifyMode = false
         supportsNotificationSync = false
         supportsHistorySyncProgress = false
@@ -439,6 +450,7 @@ class BridgeClient(
             val nextHistoryCursor = cap?.optBoolean("historyCursor", false) == true
             val nextStickerSync = cap?.optBoolean("stickerSync", false) == true
             val nextDraftSync = cap?.optBoolean("draftSync", false) == true
+            val nextScheduledMessages = cap?.optBoolean("scheduledMessages", false) == true
             val nextNotifyMode = cap?.optBoolean("notifyMode", false) == true
             val nextNotificationSync = cap?.optBoolean("syncNotificationSettings", false) == true
             val nextHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
@@ -464,6 +476,7 @@ class BridgeClient(
             historyCursor = nextHistoryCursor
             stickerSync = nextStickerSync
             draftSync = nextDraftSync
+            scheduledMessages = nextScheduledMessages
             supportsNotifyMode = nextNotifyMode
             supportsNotificationSync = nextNotificationSync
             supportsHistorySyncProgress = nextHistorySyncProgress
@@ -474,6 +487,7 @@ class BridgeClient(
                 callbacks.onAuthSucceeded(disableIdLogin)
                 callbacks.onStickerSyncCapabilityChanged(nextStickerSync)
                 callbacks.onDraftSyncCapabilityChanged(nextDraftSync)
+                callbacks.onScheduledMessagesCapabilityChanged(nextScheduledMessages)
                 callbacks.onNotificationCapabilitiesChanged(nextNotifyMode, nextNotificationSync)
                 callbacks.onHistorySyncCapabilityChanged(nextHistorySyncProgress)
                 callbacks.onVoiceCallCapabilityChanged(nextVoiceCall)
@@ -778,6 +792,16 @@ class BridgeClient(
             dispatchInbound(s, gen) {
                 ChatDraftCodec.parseUpdateEvent(obj)?.let { event ->
                     callbacks.onDraftSyncUpdated(event)
+                }
+            }
+        }
+
+        s.on("scheduledMessagesUpdated") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                ScheduledMessageCodec.parseUpdateEvent(obj)?.let { event ->
+                    callbacks.onScheduledMessagesUpdated(event)
                 }
             }
         }
@@ -3277,6 +3301,317 @@ class BridgeClient(
             return Result.failure(IllegalStateException(err))
         }
         return Result.success(obj.optLong("updatedAt", System.currentTimeMillis()))
+    }
+
+    suspend fun fetchScheduledMessages(roomId: Long? = null): Result<ScheduledMessagesSnapshot> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!scheduledMessages) return Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持定时发送"))
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                val ack = Ack { ackArgs ->
+                    if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                }
+                if (roomId != null && roomId != 0L) {
+                    s.emit("scheduledMessages:list", roomId, ack)
+                } else {
+                    s.emit("scheduledMessages:list", ack)
+                }
+            }
+        } ?: return Result.failure(IllegalStateException("获取定时消息列表超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "获取定时消息列表失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        val snapshot = ScheduledMessageCodec.parseSnapshot(obj)
+            ?: return Result.failure(IllegalStateException("解析定时消息列表失败"))
+        return Result.success(snapshot)
+    }
+
+    suspend fun scheduleTextMessage(
+        roomId: Long,
+        scheduledAt: Long,
+        content: String,
+        replyTo: Message?,
+        atMentions: List<AtMention> = emptyList(),
+    ): Result<ScheduledMessageItem> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!scheduledMessages) return Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持定时发送"))
+        val payload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = roomId,
+            content = content,
+            replyTo = replyTo,
+            atMentions = atMentions,
+        ).apply {
+            put("scheduledAt", scheduledAt)
+        }
+        return emitCreateScheduledMessage(s, payload)
+    }
+
+    suspend fun scheduleImageMessage(
+        roomId: Long,
+        scheduledAt: Long,
+        imageBytes: ByteArray,
+        mimeType: String,
+        caption: String,
+        replyTo: Message?,
+        atMentions: List<AtMention> = emptyList(),
+        sticker: Boolean = false,
+        imageSummary: String? = null,
+        original: Boolean = false,
+    ): Result<ScheduledMessageItem> = scheduleMediaViaHttp(
+        roomId = roomId,
+        scheduledAt = scheduledAt,
+        bytes = imageBytes,
+        mimeType = mimeType,
+        caption = caption,
+        replyTo = replyTo,
+        atMentions = atMentions,
+        sticker = sticker,
+        imageSummary = imageSummary,
+        original = original,
+        tooLargeMessage = if (sticker) "表情过大，无法定时发送" else "图片过大，无法定时发送",
+        timeoutMessage = if (sticker) "获取表情上传 Token 超时" else "获取图片上传 Token 超时",
+    )
+
+    suspend fun scheduleAudioMessage(
+        roomId: Long,
+        scheduledAt: Long,
+        audioBytes: ByteArray,
+        mimeType: String,
+        replyTo: Message?,
+    ): Result<ScheduledMessageItem> = scheduleMediaViaHttp(
+        roomId = roomId,
+        scheduledAt = scheduledAt,
+        bytes = audioBytes,
+        mimeType = mimeType,
+        caption = "",
+        replyTo = replyTo,
+        atMentions = emptyList(),
+        sticker = false,
+        imageSummary = null,
+        original = false,
+        tooLargeMessage = "语音过大，无法定时发送",
+        timeoutMessage = "获取语音上传 Token 超时",
+    )
+
+    private suspend fun scheduleMediaViaHttp(
+        roomId: Long,
+        scheduledAt: Long,
+        bytes: ByteArray,
+        mimeType: String,
+        caption: String,
+        replyTo: Message?,
+        atMentions: List<AtMention>,
+        sticker: Boolean,
+        imageSummary: String?,
+        original: Boolean,
+        tooLargeMessage: String,
+        timeoutMessage: String,
+    ): Result<ScheduledMessageItem> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!scheduledMessages) return Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持定时发送"))
+        val token = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                s.emit(
+                    "requestToken",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull()?.toString())
+                    },
+                )
+            }
+        }?.takeIf { it.isNotBlank() } ?: return Result.failure(IllegalStateException(timeoutMessage))
+
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
+                val dataUri = "data:$mimeType;base64,$b64"
+                val payload = BridgeJsonMapper.buildSendMessagePayload(
+                    roomId = roomId,
+                    content = caption,
+                    replyTo = replyTo,
+                    mediaBase64 = listOf(dataUri to mimeType),
+                    sticker = sticker,
+                    atMentions = atMentions,
+                    audioFileMeta = if (mimeType.startsWith("audio/", ignoreCase = true)) {
+                        mimeType to bytes.size.toLong()
+                    } else {
+                        null
+                    },
+                    imageSummary = imageSummary,
+                    originalImage = original,
+                ).apply {
+                    put("scheduledAt", scheduledAt)
+                }
+                val request = Request.Builder()
+                    .url("${baseUrl.trimEnd('/')}/api/$token/scheduledMessages")
+                    .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                val activeUpload = if (BridgeHealthClient.isLocalAddress(baseUrl)) localUploadHttpClient else uploadHttpClient
+                activeUpload.newCall(request).execute().use { response ->
+                    val respBody = response.body?.string().orEmpty()
+                    val obj = runCatching { JSONObject(respBody) }.getOrNull()
+                    if (!response.isSuccessful) {
+                        val errMsg = obj?.optString("error", "")?.takeIf { it.isNotBlank() }
+                            ?: if (response.code == 413) tooLargeMessage else "HTTP ${response.code}"
+                        throw IllegalStateException(errMsg)
+                    }
+                    if (obj == null || !obj.optBoolean("ok", false)) {
+                        val errMsg = obj?.optString("error", "")?.takeIf { it.isNotBlank() } ?: "创建定时消息失败"
+                        throw IllegalStateException(errMsg)
+                    }
+                    ScheduledMessageCodec.parseItem(obj.optJSONObject("item"))
+                        ?: throw IllegalStateException("服务端未返回定时消息详情")
+                }
+            }
+        }
+    }
+
+    suspend fun scheduleChunkedFileMessage(
+        roomId: Long,
+        scheduledAt: Long,
+        fileName: String,
+        file: File,
+        mimeType: String = "application/octet-stream",
+        asVideo: Boolean = false,
+        videoWidth: Int? = null,
+        videoHeight: Int? = null,
+        videoDurationSec: Int? = null,
+        onProgress: (Float) -> Unit = {},
+    ): Result<ScheduledMessageItem> {
+        if (!scheduledMessages) return Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持定时发送"))
+        val totalSize = file.length()
+        val fileHash = uploadFileToBridge(fileName, file, onProgress, null).getOrElse {
+            return Result.failure(it)
+        }
+        val activeSocket = waitForSocketConnected(10_000L)
+            ?: return Result.failure(IllegalStateException("Bifröst 连接已断开"))
+        val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
+        val payload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = roomId,
+            content = "",
+            uploadedFile = Triple(fileHash, effectiveMime, totalSize),
+            uploadedFileName = fileName,
+            asVideo = asVideo,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+            videoDurationSec = videoDurationSec,
+        ).apply {
+            put("scheduledAt", scheduledAt)
+        }
+        return emitCreateScheduledMessage(activeSocket, payload)
+    }
+
+    private suspend fun emitCreateScheduledMessage(
+        s: Socket,
+        payload: JSONObject,
+    ): Result<ScheduledMessageItem> {
+        val obj = withTimeoutOrNull(20_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "scheduledMessages:create",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("创建定时消息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "创建定时消息失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        val item = ScheduledMessageCodec.parseItem(obj.optJSONObject("item"))
+            ?: return Result.failure(IllegalStateException("服务端未返回定时消息详情"))
+        return Result.success(item)
+    }
+
+    suspend fun updateScheduledMessage(
+        id: String,
+        scheduledAt: Long? = null,
+        content: String? = null,
+        atMentions: List<AtMention>? = null,
+    ): Result<ScheduledMessageItem> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!scheduledMessages) return Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持定时发送"))
+        val payload = JSONObject().apply {
+            put("id", id)
+            if (scheduledAt != null) put("scheduledAt", scheduledAt)
+            if (content != null) put("content", content)
+            if (atMentions != null) {
+                val atArr = JSONArray()
+                for (m in atMentions) {
+                    atArr.put(
+                        JSONObject().apply {
+                            if (m.isAll) put("id", "all") else if (m.userId != null) put("id", m.userId)
+                            put("text", m.text)
+                        },
+                    )
+                }
+                put("at", atArr)
+            }
+        }
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "scheduledMessages:update",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("更新定时消息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "更新定时消息失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        val item = ScheduledMessageCodec.parseItem(obj.optJSONObject("item"))
+            ?: return Result.failure(IllegalStateException("服务端未返回更新后的定时消息"))
+        return Result.success(item)
+    }
+
+    suspend fun cancelScheduledMessage(id: String): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!scheduledMessages) return Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持定时发送"))
+        val payload = JSONObject().put("id", id)
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "scheduledMessages:cancel",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("取消定时消息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "取消定时消息失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun sendScheduledMessageNow(id: String): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!scheduledMessages) return Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持定时发送"))
+        val payload = JSONObject().put("id", id)
+        val obj = withTimeoutOrNull(20_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "scheduledMessages:sendNow",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("立即发送定时消息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "立即发送失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+        return Result.success(Unit)
     }
 
     private suspend fun emitVoiceAck(event: String, payload: JSONObject? = null, timeoutMs: Long = 12_000L): JSONObject? {

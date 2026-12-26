@@ -40,10 +40,12 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -93,6 +95,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
@@ -119,7 +122,10 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -531,6 +537,8 @@ fun ChatComposer(
     var sendOriginalVideos by remember { mutableStateOf(false) }
     val ffmpegAvailable = remember { DesktopVideoEngine.isFfmpegAvailable() }
     var showAttachPanel by remember(room.roomId) { mutableStateOf(false) }
+    var showScheduleSendDialog by remember(room.roomId) { mutableStateOf(false) }
+    var scheduleDialogIsVoice by remember(room.roomId) { mutableStateOf(false) }
     var editAndResendTarget by remember(room.roomId) { mutableStateOf<Message?>(null) }
     var isLoadingEditAttachments by remember(room.roomId) { mutableStateOf(false) }
     var editLoadSeq by remember(room.roomId) { mutableIntStateOf(0) }
@@ -575,28 +583,29 @@ fun ChatComposer(
     }
 
     // 关闭会话内弹窗/右键菜单/多选或退出语音模式后自动恢复输入框焦点
-    LaunchedEffect(canAutoFocus) {
-        if (shouldAutoRefocusComposerOnAllowedReturn(prevCanAutoFocus, canAutoFocus)) {
+    val effectiveCanAutoFocus = canAutoFocus && !showScheduleSendDialog
+    LaunchedEffect(effectiveCanAutoFocus) {
+        if (shouldAutoRefocusComposerOnAllowedReturn(prevCanAutoFocus, effectiveCanAutoFocus)) {
             requestComposerFocus()
         }
-        prevCanAutoFocus = canAutoFocus
+        prevCanAutoFocus = effectiveCanAutoFocus
     }
 
     LaunchedEffect(voiceRecorder.mode) {
-        if (shouldAutoRefocusComposerAfterVoiceExit(prevVoiceMode, voiceRecorder.mode) && canAutoFocus) {
+        if (shouldAutoRefocusComposerAfterVoiceExit(prevVoiceMode, voiceRecorder.mode) && effectiveCanAutoFocus) {
             requestComposerFocus()
         }
         prevVoiceMode = voiceRecorder.mode
     }
 
-    LaunchedEffect(room.roomId, externalFocusRequest, localFocusSeq, voiceRecorder.mode, canAutoFocus) {
+    LaunchedEffect(room.roomId, externalFocusRequest, localFocusSeq, voiceRecorder.mode, effectiveCanAutoFocus) {
         if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
         val hasLocalTrigger = localFocusSeq != handledLocalFocusSeq
-        val hasExternalTrigger = canAutoFocus && externalFocusRequest != handledExternalFocusSeq
+        val hasExternalTrigger = effectiveCanAutoFocus && externalFocusRequest != handledExternalFocusSeq
         if (!hasLocalTrigger && !hasExternalTrigger) return@LaunchedEffect
         withFrameNanos { }
         if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
-        if (!hasLocalTrigger && !canAutoFocus) return@LaunchedEffect
+        if (!hasLocalTrigger && !effectiveCanAutoFocus) return@LaunchedEffect
         if (hasLocalTrigger) {
             handledLocalFocusSeq = localFocusSeq
         }
@@ -607,7 +616,7 @@ fun ChatComposer(
         runCatching { inputFocusRequester.requestFocus() }
         withFrameNanos { }
         if (voiceRecorder.mode != VoiceRecordingMode.IDLE) return@LaunchedEffect
-        if (!isInputFocused && (hasLocalTrigger || canAutoFocus)) {
+        if (!isInputFocused && (hasLocalTrigger || effectiveCanAutoFocus)) {
             DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, inputFieldBoundsInRoot)
             runCatching { inputFocusRequester.requestFocus() }
             withFrameNanos { }
@@ -1092,6 +1101,127 @@ fun ChatComposer(
             selectedMentions.add(AtMention(userId = userId, text = tag, isAll = isAll))
         }
         requestComposerFocus()
+    }
+
+    fun openScheduleSendPicker(isVoice: Boolean) {
+        if (textState.composition != null) {
+            DesktopInputFocusBridge.endActiveComposition(hostWindow)
+        }
+        if (!isVoice && pendingAttachments.isEmpty() && textState.text.isBlank()) return
+        if (!store.isBridgeConnected) {
+            store.emitLocalToast("Bifröst 未连接，无法定时发送")
+            return
+        }
+        if (!store.supportsBridgeScheduledMessages) {
+            store.emitLocalToast("当前 Bifröst 服务端暂不支持定时发送，请更新 Bridge")
+            return
+        }
+        scheduleDialogIsVoice = isVoice
+        showScheduleSendDialog = true
+    }
+
+    fun dispatchScheduledPayload(scheduledAtMs: Long) {
+        if (scheduleDialogIsVoice) {
+            if (DesktopVoicePlaybackController.isPreviewMode) {
+                DesktopVoicePlaybackController.stop()
+            }
+            voiceRecorder.finishForSend()
+                .onSuccess { payload ->
+                    store.scheduleAudioMessage(
+                        roomId = room.roomId,
+                        audioBytes = payload.wavBytes,
+                        mimeType = payload.mimeType,
+                        scheduledAt = scheduledAtMs,
+                    )
+                }
+                .onFailure { err ->
+                    store.emitLocalToast(err.message ?: "录音失败")
+                }
+            return
+        }
+
+        val rawText = textState.text.toString()
+        val text = rawText.trim()
+        val activeMentions = selectedMentions.filter { text.contains(it.text) }
+        val attachments = pendingAttachments.toList()
+        if (attachments.isEmpty() && text.isEmpty()) return
+
+        editAndResendTarget = null
+        editLoadSeq += 1
+        isLoadingEditAttachments = false
+
+        if (attachments.isNotEmpty()) {
+            pendingAttachments.clear()
+            val images = attachments.filter { it.isImage }
+            val videos = attachments.filter { it.isVideo }
+            val others = attachments.filter { !it.isImage && !it.isVideo }
+            var captionRemaining = text
+            var timeOffsetMs = 0L
+
+            if (images.isNotEmpty()) {
+                store.scheduleImageFiles(
+                    roomId = room.roomId,
+                    files = images.map { it.file },
+                    scheduledAt = scheduledAtMs + timeOffsetMs,
+                    caption = captionRemaining,
+                    mentions = activeMentions,
+                    cleanupFiles = images.map { it.cleanupTempFile },
+                    sendOriginal = sendOriginalImages,
+                )
+                timeOffsetMs += images.size * 500L
+                captionRemaining = ""
+            }
+            if (videos.isNotEmpty()) {
+                store.scheduleVideoFiles(
+                    roomId = room.roomId,
+                    files = videos.map { it.file },
+                    scheduledAt = scheduledAtMs + timeOffsetMs,
+                    caption = captionRemaining,
+                    mentions = activeMentions,
+                    sendOriginal = sendOriginalVideos || !ffmpegAvailable,
+                    displayNames = videos.map { it.displayName },
+                )
+                timeOffsetMs += (videos.size + if (captionRemaining.isNotEmpty()) 1 else 0) * 500L
+                captionRemaining = ""
+            }
+            if (others.isNotEmpty()) {
+                store.scheduleFiles(
+                    roomId = room.roomId,
+                    files = others.map { it.file to it.mimeType },
+                    scheduledAt = scheduledAtMs + timeOffsetMs,
+                    displayNames = others.map { it.displayName },
+                )
+                timeOffsetMs += others.size * 500L
+            }
+            if (captionRemaining.isNotEmpty()) {
+                store.scheduleTextMessage(
+                    roomId = room.roomId,
+                    rawContent = captionRemaining,
+                    scheduledAt = scheduledAtMs + timeOffsetMs,
+                    mentions = activeMentions,
+                )
+            }
+            replaceComposerText("", 0)
+            selectedMentions.clear()
+            store.updateDraft(room.roomId, "")
+            requestComposerFocus()
+            return
+        }
+
+        if (text.isNotEmpty()) {
+            store.scheduleTextMessage(
+                roomId = room.roomId,
+                rawContent = rawText,
+                scheduledAt = scheduledAtMs,
+                mentions = activeMentions,
+            ) { res ->
+                if (res.isSuccess) {
+                    replaceComposerText("", 0)
+                    selectedMentions.clear()
+                    requestComposerFocus()
+                }
+            }
+        }
     }
 
     fun sendCurrentPayload() {
@@ -2055,10 +2185,52 @@ fun ChatComposer(
                             requestComposerFocus()
                         }
                     },
+                    onScheduleSend = {
+                        openScheduleSendPicker(isVoice = isVoiceSend)
+                    },
                 )
             }
         }
         }
+    }
+
+    if (showScheduleSendDialog) {
+        val preview = remember(scheduleDialogIsVoice, pendingAttachments.size, textState.text.toString()) {
+            if (scheduleDialogIsVoice) {
+                "[语音消息]"
+            } else {
+                val imgCount = pendingAttachments.count { it.isImage }
+                val vidCount = pendingAttachments.count { it.isVideo }
+                val fileCount = pendingAttachments.count { !it.isImage && !it.isVideo }
+                val prefix = buildString {
+                    if (imgCount > 0) append(if (imgCount > 1) "[${imgCount} 张图片]" else "[图片]")
+                    if (vidCount > 0) {
+                        if (isNotEmpty()) append(" ")
+                        append(if (vidCount > 1) "[${vidCount} 个视频]" else "[视频]")
+                    }
+                    if (fileCount > 0) {
+                        if (isNotEmpty()) append(" ")
+                        append(if (fileCount > 1) "[${fileCount} 个文件]" else "[文件]")
+                    }
+                }
+                val text = textState.text.toString().trim()
+                when {
+                    prefix.isNotEmpty() && text.isNotEmpty() -> "$prefix $text"
+                    prefix.isNotEmpty() -> prefix
+                    else -> text
+                }
+            }
+        }
+        DesktopScheduleSendDialog(
+            title = "定时发送",
+            confirmLabel = "定时发送",
+            previewText = preview.ifBlank { null },
+            onDismiss = { showScheduleSendDialog = false },
+            onConfirm = { scheduledAtMs, _ ->
+                showScheduleSendDialog = false
+                dispatchScheduledPayload(scheduledAtMs)
+            },
+        )
     }
 }
 
@@ -2179,6 +2351,7 @@ private fun ComposerPlaceholderOverlay(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun ComposerSendButtonLeaf(
     textState: TextFieldState,
@@ -2186,6 +2359,7 @@ private fun ComposerSendButtonLeaf(
     isVoiceSend: Boolean,
     transitionController: MessageEnterTransitionController?,
     onSend: () -> Unit,
+    onScheduleSend: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     val canSend by remember(textState, pendingAttachments) {
@@ -2203,15 +2377,23 @@ private fun ComposerSendButtonLeaf(
                 .size(46.dp)
                 .onGloballyPositioned { transitionController?.updateSendButtonRect(it) }
                 .clip(CircleShape)
-                .clickable(
+                .then(if (sendEnabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                .onPointerEvent(PointerEventType.Press) { event ->
+                    if (sendEnabled && event.buttons.isSecondaryPressed) {
+                        event.changes.forEach { it.consume() }
+                        onScheduleSend()
+                    }
+                }
+                .combinedClickable(
                     enabled = sendEnabled,
                     onClick = onSend,
+                    onLongClick = onScheduleSend,
                 ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = MiuixIcons.Send,
-                contentDescription = if (isVoiceSend) "发送语音" else "发送",
+                contentDescription = if (isVoiceSend) "发送语音（长按或右键定时发送）" else "发送（长按或右键定时发送）",
                 tint = if (sendEnabled) liuli.onBrand else liuli.onGlassSecondary.copy(alpha = 0.70f),
                 modifier = Modifier.size(20.dp),
             )
