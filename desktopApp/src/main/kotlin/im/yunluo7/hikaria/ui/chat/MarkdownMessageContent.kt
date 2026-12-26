@@ -71,7 +71,9 @@ import im.yunluo7.hikaria.protocol.MarkdownTexNode
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -521,6 +523,13 @@ private fun MarkdownImageBlock(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val mediaScale = sanitizeChatMediaPreviewScale(LocalChatMediaPreviewScale.current)
+    val minWidthDp = (120f * mediaScale).coerceAtLeast(72f)
+    val maxWidthDp = 340f * mediaScale
+    val minHeightWithAspectDp = (56f * mediaScale).coerceAtLeast(36f)
+    val maxHeightWithAspectDp = 300f * mediaScale
+    val minHeightFallbackDp = (96f * mediaScale).coerceAtLeast(56f)
+    val maxHeightFallbackDp = 260f * mediaScale
     val aspect = remember(image.widthPx, image.heightPx) {
         val w = image.widthPx
         val h = image.heightPx
@@ -531,17 +540,17 @@ private fun MarkdownImageBlock(
         }
     }
     val boxModifier = Modifier
-        .widthIn(min = 120.dp, max = 340.dp)
+        .widthIn(min = minWidthDp.dp, max = maxWidthDp.dp)
         .then(
             if (aspect != null) {
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(aspect)
-                    .heightIn(min = 56.dp, max = 300.dp)
+                    .heightIn(min = minHeightWithAspectDp.dp, max = maxHeightWithAspectDp.dp)
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 96.dp, max = 260.dp)
+                    .heightIn(min = minHeightFallbackDp.dp, max = maxHeightFallbackDp.dp)
             },
         )
         .clip(MarkdownImageShape)
@@ -564,7 +573,7 @@ private fun MarkdownImageBlock(
         )
 
     val imageCacheKey = remember(image.url) { MediaCacheKey.forUrl(image.url) }
-    val decodeMaxDimPx = with(LocalDensity.current) { 360.dp.roundToPx() }.coerceIn(256, 1080)
+    val decodeMaxDimPx = with(LocalDensity.current) { (360f * mediaScale).dp.roundToPx() }.coerceIn(256, 1440)
     Box(
         modifier = boxModifier,
         contentAlignment = Alignment.Center,

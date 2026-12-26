@@ -123,10 +123,17 @@ import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
+import im.yunluo7.hikaria.ui.media.ChatMediaPreviewSampleContent
+import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
+import im.yunluo7.hikaria.ui.media.MAX_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.MIN_CHAT_MEDIA_PREVIEW_SCALE
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.formatChatMediaPreviewScalePercent
 import im.yunluo7.hikaria.ui.media.loadCachedLocalStaticBitmap
 import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
+import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
+import im.yunluo7.hikaria.ui.media.snapChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.AccentSlotChoice
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
@@ -1135,6 +1142,10 @@ private fun ChatSettingsTab(
     val liuli = LocalLiuliPalette.current
     val prefs = store.prefsState
     val roundedFontSize = prefs.chatFontSizeSp.roundToInt()
+    val effectiveMediaScale = sanitizeChatMediaPreviewScale(prefs.chatMediaPreviewScale)
+    val mediaScalePercent = formatChatMediaPreviewScalePercent(effectiveMediaScale)
+    val photoMaxWidthDp = (260f * effectiveMediaScale).roundToInt()
+    val stickerMaxDimDp = (148f * effectiveMediaScale).roundToInt()
     var newBlockedWord by remember { mutableStateOf("") }
 
     SettingsSectionGroup("效果预览") {
@@ -1147,7 +1158,7 @@ private fun ChatSettingsTab(
         )
     }
 
-    SettingsSectionGroup("聊天背景与字号") {
+    SettingsSectionGroup("聊天背景与显示大小") {
         val wpName = ChatWallpaperPresets.displayName(prefs.globalChatWallpaper)
         val customCount = prefs.roomChatWallpapers.size
         val wpSummary = if (customCount > 0) {
@@ -1207,6 +1218,68 @@ private fun ChatSettingsTab(
                 text = "较大 (${MAX_CHAT_FONT_SIZE_SP.toInt()} sp)",
                 fontSize = 11.sp,
                 color = liuli.onGlassSecondary,
+            )
+        }
+
+        SettingsGroupDivider()
+
+        SettingsSliderRow(
+            label = "图片与表情预览大小",
+            hint = "单图上限 $photoMaxWidthDp dp · 表情上限 $stickerMaxDimDp dp，仅缩放聊天流中的图片与表情包贴图",
+            valueText = "$mediaScalePercent%",
+            value = effectiveMediaScale,
+            range = MIN_CHAT_MEDIA_PREVIEW_SCALE..MAX_CHAT_MEDIA_PREVIEW_SCALE,
+            onValueChange = { store.setChatMediaPreviewScale(snapChatMediaPreviewScale(it)) },
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "较小 (${formatChatMediaPreviewScalePercent(MIN_CHAT_MEDIA_PREVIEW_SCALE)}%)",
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+            if (mediaScalePercent != 100) {
+                Text(
+                    text = "恢复默认 (100%)",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.brand,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable {
+                            store.setChatMediaPreviewScale(DEFAULT_CHAT_MEDIA_PREVIEW_SCALE)
+                        }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            Text(
+                text = "较大 (${formatChatMediaPreviewScalePercent(MAX_CHAT_MEDIA_PREVIEW_SCALE)}%)",
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(152.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
+                .background(if (liuli.isDark) Color(0xFF14161A) else Color(0xFFF3F5F8)),
+        ) {
+            DesktopWallpaperPreviewBackdrop(
+                wallpaper = prefs.globalChatWallpaper,
+                modifier = Modifier.matchParentSize(),
+            )
+            ChatMediaPreviewSampleContent(
+                previewScale = effectiveMediaScale,
+                showMessageSeconds = prefs.showMessageSeconds,
+                isDark = liuli.isDark,
+                basePhotoWidthDp = 112f,
+                basePhotoHeightDp = 84f,
+                baseStickerSizeDp = 70f,
             )
         }
     }
@@ -1438,27 +1511,12 @@ private fun ChatSettingsTab(
 }
 
 @Composable
-private fun DesktopChatPreviewCard(
+private fun DesktopWallpaperPreviewBackdrop(
     wallpaper: ChatWallpaper,
-    fontSizeSp: Float,
-    showMessageSeconds: Boolean,
-    textOptions: ChatTextDisplayOptions,
-    animatedEmojiEnabled: Boolean = LocalAnimatedEmojiEnabled.current,
+    modifier: Modifier = Modifier,
 ) {
     val liuli = LocalLiuliPalette.current
-    val chatColors = LocalChatColors.current
     val baseColor = if (liuli.isDark) Color(0xFF14161A) else Color(0xFFF3F5F8)
-    val lineHeightSp = fontSizeSp * 1.4f
-    val incomingShape = remember {
-        ChatBubbleShape(isSelf = false, isTopNear = false, isBottomNear = false)
-    }
-    val outgoingShape = remember {
-        ChatBubbleShape(isSelf = true, isTopNear = false, isBottomNear = false)
-    }
-    val hairlineBorderColor = if (!chatColors.isDark) Color.Black.copy(alpha = 0.06f) else null
-    val previewSenderColor = remember(chatColors.isDark) {
-        chatSenderNameColor(10001L, chatColors.isDark)
-    }
     val wallpaperPreviewMaxDimPx = quantizeDecodeDimensionPx(480f, LocalDensity.current.density, minPx = 384, maxPx = 960)
     val imageBitmap = produceState<ImageBitmap?>(
         initialValue = null,
@@ -1478,13 +1536,7 @@ private fun DesktopChatPreviewCard(
         }
     }.value
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .border(1.dp, liuli.hairline, RoundedCornerShape(14.dp))
-            .background(baseColor),
-    ) {
+    Box(modifier = modifier) {
         when (wallpaper.type) {
             ChatWallpaperType.DEFAULT -> {
                 val tint = MiuixTheme.colorScheme.primary.copy(alpha = if (liuli.isDark) 0.12f else 0.08f)
@@ -1536,6 +1588,43 @@ private fun DesktopChatPreviewCard(
                     .background(liuli.scrimColor.copy(alpha = liuli.scrimAlpha)),
             )
         }
+    }
+}
+
+@Composable
+private fun DesktopChatPreviewCard(
+    wallpaper: ChatWallpaper,
+    fontSizeSp: Float,
+    showMessageSeconds: Boolean,
+    textOptions: ChatTextDisplayOptions,
+    animatedEmojiEnabled: Boolean = LocalAnimatedEmojiEnabled.current,
+) {
+    val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
+    val baseColor = if (liuli.isDark) Color(0xFF14161A) else Color(0xFFF3F5F8)
+    val lineHeightSp = fontSizeSp * 1.4f
+    val incomingShape = remember {
+        ChatBubbleShape(isSelf = false, isTopNear = false, isBottomNear = false)
+    }
+    val outgoingShape = remember {
+        ChatBubbleShape(isSelf = true, isTopNear = false, isBottomNear = false)
+    }
+    val hairlineBorderColor = if (!chatColors.isDark) Color.Black.copy(alpha = 0.06f) else null
+    val previewSenderColor = remember(chatColors.isDark) {
+        chatSenderNameColor(10001L, chatColors.isDark)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, liuli.hairline, RoundedCornerShape(14.dp))
+            .background(baseColor),
+    ) {
+        DesktopWallpaperPreviewBackdrop(
+            wallpaper = wallpaper,
+            modifier = Modifier.matchParentSize(),
+        )
 
         Column(
             modifier = Modifier

@@ -79,6 +79,7 @@ import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemManager
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemState
 import im.yunluo7.hikaria.protocol.AddFriendValidation
+import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.protocol.BridgeCallbacks
 import im.yunluo7.hikaria.protocol.BridgeClient
 import im.yunluo7.hikaria.protocol.ChatCalendarDaySummary
@@ -9793,6 +9794,12 @@ class AppStore(
     fun setAntiRecallEnabled(enabled: Boolean) = updatePrefs { it.copy(antiRecallEnabled = enabled) }
     fun setChatFontSizeSp(sizeSp: Float) = updatePrefs {
         it.copy(chatFontSizeSp = sizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
+    }
+
+    fun setChatMediaPreviewScale(scale: Float) {
+        val sanitized = sanitizeChatMediaPreviewScale(scale)
+        if (kotlin.math.abs(prefsState.chatMediaPreviewScale - sanitized) < 0.001f) return
+        updatePrefs { it.copy(chatMediaPreviewScale = sanitized) }
     }
 
     fun setUiScale(scale: Float) = updatePrefs {

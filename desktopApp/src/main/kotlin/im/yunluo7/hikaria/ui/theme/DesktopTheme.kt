@@ -34,6 +34,7 @@ import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.animation.LocalDropletAnimationEnabled
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuRepresentation
 import im.yunluo7.hikaria.ui.components.resolveLiuliScrollbarStyle
+import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jetbrains.skia.FontMgr
@@ -69,6 +70,7 @@ enum class ColorSource(val id: String, val label: String) {
 
 val LocalLiquidGlass = compositionLocalOf { false }
 val LocalChatFontSizeSp = compositionLocalOf { DEFAULT_CHAT_FONT_SIZE_SP }
+val LocalChatMediaPreviewScale = compositionLocalOf { DEFAULT_CHAT_MEDIA_PREVIEW_SCALE }
 val LocalShowMessageSeconds = compositionLocalOf { true }
 val LocalChatTextDisplayOptions = compositionLocalOf { ChatTextDisplayOptions() }
 val LocalAnimatedEmojiEnabled = compositionLocalOf { true }
@@ -206,6 +208,7 @@ fun HikariaDesktopTheme(
     dropletAnimationEnabled: Boolean = true,
     uiScale: Float = DEFAULT_UI_SCALE,
     chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
+    chatMediaPreviewScale: Float = DEFAULT_CHAT_MEDIA_PREVIEW_SCALE,
     showMessageSeconds: Boolean = true,
     chatTextDisplayOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(),
     animatedEmojiEnabled: Boolean = true,
@@ -340,6 +343,7 @@ fun HikariaDesktopTheme(
                 LocalDropletAnimationEnabled provides dropletAnimationEnabled,
                 LocalChatColors provides chatColors,
                 LocalChatFontSizeSp provides chatFontSizeSp,
+                LocalChatMediaPreviewScale provides chatMediaPreviewScale,
                 LocalShowMessageSeconds provides showMessageSeconds,
                 LocalChatTextDisplayOptions provides chatTextDisplayOptions,
                 LocalAnimatedEmojiEnabled provides animatedEmojiEnabled,

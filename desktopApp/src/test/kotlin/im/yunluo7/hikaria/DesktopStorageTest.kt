@@ -31,6 +31,9 @@ import im.yunluo7.hikaria.ui.chat.computeDesktopMaxEmojiPanelWidthDp
 import im.yunluo7.hikaria.ui.chat.finalizeDesktopEmojiPanelWidthForPersistence
 import im.yunluo7.hikaria.ui.chat.resolveDesktopEmojiPanelWidthDp
 import im.yunluo7.hikaria.ui.chat.shouldAutoCloseEmojiPanelAfterSend
+import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.MAX_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.MIN_CHAT_MEDIA_PREVIEW_SCALE
 import im.yunluo7.hikaria.ui.theme.ThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -76,6 +79,7 @@ class DesktopStorageTest {
         // Missing file returns defaults
         val initial = prefs.load()
         assertEquals(1.0f, initial.uiScale, 0.001f)
+        assertEquals(DEFAULT_CHAT_MEDIA_PREVIEW_SCALE, initial.chatMediaPreviewScale, 0.001f)
         assertTrue(initial.followSystemUiScale)
         assertTrue(initial.enterToSend)
         assertTrue(initial.closeToTray)
@@ -102,6 +106,7 @@ class DesktopStorageTest {
                 uiScale = 3.5f,
                 followSystemUiScale = false,
                 chatFontSizeSp = 40f,
+                chatMediaPreviewScale = 2.5f,
                 enterToSend = false,
                 closeToTray = false,
                 videoPlaybackMode = VideoPlaybackMode.EXTERNAL,
@@ -127,6 +132,7 @@ class DesktopStorageTest {
         assertEquals(2.0f, loaded.uiScale, 0.001f)
         assertFalse(loaded.followSystemUiScale)
         assertEquals(22f, loaded.chatFontSizeSp, 0.001f)
+        assertEquals(MAX_CHAT_MEDIA_PREVIEW_SCALE, loaded.chatMediaPreviewScale, 0.001f)
         assertEquals(false, loaded.enterToSend)
         assertEquals(false, loaded.closeToTray)
         assertEquals(VideoPlaybackMode.EXTERNAL, loaded.videoPlaybackMode)
@@ -157,6 +163,13 @@ class DesktopStorageTest {
         val recovered = prefs.load()
         assertEquals(ThemeMode.SYSTEM, recovered.themeMode)
         assertEquals(1.0f, recovered.uiScale, 0.001f)
+        assertEquals(DEFAULT_CHAT_MEDIA_PREVIEW_SCALE, recovered.chatMediaPreviewScale, 0.001f)
+
+        // Low out-of-range and valid chat media preview scales clamp/round-trip cleanly
+        prefs.save(AppPreferencesState(chatMediaPreviewScale = 0.10f))
+        assertEquals(MIN_CHAT_MEDIA_PREVIEW_SCALE, prefs.load().chatMediaPreviewScale, 0.001f)
+        prefs.save(AppPreferencesState(chatMediaPreviewScale = 1.25f))
+        assertEquals(1.25f, prefs.load().chatMediaPreviewScale, 0.001f)
         assertTrue(recovered.followSystemUiScale)
         assertEquals(VideoPlaybackMode.INTERNAL, recovered.videoPlaybackMode)
         assertEquals(DEFAULT_EMOJI_PANEL_HEIGHT_DP, recovered.emojiPanelHeightDp, 0.001f)

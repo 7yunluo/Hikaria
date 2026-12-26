@@ -11,6 +11,8 @@ import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
+import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.LIULI_DEFAULT_SEED
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
@@ -94,6 +96,7 @@ data class AppPreferencesState(
     val showSelfAvatarInChat: Boolean = false,
     val antiRecallEnabled: Boolean = false,
     val chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
+    val chatMediaPreviewScale: Float = DEFAULT_CHAT_MEDIA_PREVIEW_SCALE,
     val uiScale: Float = DEFAULT_UI_SCALE,
     val followSystemUiScale: Boolean = true,
     val enterToSend: Boolean = true,
@@ -229,6 +232,12 @@ class DesktopPreferences(
                 chatFontSizeSp = obj.optDouble(KEY_CHAT_FONT_SIZE_SP, DEFAULT_CHAT_FONT_SIZE_SP.toDouble())
                     .toFloat()
                     .coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP),
+                chatMediaPreviewScale = sanitizeChatMediaPreviewScale(
+                    obj.optDouble(
+                        KEY_CHAT_MEDIA_PREVIEW_SCALE,
+                        DEFAULT_CHAT_MEDIA_PREVIEW_SCALE.toDouble(),
+                    ).toFloat(),
+                ),
                 uiScale = loadedUiScale,
                 followSystemUiScale = followSystemUiScale,
                 enterToSend = obj.optBoolean(KEY_ENTER_TO_SEND, true),
@@ -402,6 +411,7 @@ class DesktopPreferences(
         put(KEY_SHOW_SELF_AVATAR_IN_CHAT, state.showSelfAvatarInChat)
         put(KEY_ANTI_RECALL_ENABLED, state.antiRecallEnabled)
         put(KEY_CHAT_FONT_SIZE_SP, state.chatFontSizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP).toDouble())
+        put(KEY_CHAT_MEDIA_PREVIEW_SCALE, sanitizeChatMediaPreviewScale(state.chatMediaPreviewScale).toDouble())
         put(KEY_UI_SCALE, state.uiScale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE).toDouble())
         put(KEY_FOLLOW_SYSTEM_UI_SCALE, state.followSystemUiScale)
         put(KEY_ENTER_TO_SEND, state.enterToSend)
@@ -567,6 +577,7 @@ class DesktopPreferences(
         private const val KEY_SHOW_SELF_AVATAR_IN_CHAT = "show_self_avatar_in_chat"
         private const val KEY_ANTI_RECALL_ENABLED = "anti_recall_enabled"
         private const val KEY_CHAT_FONT_SIZE_SP = "chat_font_size_sp"
+        private const val KEY_CHAT_MEDIA_PREVIEW_SCALE = "chat_media_preview_scale"
         private const val KEY_UI_SCALE = "ui_scale"
         private const val KEY_FOLLOW_SYSTEM_UI_SCALE = "follow_system_ui_scale"
         private const val KEY_ENTER_TO_SEND = "enter_to_send"

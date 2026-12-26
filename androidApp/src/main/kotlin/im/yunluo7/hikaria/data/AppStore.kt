@@ -82,6 +82,7 @@ import im.yunluo7.hikaria.model.VoiceStateEvent
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
 import im.yunluo7.hikaria.voice.AndroidVoiceCallEngine
 import im.yunluo7.hikaria.protocol.AddFriendValidation
+import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.protocol.BridgeCallbacks
 import im.yunluo7.hikaria.protocol.BridgeClient
 import im.yunluo7.hikaria.protocol.ChatCalendarDaySummary
@@ -10725,6 +10726,12 @@ class AppStore(
     fun setAntiRecallEnabled(enabled: Boolean) = updatePrefs { it.copy(antiRecallEnabled = enabled) }
     fun setChatFontSizeSp(sizeSp: Float) = updatePrefs {
         it.copy(chatFontSizeSp = sizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
+    }
+
+    fun setChatMediaPreviewScale(scale: Float) {
+        val sanitized = sanitizeChatMediaPreviewScale(scale)
+        if (kotlin.math.abs(prefsState.chatMediaPreviewScale - sanitized) < 0.001f) return
+        updatePrefs { it.copy(chatMediaPreviewScale = sanitized) }
     }
 
     fun setAppFont(selection: AppFontSelection) = updatePrefs {

@@ -5,6 +5,8 @@ package im.yunluo7.hikaria.protocol
 
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -17,6 +19,13 @@ data class MediaDisplaySize(
     val widthDp: Float,
     val heightDp: Float,
     val isLongImage: Boolean,
+)
+
+data class AlbumGridDisplayMetrics(
+    val gridWidthDp: Float,
+    val twoPhotoRowHeightDp: Float,
+    val topFullRowHeightDp: Float,
+    val pairRowHeightDp: Float,
 )
 
 data class DecodedMediaMeta(
@@ -359,19 +368,25 @@ object MessageVisualClassifier {
         maxHeightDp: Float = 310f,
         minWidthDp: Float = 88f,
         minHeightDp: Float = 52f,
+        previewScale: Float = DEFAULT_CHAT_MEDIA_PREVIEW_SCALE,
     ): MediaDisplaySize {
+        val scale = sanitizeChatMediaPreviewScale(previewScale)
+        val scaledMaxWidth = maxWidthDp * scale
+        val scaledMaxHeight = maxHeightDp * scale
+        val scaledMinWidth = (minWidthDp * scale).coerceAtMost(scaledMaxWidth)
+        val scaledMinHeight = (minHeightDp * scale).coerceAtMost(scaledMaxHeight)
         if (aspectRatio == null || !aspectRatio.isFinite() || aspectRatio <= 0f) {
-            return MediaDisplaySize(220f, 165f, isLongImage = false)
+            return MediaDisplaySize(220f * scale, 165f * scale, isLongImage = false)
         }
         val isLongImage = aspectRatio < 0.40f || aspectRatio > 2.60f
         val w: Float
         val h: Float
         if (aspectRatio >= 1f) {
-            w = maxWidthDp
-            h = (maxWidthDp / aspectRatio).coerceIn(minHeightDp, maxHeightDp)
+            w = scaledMaxWidth
+            h = (scaledMaxWidth / aspectRatio).coerceIn(scaledMinHeight, scaledMaxHeight)
         } else {
-            h = (maxWidthDp / aspectRatio).coerceAtMost(maxHeightDp)
-            w = (h * aspectRatio).coerceIn(minWidthDp, maxWidthDp)
+            h = (scaledMaxWidth / aspectRatio).coerceAtMost(scaledMaxHeight)
+            w = (h * aspectRatio).coerceIn(scaledMinWidth, scaledMaxWidth)
         }
         return MediaDisplaySize(widthDp = w, heightDp = h, isLongImage = isLongImage)
     }
@@ -380,21 +395,38 @@ object MessageVisualClassifier {
         aspectRatio: Float?,
         maxDimDp: Float = 148f,
         minDimDp: Float = 72f,
+        previewScale: Float = DEFAULT_CHAT_MEDIA_PREVIEW_SCALE,
     ): MediaDisplaySize {
+        val scale = sanitizeChatMediaPreviewScale(previewScale)
+        val scaledMaxDim = maxDimDp * scale
+        val scaledMinDim = (minDimDp * scale).coerceAtMost(scaledMaxDim)
         if (aspectRatio == null || !aspectRatio.isFinite() || aspectRatio <= 0f) {
-            return MediaDisplaySize(136f, 136f, isLongImage = false)
+            val fallbackDim = minOf(136f, maxDimDp).coerceAtLeast(minDimDp.coerceAtMost(maxDimDp)) * scale
+            return MediaDisplaySize(fallbackDim, fallbackDim, isLongImage = false)
         }
         val clamped = aspectRatio.coerceIn(0.45f, 2.2f)
         val w: Float
         val h: Float
         if (clamped >= 1f) {
-            w = maxDimDp
-            h = (maxDimDp / clamped).coerceIn(minDimDp, maxDimDp)
+            w = scaledMaxDim
+            h = (scaledMaxDim / clamped).coerceIn(scaledMinDim, scaledMaxDim)
         } else {
-            h = maxDimDp
-            w = (maxDimDp * clamped).coerceIn(minDimDp, maxDimDp)
+            h = scaledMaxDim
+            w = (scaledMaxDim * clamped).coerceIn(scaledMinDim, scaledMaxDim)
         }
         return MediaDisplaySize(widthDp = w, heightDp = h, isLongImage = false)
+    }
+
+    fun computeAlbumGridDisplayMetrics(
+        previewScale: Float = DEFAULT_CHAT_MEDIA_PREVIEW_SCALE,
+    ): AlbumGridDisplayMetrics {
+        val scale = sanitizeChatMediaPreviewScale(previewScale)
+        return AlbumGridDisplayMetrics(
+            gridWidthDp = 260f * scale,
+            twoPhotoRowHeightDp = 160f * scale,
+            topFullRowHeightDp = 148f * scale,
+            pairRowHeightDp = 129f * scale,
+        )
     }
 
     fun computeVideoDisplaySize(

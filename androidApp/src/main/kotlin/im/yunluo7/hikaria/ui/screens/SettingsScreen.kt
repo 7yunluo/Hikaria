@@ -79,6 +79,7 @@ import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.ValueText
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.formatChatMediaPreviewScalePercent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -181,6 +182,12 @@ fun SettingsScreen(
         append(" · 字号 ")
         append(prefs.chatFontSizeSp.roundToInt())
         append("sp")
+        val mediaScalePercent = formatChatMediaPreviewScalePercent(prefs.chatMediaPreviewScale)
+        if (mediaScalePercent != 100) {
+            append(" · 图片/表情 ")
+            append(mediaScalePercent)
+            append("%")
+        }
         if (prefs.showMessageSeconds) append(" · 时间显示秒")
         if (prefs.enterToSend) append(" · 回车发送")
         if (prefs.bridgeDraftSync) append(" · 草稿同步")

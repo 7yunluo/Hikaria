@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -145,12 +146,14 @@ import im.yunluo7.hikaria.ui.media.QqSuperEmojiLottie
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.StaticOnlyCrossfadeTransitionFactory
 import im.yunluo7.hikaria.ui.media.VideoPosterManager
+import im.yunluo7.hikaria.ui.media.chatMediaDisplaySize
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalCacheRevisionProvider
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
@@ -587,6 +590,7 @@ internal fun MessageVisualContent(
     onVoicePlayButtonPositioned: ((LayoutCoordinates) -> Unit)? = null,
 ) {
     val chatColors = LocalChatColors.current
+    val mediaPreviewScale = LocalChatMediaPreviewScale.current
     val bubbleShape = remember(message.isSelf, grouping) {
         ChatBubbleShape(
             isSelf = message.isSelf,
@@ -1068,7 +1072,12 @@ internal fun MessageVisualContent(
                         if (message.files.size == 1) {
                             val file = message.files[0]
                             val ratio = effectiveRatio(0, file)
-                            val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                            val displaySize = remember(ratio, mediaPreviewScale) {
+                                MessageVisualClassifier.computePhotoDisplaySize(
+                                    ratio,
+                                    previewScale = mediaPreviewScale,
+                                )
+                            }
                             ChatPhotoItem(
                                 roomId = message.roomId,
                                 messageId = message.id,
@@ -1090,7 +1099,7 @@ internal fun MessageVisualContent(
                                 },
                                 onErrorRetry = { if (!previewMode) onAutoRenewImage() },
                                 onLongClick = onLongPressAction,
-                                modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
+                                modifier = Modifier.chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp),
                             )
                         } else {
                             PhotoAlbumGrid(
@@ -1336,8 +1345,13 @@ internal fun MessageVisualContent(
                                                 onLongClick = onLongPressAction,
                                             )
                                         } else {
-                                            val displaySize = remember(ratio) {
-                                                MessageVisualClassifier.computePhotoDisplaySize(ratio, maxWidthDp = 240f, maxHeightDp = 260f)
+                                            val displaySize = remember(ratio, mediaPreviewScale) {
+                                                MessageVisualClassifier.computePhotoDisplaySize(
+                                                    ratio,
+                                                    maxWidthDp = 240f,
+                                                    maxHeightDp = 260f,
+                                                    previewScale = mediaPreviewScale,
+                                                )
                                             }
                                             ChatPhotoItem(
                                                 roomId = message.roomId,
@@ -1361,7 +1375,7 @@ internal fun MessageVisualContent(
                                                 onErrorRetry = { if (!previewMode) onAutoRenewImage() },
                                                 onLongClick = onLongPressAction,
                                                 modifier = Modifier
-                                                    .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+                                                    .chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp)
                                                     .clip(InlinePhotoClipShape),
                                             )
                                         }
@@ -1407,7 +1421,12 @@ internal fun MessageVisualContent(
                             } else if (message.files.size == 1) {
                                 val file = message.files[0]
                                 val ratio = effectiveRatio(0, file)
-                                val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                                val displaySize = remember(ratio, mediaPreviewScale) {
+                                    MessageVisualClassifier.computePhotoDisplaySize(
+                                        ratio,
+                                        previewScale = mediaPreviewScale,
+                                    )
+                                }
                                 ChatPhotoItem(
                                     roomId = message.roomId,
                                     messageId = message.id,
@@ -1429,7 +1448,7 @@ internal fun MessageVisualContent(
                                     },
                                     onErrorRetry = { if (!previewMode) onAutoRenewImage() },
                                     onLongClick = onLongPressAction,
-                                    modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
+                                    modifier = Modifier.chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp),
                                 )
                             } else if (allVideos) {
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1680,8 +1699,13 @@ internal fun MessageVisualContent(
                                         modifier = Modifier.padding(bottom = bottomGap),
                                     )
                                 } else {
-                                    val displaySize = remember(ratio) {
-                                        MessageVisualClassifier.computePhotoDisplaySize(ratio, maxWidthDp = 232f, maxHeightDp = 280f)
+                                    val displaySize = remember(ratio, mediaPreviewScale) {
+                                        MessageVisualClassifier.computePhotoDisplaySize(
+                                            ratio,
+                                            maxWidthDp = 232f,
+                                            maxHeightDp = 280f,
+                                            previewScale = mediaPreviewScale,
+                                        )
                                     }
                                     ChatPhotoItem(
                                         roomId = message.roomId,
@@ -1706,7 +1730,7 @@ internal fun MessageVisualContent(
                                         onLongClick = onLongPressAction,
                                         modifier = Modifier
                                             .padding(bottom = bottomGap)
-                                            .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+                                            .chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp)
                                             .clip(AttachmentCardShape),
                                     )
                                 }
@@ -3106,8 +3130,13 @@ private fun ChatStickerItem(
         }
     }
     val retryGen = maxOf(if (loadFailed) cacheRevision else 0, manualRetryNonce)
-    val displaySize = remember(ratio, maxDimDp) {
-        MessageVisualClassifier.computeStickerDisplaySize(ratio, maxDimDp = maxDimDp)
+    val mediaPreviewScale = LocalChatMediaPreviewScale.current
+    val displaySize = remember(ratio, maxDimDp, mediaPreviewScale) {
+        MessageVisualClassifier.computeStickerDisplaySize(
+            ratio,
+            maxDimDp = maxDimDp,
+            previewScale = mediaPreviewScale,
+        )
     }
     val animatedDecodeHint = animatedSyncHint
     val autoDownloadGifMaxBytes = if (loadOriginalByDefault || manualOriginalRequested || hasCachedOriginal) {
@@ -3168,7 +3197,7 @@ private fun ChatStickerItem(
 
     Box(
         modifier = modifier
-            .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+            .chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp)
             .clip(StickerClipShape)
             .background(
                 if (loadFailed || file.url.isBlank() || (isLoading && !hasDecoded)) {
@@ -3196,7 +3225,9 @@ private fun ChatStickerItem(
     ) {
         if (!loadFailed && file.url.isNotBlank()) {
             val density = LocalDensity.current
-            val maxDimPx = with(density) { maxDimDp.dp.roundToPx().coerceAtLeast(1) }
+            val maxDimPx = with(density) {
+                maxOf(displaySize.widthDp, displaySize.heightDp).dp.roundToPx().coerceAtLeast(1)
+            }
             val isLocalUri = file.url.startsWith("content://") || file.url.startsWith("file://")
             val hasKnownMeta = remember(cacheKey, file.url, file.width, file.height) {
                 ((file.width ?: 0) > 0 && (file.height ?: 0) > 0) ||
@@ -4016,15 +4047,19 @@ private fun PhotoAlbumGrid(
     onErrorRetry: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val mediaPreviewScale = LocalChatMediaPreviewScale.current
+    val metrics = remember(mediaPreviewScale) {
+        MessageVisualClassifier.computeAlbumGridDisplayMetrics(mediaPreviewScale)
+    }
     Column(
-        modifier = Modifier.width(260.dp),
+        modifier = Modifier.width(metrics.gridWidthDp.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (files.size == 2) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(160.dp),
+                    .aspectRatio(260f / 160f),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 files.forEachIndexed { idx, file ->
@@ -4033,8 +4068,8 @@ private fun PhotoAlbumGrid(
                         messageId = messageId,
                         cacheRevision = cacheRevision,
                         file = file,
-                        targetWidthDp = 130f,
-                        targetHeightDp = 160f,
+                        targetWidthDp = metrics.gridWidthDp * 0.5f,
+                        targetHeightDp = metrics.twoPhotoRowHeightDp,
                         isLongImage = false,
                         isAnimated = isAnimatedFor(idx, file),
                         contentScale = ContentScale.Crop,
@@ -4059,8 +4094,8 @@ private fun PhotoAlbumGrid(
                     messageId = messageId,
                     cacheRevision = cacheRevision,
                     file = topFile,
-                    targetWidthDp = 260f,
-                    targetHeightDp = 148f,
+                    targetWidthDp = metrics.gridWidthDp,
+                    targetHeightDp = metrics.topFullRowHeightDp,
                     isLongImage = false,
                     isAnimated = isAnimatedFor(0, topFile),
                     contentScale = ContentScale.Crop,
@@ -4071,7 +4106,7 @@ private fun PhotoAlbumGrid(
                     onLongClick = onLongClick,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(148.dp),
+                        .aspectRatio(260f / 148f),
                 )
                 startIndex = 1
             }
@@ -4082,7 +4117,7 @@ private fun PhotoAlbumGrid(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(129.dp),
+                        .aspectRatio(260f / 129f),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     val leftFile = files[leftIdx]
@@ -4091,8 +4126,8 @@ private fun PhotoAlbumGrid(
                         messageId = messageId,
                         cacheRevision = cacheRevision,
                         file = leftFile,
-                        targetWidthDp = 130f,
-                        targetHeightDp = 129f,
+                        targetWidthDp = metrics.gridWidthDp * 0.5f,
+                        targetHeightDp = metrics.pairRowHeightDp,
                         isLongImage = false,
                         isAnimated = isAnimatedFor(leftIdx, leftFile),
                         contentScale = ContentScale.Crop,
@@ -4112,8 +4147,8 @@ private fun PhotoAlbumGrid(
                             messageId = messageId,
                             cacheRevision = cacheRevision,
                             file = rightFile,
-                            targetWidthDp = 130f,
-                            targetHeightDp = 129f,
+                            targetWidthDp = metrics.gridWidthDp * 0.5f,
+                            targetHeightDp = metrics.pairRowHeightDp,
                             isLongImage = false,
                             isAnimated = isAnimatedFor(rightIdx, rightFile),
                             contentScale = ContentScale.Crop,

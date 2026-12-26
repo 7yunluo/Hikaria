@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -171,12 +172,14 @@ import im.yunluo7.hikaria.ui.media.DesktopSuperEmojiView
 import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.chatMediaDisplaySize
 import im.yunluo7.hikaria.ui.media.desktopVideoPosterUiCache
 import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
 import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -1918,6 +1921,7 @@ private fun DesktopMessageVisualContent(
     }
     val senderNameColorMode = rowPrefs.senderNameColorMode
     val cacheRevision = rowPrefs.cacheRevision
+    val mediaPreviewScale = LocalChatMediaPreviewScale.current
     val bubbleSelectionColors = remember(message.isSelf, isSurfaceBubble, bubbleFg, liuli.brand) {
         val accent = if (message.isSelf && !isSurfaceBubble) bubbleFg else liuli.brand
         TextSelectionColors(
@@ -2207,7 +2211,12 @@ private fun DesktopMessageVisualContent(
                     if (message.files.size == 1) {
                         val file = message.files[0]
                         val ratio = effectiveRatio(0, file)
-                        val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                        val displaySize = remember(ratio, mediaPreviewScale) {
+                            MessageVisualClassifier.computePhotoDisplaySize(
+                                ratio,
+                                previewScale = mediaPreviewScale,
+                            )
+                        }
                         val photoMaxDimPx = computeChatPhotoDecodeMaxDimPx(
                             widthDp = displaySize.widthDp,
                             heightDp = displaySize.heightDp,
@@ -2227,7 +2236,7 @@ private fun DesktopMessageVisualContent(
                             onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
                             onClick = { onOpenImageAtIndex(0) },
                             onErrorRetry = onAutoRenewImage,
-                            modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
+                            modifier = Modifier.chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp),
                         )
                     } else {
                         PhotoAlbumGrid(
@@ -2478,11 +2487,12 @@ private fun DesktopMessageVisualContent(
                                                 onErrorRetry = onAutoRenewImage,
                                             )
                                         } else {
-                                            val displaySize = remember(ratio) {
+                                            val displaySize = remember(ratio, mediaPreviewScale) {
                                                 MessageVisualClassifier.computePhotoDisplaySize(
                                                     ratio,
                                                     maxWidthDp = 240f,
                                                     maxHeightDp = 260f,
+                                                    previewScale = mediaPreviewScale,
                                                 )
                                             }
                                             val photoMaxDimPx = computeChatPhotoDecodeMaxDimPx(
@@ -2505,7 +2515,7 @@ private fun DesktopMessageVisualContent(
                                                 onClick = { onOpenImageAtIndex(idx) },
                                                 onErrorRetry = onAutoRenewImage,
                                                 modifier = Modifier
-                                                    .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+                                                    .chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp)
                                                     .clip(InlinePhotoClipShape),
                                             )
                                         }
@@ -2514,7 +2524,12 @@ private fun DesktopMessageVisualContent(
                             } else if (message.files.size == 1) {
                                 val file = message.files[0]
                                 val ratio = effectiveRatio(0, file)
-                                val displaySize = remember(ratio) { MessageVisualClassifier.computePhotoDisplaySize(ratio) }
+                                val displaySize = remember(ratio, mediaPreviewScale) {
+                                    MessageVisualClassifier.computePhotoDisplaySize(
+                                        ratio,
+                                        previewScale = mediaPreviewScale,
+                                    )
+                                }
                                 val photoMaxDimPx = computeChatPhotoDecodeMaxDimPx(
                                     widthDp = displaySize.widthDp,
                                     heightDp = displaySize.heightDp,
@@ -2534,7 +2549,7 @@ private fun DesktopMessageVisualContent(
                                     onDecoded = { w, h, anim -> onMediaDecoded(0, file, w, h, anim) },
                                     onClick = { onOpenImageAtIndex(0) },
                                     onErrorRetry = onAutoRenewImage,
-                                    modifier = Modifier.size(displaySize.widthDp.dp, displaySize.heightDp.dp),
+                                    modifier = Modifier.chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp),
                                 )
                             } else {
                                 PhotoAlbumGrid(
@@ -2681,11 +2696,12 @@ private fun DesktopMessageVisualContent(
                                     modifier = Modifier.padding(bottom = bottomGap),
                                 )
                             } else {
-                                val displaySize = remember(ratio) {
+                                val displaySize = remember(ratio, mediaPreviewScale) {
                                     MessageVisualClassifier.computePhotoDisplaySize(
                                         ratio,
                                         maxWidthDp = 232f,
                                         maxHeightDp = 280f,
+                                        previewScale = mediaPreviewScale,
                                     )
                                 }
                                 val photoMaxDimPx = computeChatPhotoDecodeMaxDimPx(
@@ -2709,7 +2725,7 @@ private fun DesktopMessageVisualContent(
                                     onErrorRetry = onAutoRenewImage,
                                     modifier = Modifier
                                         .padding(bottom = bottomGap)
-                                        .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+                                        .chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp)
                                         .clip(AttachmentCardShape),
                                 )
                             }
@@ -2970,18 +2986,23 @@ private fun DesktopChatStickerItem(
     val cacheKey = remember(roomId, messageId, file.fid, file.order, file.url) {
         MediaCacheKey.forMessageFile(roomId, messageId, file)
     }
-    val displaySize = remember(ratio, maxDimDp) {
-        MessageVisualClassifier.computeStickerDisplaySize(ratio, maxDimDp = maxDimDp)
+    val mediaPreviewScale = LocalChatMediaPreviewScale.current
+    val displaySize = remember(ratio, maxDimDp, mediaPreviewScale) {
+        MessageVisualClassifier.computeStickerDisplaySize(
+            ratio,
+            maxDimDp = maxDimDp,
+            previewScale = mediaPreviewScale,
+        )
     }
     val stickerMaxDimPx = quantizeDecodeDimensionPx(
         targetDp = maxOf(displaySize.widthDp, displaySize.heightDp),
         density = LocalDensity.current.density,
         minPx = 128,
-        maxPx = 480,
+        maxPx = 720,
     )
     Box(
         modifier = modifier
-            .size(displaySize.widthDp.dp, displaySize.heightDp.dp)
+            .chatMediaDisplaySize(displaySize.widthDp, displaySize.heightDp)
             .clip(StickerClipShape)
             .desktopInAppDraggable(
                 enabled = dragEnabled && file.url.isNotBlank(),
@@ -3171,18 +3192,22 @@ private fun PhotoAlbumGrid(
     onErrorRetry: () -> Unit,
 ) {
     val density = LocalDensity.current.density
-    val twoPhotoTileMaxDimPx = quantizeDecodeDimensionPx(160f, density, minPx = 192, maxPx = 512)
-    val fullTopTileMaxDimPx = quantizeDecodeDimensionPx(260f, density, minPx = 256, maxPx = 640)
-    val gridCellMaxDimPx = quantizeDecodeDimensionPx(130f, density, minPx = 192, maxPx = 384)
+    val mediaPreviewScale = LocalChatMediaPreviewScale.current
+    val metrics = remember(mediaPreviewScale) {
+        MessageVisualClassifier.computeAlbumGridDisplayMetrics(mediaPreviewScale)
+    }
+    val twoPhotoTileMaxDimPx = quantizeDecodeDimensionPx(metrics.twoPhotoRowHeightDp, density, minPx = 192, maxPx = 768)
+    val fullTopTileMaxDimPx = quantizeDecodeDimensionPx(metrics.gridWidthDp, density, minPx = 256, maxPx = 960)
+    val gridCellMaxDimPx = quantizeDecodeDimensionPx(metrics.gridWidthDp * 0.5f, density, minPx = 192, maxPx = 576)
     Column(
-        modifier = Modifier.width(260.dp),
+        modifier = Modifier.width(metrics.gridWidthDp.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         if (files.size == 2) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(160.dp),
+                    .aspectRatio(260f / 160f),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 files.forEachIndexed { idx, file ->
@@ -3229,7 +3254,7 @@ private fun PhotoAlbumGrid(
                     onErrorRetry = onErrorRetry,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(148.dp),
+                        .aspectRatio(260f / 148f),
                 )
                 startIndex = 1
             }
@@ -3240,7 +3265,7 @@ private fun PhotoAlbumGrid(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(129.dp),
+                        .aspectRatio(260f / 129f),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     val leftFile = files[leftIdx]

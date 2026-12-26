@@ -78,8 +78,10 @@ import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
+import im.yunluo7.hikaria.ui.theme.LocalChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -445,8 +447,20 @@ private fun MarkdownImageBlock(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val maxWidthPx = with(density) { 260.dp.roundToPx().coerceAtLeast(1) }
-    val maxHeightPx = with(density) { (if (image.widthPx != null && image.heightPx != null) 280.dp else 240.dp).roundToPx().coerceAtLeast(1) }
+    val mediaScale = sanitizeChatMediaPreviewScale(LocalChatMediaPreviewScale.current)
+    val minWidthDp = (120f * mediaScale).coerceAtLeast(72f)
+    val maxWidthDp = 260f * mediaScale
+    val minHeightWithAspectDp = (56f * mediaScale).coerceAtLeast(36f)
+    val maxHeightWithAspectDp = 280f * mediaScale
+    val minHeightFallbackDp = (96f * mediaScale).coerceAtLeast(56f)
+    val maxHeightFallbackDp = 240f * mediaScale
+    val maxWidthPx = with(density) { maxWidthDp.dp.roundToPx().coerceIn(1, 1280) }
+    val maxHeightPx = with(density) {
+        (if (image.widthPx != null && image.heightPx != null) maxHeightWithAspectDp else maxHeightFallbackDp)
+            .dp
+            .roundToPx()
+            .coerceIn(1, 1280)
+    }
     var failed by remember(image.url) { mutableStateOf(false) }
     var isLoading by remember(image.url) { mutableStateOf(false) }
     var retryNonce by remember(image.url) { mutableIntStateOf(0) }
@@ -460,17 +474,17 @@ private fun MarkdownImageBlock(
         }
     }
     val boxModifier = Modifier
-        .widthIn(min = 120.dp, max = 260.dp)
+        .widthIn(min = minWidthDp.dp, max = maxWidthDp.dp)
         .then(
             if (aspect != null) {
                 Modifier
                     .fillMaxWidth()
                     .aspectRatio(aspect)
-                    .heightIn(min = 56.dp, max = 280.dp)
+                    .heightIn(min = minHeightWithAspectDp.dp, max = maxHeightWithAspectDp.dp)
             } else {
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 96.dp, max = 240.dp)
+                    .heightIn(min = minHeightFallbackDp.dp, max = maxHeightFallbackDp.dp)
             },
         )
         .clip(MarkdownImageShape)

@@ -11,6 +11,8 @@ import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
+import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.PaletteSeeds
 import im.yunluo7.hikaria.ui.theme.ThemeMode
@@ -65,6 +67,7 @@ data class AppPreferencesState(
     val showSelfAvatarInChat: Boolean = false,
     val antiRecallEnabled: Boolean = false,
     val chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
+    val chatMediaPreviewScale: Float = DEFAULT_CHAT_MEDIA_PREVIEW_SCALE,
     val appFont: AppFontSelection = AppFontSelection.DEFAULT,
     val uiScale: Float = DEFAULT_UI_SCALE,
     val enterToSend: Boolean = false,
@@ -162,6 +165,9 @@ class AppPreferences(
         antiRecallEnabled = accountPrefs.getBoolean(KEY_ANTI_RECALL_ENABLED, false),
         chatFontSizeSp = globalPrefs.getFloat(KEY_CHAT_FONT_SIZE_SP, DEFAULT_CHAT_FONT_SIZE_SP)
             .coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP),
+        chatMediaPreviewScale = sanitizeChatMediaPreviewScale(
+            globalPrefs.getFloat(KEY_CHAT_MEDIA_PREVIEW_SCALE, DEFAULT_CHAT_MEDIA_PREVIEW_SCALE),
+        ),
         appFont = AppFontSelection.decode(globalPrefs.getString(KEY_APP_FONT, null)),
         uiScale = globalPrefs.getFloat(KEY_UI_SCALE, DEFAULT_UI_SCALE)
             .coerceIn(MIN_UI_SCALE, MAX_UI_SCALE),
@@ -206,6 +212,7 @@ class AppPreferences(
         if (prev == state) return@synchronized
 
         val normFont = state.chatFontSizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP)
+        val normMediaPreviewScale = sanitizeChatMediaPreviewScale(state.chatMediaPreviewScale)
         val normScale = state.uiScale.coerceIn(MIN_UI_SCALE, MAX_UI_SCALE)
         val normVoiceSpeed = normalizeVoiceSpeed(state.voicePlaybackSpeed)
         val normTwoPane = sanitizeTwoPaneLeftRatio(state.twoPaneLeftRatio)
@@ -230,6 +237,7 @@ class AppPreferences(
         if (prev == null || prev.maxCacheSize != state.maxCacheSize) gEdit().putString(KEY_MAX_CACHE_SIZE, state.maxCacheSize.id)
         if (prev == null || prev.showSelfAvatarInChat != state.showSelfAvatarInChat) gEdit().putBoolean(KEY_SHOW_SELF_AVATAR_IN_CHAT, state.showSelfAvatarInChat)
         if (prev == null || prev.chatFontSizeSp != normFont) gEdit().putFloat(KEY_CHAT_FONT_SIZE_SP, normFont)
+        if (prev == null || prev.chatMediaPreviewScale != normMediaPreviewScale) gEdit().putFloat(KEY_CHAT_MEDIA_PREVIEW_SCALE, normMediaPreviewScale)
         if (prev == null || prev.appFont != state.appFont) gEdit().putString(KEY_APP_FONT, state.appFont.toJson().toString())
         if (prev == null || prev.uiScale != normScale) gEdit().putFloat(KEY_UI_SCALE, normScale)
         if (prev == null || prev.enterToSend != state.enterToSend) gEdit().putBoolean(KEY_ENTER_TO_SEND, state.enterToSend)
@@ -425,6 +433,7 @@ class AppPreferences(
         private const val KEY_SHOW_SELF_AVATAR_IN_CHAT = "show_self_avatar_in_chat"
         private const val KEY_ANTI_RECALL_ENABLED = "anti_recall_enabled"
         private const val KEY_CHAT_FONT_SIZE_SP = "chat_font_size_sp"
+        private const val KEY_CHAT_MEDIA_PREVIEW_SCALE = "chat_media_preview_scale"
         private const val KEY_APP_FONT = "app_font"
         private const val KEY_UI_SCALE = "ui_scale"
         private const val KEY_ENTER_TO_SEND = "enter_to_send"

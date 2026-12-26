@@ -45,6 +45,7 @@ import im.yunluo7.hikaria.data.DEFAULT_UI_SCALE
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.animation.LocalDropletAnimationEnabled
 import im.yunluo7.hikaria.ui.liquid.LocalDeviceTilt
+import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
 import top.yukonga.miuix.kmp.basic.SliderColors
 import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.blur.sensor.rememberDeviceTilt
@@ -66,6 +67,8 @@ val LocalBackdropBlurSupported = compositionLocalOf { false }
 
 /** 聊天消息正文与输入栏字号（sp）。 */
 val LocalChatFontSizeSp = compositionLocalOf { DEFAULT_CHAT_FONT_SIZE_SP }
+/** 聊天流中图片与表情包贴图的预览缩放比例。 */
+val LocalChatMediaPreviewScale = compositionLocalOf { DEFAULT_CHAT_MEDIA_PREVIEW_SCALE }
 val LocalShowMessageSeconds = compositionLocalOf { true }
 val LocalChatTextDisplayOptions = compositionLocalOf { ChatTextDisplayOptions() }
 val LocalAnimatedEmojiEnabled = compositionLocalOf { true }
@@ -199,6 +202,7 @@ fun HikariaTheme(
     dropletAnimationEnabled: Boolean = true,
     uiScale: Float = DEFAULT_UI_SCALE,
     chatFontSizeSp: Float = DEFAULT_CHAT_FONT_SIZE_SP,
+    chatMediaPreviewScale: Float = DEFAULT_CHAT_MEDIA_PREVIEW_SCALE,
     appFont: AppFontSelection = AppFontSelection.DEFAULT,
     onHealAppFont: ((AppFontSelection) -> Unit)? = null,
     showMessageSeconds: Boolean = true,
@@ -283,6 +287,7 @@ fun HikariaTheme(
                 LocalAnimationsActive provides isResumed,
                 LocalChatColors provides chatColors,
                 LocalChatFontSizeSp provides chatFontSizeSp,
+                LocalChatMediaPreviewScale provides chatMediaPreviewScale,
                 LocalAppFontFamily provides effectiveFontFamily,
                 LocalShowMessageSeconds provides showMessageSeconds,
                 LocalChatTextDisplayOptions provides chatTextDisplayOptions,

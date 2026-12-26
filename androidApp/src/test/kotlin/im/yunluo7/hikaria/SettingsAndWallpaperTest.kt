@@ -29,6 +29,9 @@ import im.yunluo7.hikaria.data.normalizeWallpaperRotation
 import im.yunluo7.hikaria.data.resolveWallpaperIsDark
 import im.yunluo7.hikaria.data.shouldShowServerNotice
 import im.yunluo7.hikaria.ui.components.resolveWallpaperEdgeFadeColors
+import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.MAX_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.MIN_CHAT_MEDIA_PREVIEW_SCALE
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -135,6 +138,16 @@ class SettingsAndWallpaperTest {
         assertEquals(MIN_CHAT_FONT_SIZE_SP, store.prefsState.chatFontSizeSp, 0.01f)
         store.setChatFontSizeSp(18f)
         assertEquals(18f, store.prefsState.chatFontSizeSp, 0.01f)
+
+        assertEquals(DEFAULT_CHAT_MEDIA_PREVIEW_SCALE, store.prefsState.chatMediaPreviewScale, 0.001f)
+        store.setChatMediaPreviewScale(2.4f)
+        assertEquals(MAX_CHAT_MEDIA_PREVIEW_SCALE, store.prefsState.chatMediaPreviewScale, 0.001f)
+        store.setChatMediaPreviewScale(0.1f)
+        assertEquals(MIN_CHAT_MEDIA_PREVIEW_SCALE, store.prefsState.chatMediaPreviewScale, 0.001f)
+        store.setChatMediaPreviewScale(Float.NaN)
+        assertEquals(DEFAULT_CHAT_MEDIA_PREVIEW_SCALE, store.prefsState.chatMediaPreviewScale, 0.001f)
+        store.setChatMediaPreviewScale(1.25f)
+        assertEquals(1.25f, store.prefsState.chatMediaPreviewScale, 0.001f)
 
         store.setUiScale(2.5f)
         assertEquals(MAX_UI_SCALE, store.prefsState.uiScale, 0.01f)

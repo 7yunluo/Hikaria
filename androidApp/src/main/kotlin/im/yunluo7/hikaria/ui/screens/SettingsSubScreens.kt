@@ -113,6 +113,14 @@ import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.AnimatedEmojiLottie
+import im.yunluo7.hikaria.ui.media.CHAT_MEDIA_PREVIEW_SCALE_STEPS
+import im.yunluo7.hikaria.ui.media.ChatMediaPreviewSampleContent
+import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.MAX_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.MIN_CHAT_MEDIA_PREVIEW_SCALE
+import im.yunluo7.hikaria.ui.media.formatChatMediaPreviewScalePercent
+import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
+import im.yunluo7.hikaria.ui.media.snapChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.ColorSource
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
@@ -1413,6 +1421,10 @@ fun ChatSettingsScreen(
 ) {
     val prefs = store.prefsState
     val roundedFontSize = prefs.chatFontSizeSp.roundToInt()
+    val effectiveMediaScale = sanitizeChatMediaPreviewScale(prefs.chatMediaPreviewScale)
+    val mediaScalePercent = formatChatMediaPreviewScalePercent(effectiveMediaScale)
+    val photoMaxWidthDp = (260f * effectiveMediaScale).roundToInt()
+    val stickerMaxDimDp = (148f * effectiveMediaScale).roundToInt()
 
     SettingsSubPageScaffold(
         title = "聊天设置",
@@ -1434,7 +1446,7 @@ fun ChatSettingsScreen(
         }
 
         item(key = "chat_wallpaper_and_font") {
-            SectionGroup(title = "聊天背景与字号") {
+            SectionGroup(title = "聊天背景与显示大小") {
                 val wpName = ChatWallpaperPresets.displayName(prefs.globalChatWallpaper)
                 val customCount = prefs.roomChatWallpapers.size
                 val wpSummary = if (customCount > 0) {
@@ -1510,6 +1522,97 @@ fun ChatSettingsScreen(
                             text = "较大 (${MAX_CHAT_FONT_SIZE_SP.toInt()} sp)",
                             fontSize = 11.sp,
                             color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+                }
+                GroupDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "图片与表情预览大小",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "单图上限 $photoMaxWidthDp dp · 表情上限 $stickerMaxDimDp dp，仅缩放聊天流中的图片与表情包贴图",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            )
+                        }
+                        ValueText("$mediaScalePercent%")
+                    }
+                    Slider(
+                        value = effectiveMediaScale,
+                        onValueChange = { next ->
+                            store.setChatMediaPreviewScale(snapChatMediaPreviewScale(next))
+                        },
+                        valueRange = MIN_CHAT_MEDIA_PREVIEW_SCALE..MAX_CHAT_MEDIA_PREVIEW_SCALE,
+                        steps = CHAT_MEDIA_PREVIEW_SCALE_STEPS,
+                        colors = themeSliderColors(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "较小 (${formatChatMediaPreviewScalePercent(MIN_CHAT_MEDIA_PREVIEW_SCALE)}%)",
+                            fontSize = 11.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                        if (mediaScalePercent != 100) {
+                            Text(
+                                text = "恢复默认 (100%)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        store.setChatMediaPreviewScale(DEFAULT_CHAT_MEDIA_PREVIEW_SCALE)
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                        Text(
+                            text = "较大 (${formatChatMediaPreviewScalePercent(MAX_CHAT_MEDIA_PREVIEW_SCALE)}%)",
+                            fontSize = 11.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(144.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(
+                                width = 0.8.dp,
+                                color = MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.65f),
+                                shape = RoundedCornerShape(14.dp),
+                            ),
+                    ) {
+                        ChatWallpaperBackground(
+                            wallpaper = prefs.globalChatWallpaper,
+                            fallbackColor = MiuixTheme.colorScheme.background,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                        ChatMediaPreviewSampleContent(
+                            previewScale = effectiveMediaScale,
+                            showMessageSeconds = prefs.showMessageSeconds,
+                            isDark = LocalChatColors.current.isDark,
                         )
                     }
                 }
