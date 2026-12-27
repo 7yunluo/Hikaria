@@ -807,6 +807,9 @@ class AppStore(
 
     private val pendingCloudHistoryByRoom = mutableMapOf<Long, PendingCloudHistoryFetch>()
     private val activeRoomCloudFetchJobs = mutableMapOf<Long, Job>()
+    private var openRoomPostJob: Job? = null
+    internal var openRoomPostDelayMsForTest: Long = 300L
+    internal var initialMessagesLoaderOverrideForTest: ((Long) -> Unit)? = null
     private var activeHistorySyncJob: Job? = null
     private var historySyncCancelTimeoutJob: Job? = null
     private var suppressHistorySyncProgressUntilInactive = false
@@ -1326,7 +1329,7 @@ class AppStore(
                             .lastOrNull { !it.id.startsWith("pending-") }
                             ?.time ?: 0L
                         val win = windowStateFor(rid)
-                        if (freshRoom != null && freshRoom.utime > latestLocalTime && !win.hasMoreNewer && !win.isInitialLoading) {
+                        if (freshRoom != null && freshRoom.utime > latestLocalTime && !win.hasMoreNewer && !win.isInitialLoading && !win.isJumping) {
                             loadInitialMessages(rid)
                         }
                     }
@@ -1806,7 +1809,7 @@ class AppStore(
             emitToast("请先配置 Bifröst 连接信息")
             return
         }
-        if (!bridgeClient.isConnected) {
+        if (!isEndpointSocketConnected()) {
             connectBridge()
             emitToast("正在重连 Bifröst 并同步会话…")
             return
@@ -1818,7 +1821,12 @@ class AppStore(
         historySyncCancelTimeoutJob = null
         refreshContactsFromBridge()
         val activeRoomId = selectedRoomId
-        activeRoomId?.let { loadInitialMessages(it) }
+        activeRoomId?.let { rid ->
+            val win = windowStateFor(rid)
+            if (!win.hasMoreNewer && !win.isJumping) {
+                loadInitialMessages(rid)
+            }
+        }
         val roomIdsToRefresh = (
             listOfNotNull(activeRoomId) +
                 rooms.sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
@@ -2260,6 +2268,8 @@ class AppStore(
         endpointMonitorJob?.cancel()
         endpointMonitorJob = null
         endpointMonitorIntervalMs = 0L
+        openRoomPostJob?.cancel()
+        openRoomPostJob = null
         endpointProbeSeq++
         isProbingEndpoints = false
         fallbackEndpoints = emptyList()
@@ -2615,6 +2625,8 @@ class AppStore(
     }
 
     fun openRoom(roomId: Long) {
+        openRoomPostJob?.cancel()
+        openRoomPostJob = null
         val previousRoomId = selectedRoomId
         if (previousRoomId != null && previousRoomId != roomId) {
             flushPendingDraftSync(previousRoomId)
@@ -2719,11 +2731,17 @@ class AppStore(
             if (shouldFetchInitialNow) {
                 loadInitialMessages(roomId)
             }
-            ioScope.launch {
-                delay(300L)
+            openRoomPostJob = ioScope.launch {
+                delay(openRoomPostDelayMsForTest)
                 onMain {
                     if (selectedRoomId != roomId) return@onMain
-                    if (!canSkipInitialFetch && !hasJumpForThisRoom && !shouldFetchInitialNow) {
+                    val curWin = windowStateFor(roomId)
+                    if (!canSkipInitialFetch &&
+                        !hasJumpForThisRoom &&
+                        !shouldFetchInitialNow &&
+                        !curWin.hasMoreNewer &&
+                        !curWin.isJumping
+                    ) {
                         loadInitialMessages(roomId)
                     } else {
                         loadGroupMetaAfterOpen(roomId)
@@ -2825,6 +2843,8 @@ class AppStore(
     }
 
     fun closeRoom() {
+        openRoomPostJob?.cancel()
+        openRoomPostJob = null
         selectedRoomId?.let { flushPendingDraftSync(it) }
         selectedRoomId = null
         replyingTo = null
@@ -3472,6 +3492,10 @@ class AppStore(
 
         val reqGenDeferred = CompletableDeferred<Long>()
         onMain {
+            if (roomId == selectedRoomId) {
+                openRoomPostJob?.cancel()
+                openRoomPostJob = null
+            }
             val nextGen = windowStateFor(roomId).generation + 1L
             updateWindow(roomId) { it.copy(isJumping = true, generation = nextGen) }
             reqGenDeferred.complete(nextGen)
@@ -3510,9 +3534,13 @@ class AppStore(
                 }
                 val current = messagesByRoom[roomId].orEmpty()
                 if (!curWin.hasMoreNewer && current.isNotEmpty()) {
-                    liveTailCacheByRoom[roomId] = current
+                    val existingTail = liveTailCacheByRoom[roomId].orEmpty()
+                    val mergedTail = MessageWindowReducer.sortAndDedupe(existingTail + current)
                         .filterNot { it.id.startsWith("pending-") }
                         .takeLast(40)
+                    if (mergedTail.isNotEmpty()) {
+                        liveTailCacheByRoom[roomId] = mergedTail
+                    }
                 }
                 val knownLiveTailIds = buildSet {
                     liveTailCacheByRoom[roomId].orEmpty().forEach { if (it.id.isNotBlank()) add(it.id) }
@@ -3520,6 +3548,8 @@ class AppStore(
                         current.forEach { if (it.id.isNotBlank() && !it.id.startsWith("pending-")) add(it.id) }
                     }
                 }
+                val liveTailSnapshot = liveTailCacheByRoom[roomId].orEmpty() +
+                    deferredIncomingByRoom[roomId].orEmpty()
                 val res = MessageWindowReducer.applyAroundWindow(
                     current = current,
                     currentWindow = curWin,
@@ -3529,6 +3559,7 @@ class AppStore(
                     afterRequested = MessageWindowReducer.JUMP_AROUND_AFTER,
                     knownLiveTailIds = knownLiveTailIds,
                     isAuthoritativeRemote = online,
+                    liveTailSnapshot = liveTailSnapshot,
                 )
                 if (res.targetFound) {
                     messagesByRoom = messagesByRoom + (roomId to res.messages)
@@ -3805,7 +3836,11 @@ class AppStore(
 
     fun loadInitialMessages(roomId: Long) {
         val curWin = windowStateFor(roomId)
-        if (curWin.isInitialLoading) return
+        if (curWin.isInitialLoading || curWin.hasMoreNewer || curWin.isJumping) return
+        initialMessagesLoaderOverrideForTest?.let { override ->
+            override(roomId)
+            return
+        }
         val reqGen = curWin.generation
         val activeRoomId = selectedRoomId
         updateWindow(roomId) { it.copy(isInitialLoading = true, olderLoadError = null) }
@@ -4026,7 +4061,7 @@ class AppStore(
     private fun reloadSelectedRoomIfTailAttached() {
         val rid = selectedRoomId ?: return
         val win = windowStateFor(rid)
-        if (win.hasMoreNewer || win.isInitialLoading) return
+        if (win.hasMoreNewer || win.isInitialLoading || win.isJumping) return
         loadInitialMessages(rid)
     }
 
@@ -4252,6 +4287,21 @@ class AppStore(
         sessionState = next
     }
 
+    internal fun setWindowStateForTest(roomId: Long, window: RoomMessageWindow) {
+        updateWindow(roomId) { window }
+    }
+
+    internal fun setLiveTailCacheForTest(roomId: Long, messages: List<Message>) {
+        if (messages.isEmpty()) {
+            liveTailCacheByRoom.remove(roomId)
+        } else {
+            liveTailCacheByRoom[roomId] = messages
+        }
+    }
+
+    internal fun liveTailCacheForTest(roomId: Long): List<Message> =
+        liveTailCacheByRoom[roomId].orEmpty()
+
     internal fun applyRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject) {
         if (partialObj.has("emoji_reactions")) {
             bumpReactionMessageEpoch(roomId, messageId)
@@ -4325,12 +4375,22 @@ class AppStore(
         persistRoomMessages(roomId, normalized)
         roomLoadedAtMs[roomId] = System.currentTimeMillis()
         val curWin = windowStateFor(roomId)
-        if (pendingFetch != null && curWin.hasMoreNewer) {
-            liveTailCacheByRoom[roomId] = normalized.takeLast(40)
-            updateWindow(roomId) {
-                it.copy(hasMoreOlder = true, olderLoadError = null)
+        if (curWin.hasMoreNewer || curWin.isJumping) {
+            val existingTail = liveTailCacheByRoom[roomId].orEmpty()
+            val deferred = deferredIncomingByRoom[roomId].orEmpty()
+            val mergedTail = MessageWindowReducer.sortAndDedupe(existingTail + deferred + normalized)
+                .filterNot { it.id.startsWith("pending-") }
+                .takeLast(40)
+            if (mergedTail.isNotEmpty()) {
+                liveTailCacheByRoom[roomId] = mergedTail
             }
-            loadOlderMessages(roomId, forceRetry = true)
+            reconcileRoomPreviewFromMessages(roomId, mergedTail.ifEmpty { normalized })
+            if (pendingFetch != null && !curWin.isJumping) {
+                updateWindow(roomId) {
+                    it.copy(hasMoreOlder = true, olderLoadError = null)
+                }
+                loadOlderMessages(roomId, forceRetry = true)
+            }
         } else {
             val existingPending = existingAll.filter { it.id.startsWith("pending-") }
             deferredIncomingByRoom.remove(roomId)
@@ -13547,6 +13607,8 @@ class AppStore(
         endpointMonitorJob?.cancel()
         endpointMonitorJob = null
         endpointMonitorIntervalMs = 0L
+        openRoomPostJob?.cancel()
+        openRoomPostJob = null
         synchronized(edtQueueLock) {
             edtPendingQueue.clear()
             edtDrainScheduled = false

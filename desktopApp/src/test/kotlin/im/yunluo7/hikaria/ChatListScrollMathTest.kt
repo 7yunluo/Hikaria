@@ -4,7 +4,10 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.data.MessageWindowReducer
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.ui.chat.ChatListScrollMath
+import im.yunluo7.hikaria.ui.chat.resolveDesktopMessageListKeys
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -202,5 +205,56 @@ class ChatListScrollMathTest {
                 bottomOffset = 1,
             ),
         )
+    }
+
+    @Test
+    fun blankIdFallbackKeysRemainStableAcrossNewerAppendsAndAvoidDuplicates() {
+        fun msg(
+            id: String,
+            time: Long,
+            senderId: Long,
+            content: String,
+            fileUrl: String? = null,
+        ) = Message(
+            id = id,
+            roomId = -1L,
+            senderId = senderId,
+            username = "User",
+            content = content,
+            timestamp = "12:00",
+            time = time,
+            files = if (fileUrl != null) listOf(MessageFile(url = fileUrl, type = "image/png")) else emptyList(),
+        )
+
+        val initial = listOf(
+            msg("m-1", 1_000L, 10L, "first"),
+            msg("", 2_000L, 20L, "blank-a"),
+            msg("", 2_000L, 20L, "blank-a"),
+            msg("", 3_000L, 30L, "blank-img", fileUrl = "https://example.com/a.png"),
+            msg("m-5", 4_000L, 10L, "fifth"),
+        )
+        val initialKeys = resolveDesktopMessageListKeys(initial) { it.id }
+
+        // Every key is non-blank and unique despite duplicate blank-ID messages
+        assertTrue(initialKeys.all { it.isNotBlank() })
+        assertEquals(initialKeys.size, initialKeys.toSet().size)
+        assertEquals("m-1", initialKeys[0])
+        assertEquals("m-5", initialKeys[4])
+
+        // Appending newer messages must not shift any pre-existing blank-ID fallback key
+        val newerPage = (6..25).map { idx ->
+            msg("m-$idx", idx * 1_000L, 10L, "newer-$idx")
+        }
+        val afterAppendKeys = resolveDesktopMessageListKeys(initial + newerPage) { it.id }
+        assertEquals(initialKeys, afterAppendKeys.subList(0, initial.size))
+
+        // Prepending distinct older messages keeps existing distinct blank-ID keys stable too
+        val olderPage = listOf(
+            msg("", 500L, 99L, "older-blank"),
+            msg("m-0", 900L, 10L, "older-settled"),
+        )
+        val afterPrependKeys = resolveDesktopMessageListKeys(olderPage + initial + newerPage) { it.id }
+        assertEquals(initialKeys, afterPrependKeys.subList(olderPage.size, olderPage.size + initial.size))
+        assertEquals(afterPrependKeys.size, afterPrependKeys.toSet().size)
     }
 }

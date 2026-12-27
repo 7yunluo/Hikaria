@@ -7,8 +7,10 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.ui.screens.ChatJumpNavigator
 import im.yunluo7.hikaria.ui.screens.ChatJumpOrigin
 import im.yunluo7.hikaria.ui.screens.UnreadAboveTracker
+import im.yunluo7.hikaria.ui.screens.resolveAndroidMessageListKeys
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -176,5 +178,37 @@ class ChatJumpStateTest {
         assertEquals(5, tracker.onViewportUpdated(fullChat, firstVisibleMessageIndex = 5))
         assertEquals("↑ 999+ 条未读", tracker.formatBannerText(1200))
         assertEquals("定位未读中…", tracker.formatBannerText(5, isLoading = true))
+    }
+
+    @Test
+    fun resolveAndroidMessageListKeysKeepsBlankIdKeysStableAcrossPrependAppendAndTrim() {
+        val older = fakeMsg("m-old-1")
+        val blankA = Message(
+            id = "",
+            roomId = -1L,
+            senderId = 100L,
+            username = "User",
+            content = "hello",
+            timestamp = "12:00",
+            time = 1000L,
+        )
+        val blankADup = blankA.copy()
+        val blankB = blankA.copy(content = "world", time = 1001L)
+        val newer = fakeMsg("m-new-1")
+
+        val base = listOf(blankA, blankADup, blankB)
+        val baseKeys = resolveAndroidMessageListKeys(base) { it.id }
+        assertEquals(3, baseKeys.toSet().size)
+        assertNotEquals(baseKeys[0], baseKeys[1])
+
+        // Prepending older messages & appending newer messages must not mutate blank-ID keys
+        val expanded = listOf(older) + base + listOf(newer)
+        val expandedKeys = resolveAndroidMessageListKeys(expanded) { it.id }
+        assertEquals(baseKeys, expandedKeys.subList(1, 4))
+
+        // Trimming older messages must also preserve remaining blank-ID keys
+        val trimmed = base + listOf(newer)
+        val trimmedKeys = resolveAndroidMessageListKeys(trimmed) { it.id }
+        assertEquals(baseKeys, trimmedKeys.subList(0, 3))
     }
 }

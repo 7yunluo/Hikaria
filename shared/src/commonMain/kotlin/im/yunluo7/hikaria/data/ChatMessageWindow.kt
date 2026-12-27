@@ -43,6 +43,12 @@ data class AroundWindowResult(
     val resolvedTargetId: String? = null,
 )
 
+@Immutable
+data class DetachedReanchorTarget(
+    val listIndex: Int,
+    val scrollOffset: Int,
+)
+
 object MessageWindowReducer {
     const val BRIDGE_PAGE_SIZE = 20
     const val LOCAL_PAGE_SIZE = 30
@@ -52,7 +58,7 @@ object MessageWindowReducer {
     const val TRIM_BATCH_SIZE = 60
     const val MIN_TRIM_SAFE_MARGIN = 60
     const val PREFETCH_OLDER_THRESHOLD = 10
-    const val PREFETCH_NEWER_THRESHOLD = 8
+    const val PREFETCH_NEWER_THRESHOLD = 12
     const val ANIMATED_SCROLL_MAX_DISTANCE = 20
 
     fun isActivelySendingPending(msg: Message): Boolean =
@@ -298,11 +304,138 @@ object MessageWindowReducer {
         return acc.toSortedArrayList()
     }
 
+    private fun idsMatchForWindow(left: String, right: String): Boolean {
+        if (left.isBlank() || right.isBlank()) return false
+        if (left == right) return true
+        if (MessageIdMatcher.isDuplicateMessageId(left, right)) return true
+        // For two full-timestamp private IDs, require isDuplicateMessageId (<= 5s drift + same random)
+        // so unrelated private messages with wrapped 16-bit sequences cannot falsely overlap.
+        if (MessageIdMatcher.privateDedupSignature(left) != null &&
+            MessageIdMatcher.privateDedupSignature(right) != null
+        ) {
+            return false
+        }
+        return MessageIdMatcher.isEquivalent(left, right)
+    }
+
+    private fun findMessageIndexEquivalent(messages: List<Message>, targetId: String): Int {
+        if (targetId.isBlank()) return -1
+        for (i in messages.indices) {
+            if (messages[i].id == targetId) return i
+        }
+        if (!MessageIdMatcher.isBase64MessageId(targetId)) return -1
+        for (i in messages.indices) {
+            val id = messages[i].id
+            if (id.isNotBlank() && MessageIdMatcher.isEquivalent(id, targetId)) return i
+        }
+        return -1
+    }
+
     private fun indexOfMessageId(messages: List<Message>, id: String): Int {
+        if (id.isBlank()) return -1
         for (i in messages.indices) {
             if (messages[i].id == id) return i
         }
+        if (!MessageIdMatcher.isBase64MessageId(id)) return -1
+        for (i in messages.indices) {
+            if (idsMatchForWindow(messages[i].id, id)) return i
+        }
         return -1
+    }
+
+    private fun hasAnyMatchingId(
+        candidates: List<Message>,
+        exactTargets: Set<String>,
+    ): Boolean {
+        if (candidates.isEmpty() || exactTargets.isEmpty()) return false
+        var candidateHasBase64 = false
+        for (i in candidates.indices) {
+            val id = candidates[i].id
+            if (id.isBlank()) continue
+            if (id in exactTargets) return true
+            if (!candidateHasBase64 && id.length in 22..28 && !id.startsWith("pending-")) {
+                candidateHasBase64 = true
+            }
+        }
+        if (!candidateHasBase64) return false
+
+        var privateByKey: HashMap<String, MutableList<Long>>? = null
+        var groupBySeq: HashMap<Long, MutableList<String>>? = null
+        var partialTargets: MutableList<String>? = null
+        for (targetId in exactTargets) {
+            if (targetId.length !in 22..28 || targetId.startsWith("pending-")) continue
+            val privSig = MessageIdMatcher.privateDedupSignature(targetId)
+            if (privSig != null) {
+                val map = privateByKey ?: HashMap<String, MutableList<Long>>().also { privateByKey = it }
+                map.getOrPut(privSig.key) { ArrayList(2) }.add(privSig.timeSec)
+                continue
+            }
+            val groupSeq = MessageIdMatcher.extractCachedGroupMessageSeq(targetId)
+            if (groupSeq != null) {
+                val map = groupBySeq ?: HashMap<Long, MutableList<String>>().also { groupBySeq = it }
+                map.getOrPut(groupSeq) { ArrayList(2) }.add(targetId)
+                continue
+            }
+            if (MessageIdMatcher.isBase64MessageId(targetId)) {
+                val list = partialTargets ?: ArrayList<String>(2).also { partialTargets = it }
+                list.add(targetId)
+            }
+        }
+        if (privateByKey == null && groupBySeq == null && partialTargets == null) {
+            return false
+        }
+
+        for (i in candidates.indices) {
+            val id = candidates[i].id
+            if (id.length !in 22..28 || id.startsWith("pending-")) continue
+            val privSig = MessageIdMatcher.privateDedupSignature(id)
+            if (privSig != null) {
+                val times = privateByKey?.get(privSig.key)
+                if (times != null) {
+                    for (j in times.indices) {
+                        if (abs(times[j] - privSig.timeSec) <= MessageIdMatcher.PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC) {
+                            return true
+                        }
+                    }
+                }
+                val partials = partialTargets
+                if (partials != null) {
+                    for (j in partials.indices) {
+                        if (MessageIdMatcher.isEquivalent(id, partials[j])) return true
+                    }
+                }
+                continue
+            }
+            val groupSeq = MessageIdMatcher.extractCachedGroupMessageSeq(id)
+            if (groupSeq != null) {
+                val groupTargets = groupBySeq?.get(groupSeq)
+                if (groupTargets != null) {
+                    for (j in groupTargets.indices) {
+                        if (MessageIdMatcher.isEquivalent(id, groupTargets[j])) return true
+                    }
+                }
+                continue
+            }
+            if (MessageIdMatcher.isBase64MessageId(id)) {
+                val partials = partialTargets
+                if (partials != null) {
+                    for (j in partials.indices) {
+                        if (MessageIdMatcher.isEquivalent(id, partials[j])) return true
+                    }
+                }
+                if (privateByKey != null) {
+                    for (targetId in exactTargets) {
+                        if (targetId.length in 22..28 &&
+                            MessageIdMatcher.privateDedupSignature(targetId) != null &&
+                            MessageIdMatcher.isEquivalent(id, targetId)
+                        ) {
+                            return true
+                        }
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private fun hasNoPendingInRange(messages: List<Message>, fromIndex: Int, toExclusive: Int): Boolean {
@@ -396,13 +529,8 @@ object MessageWindowReducer {
                 val id = liveTailSnapshot[i].id
                 if (id.isNotBlank()) liveTailIds.add(id)
             }
-            if (liveTailIds.isNotEmpty()) {
-                for (i in newerPage.indices) {
-                    if (newerPage[i].id in liveTailIds) {
-                        reachedLiveTail = true
-                        break
-                    }
-                }
+            if (hasAnyMatchingId(newerPage, liveTailIds)) {
+                reachedLiveTail = true
             }
         }
         if (!reachedLiveTail && newerPage.isNotEmpty() && deferredIncoming.isNotEmpty()) {
@@ -411,13 +539,8 @@ object MessageWindowReducer {
                 val id = deferredIncoming[i].id
                 if (id.isNotBlank()) deferredIds.add(id)
             }
-            if (deferredIds.isNotEmpty()) {
-                for (i in newerPage.indices) {
-                    if (newerPage[i].id in deferredIds) {
-                        reachedLiveTail = true
-                        break
-                    }
-                }
+            if (hasAnyMatchingId(newerPage, deferredIds)) {
+                reachedLiveTail = true
             }
         }
 
@@ -425,10 +548,10 @@ object MessageWindowReducer {
             if (reachedLiveTail) liveTailSnapshot.size + deferredIncoming.size else 0
         val acc = DedupeAccumulator(expectedSize)
         acc.addAll(current)
-        val addedCount = acc.addAllCountingNew(newerPage)
+        var addedCount = acc.addAllCountingNew(newerPage)
         if (reachedLiveTail) {
-            acc.addAll(liveTailSnapshot)
-            acc.addAll(deferredIncoming)
+            addedCount += acc.addAllCountingNew(liveTailSnapshot)
+            addedCount += acc.addAllCountingNew(deferredIncoming)
         }
         val merged = acc.toSortedArrayList()
 
@@ -481,24 +604,13 @@ object MessageWindowReducer {
         afterRequested: Int,
         knownLiveTailIds: Set<String>,
         isAuthoritativeRemote: Boolean,
+        liveTailSnapshot: List<Message> = emptyList(),
     ): AroundWindowResult {
         val sortedAround = sortAndDedupe(aroundPage)
-        var targetIdxInAround = -1
-        for (i in sortedAround.indices) {
-            if (MessageIdMatcher.isEquivalent(sortedAround[i].id, targetMessageId)) {
-                targetIdxInAround = i
-                break
-            }
-        }
+        val targetIdxInAround = findMessageIndexEquivalent(sortedAround, targetMessageId)
         if (targetIdxInAround < 0) {
-            var matchedInCurrent: Message? = null
-            for (i in current.indices) {
-                val msg = current[i]
-                if (MessageIdMatcher.isEquivalent(msg.id, targetMessageId)) {
-                    matchedInCurrent = msg
-                    break
-                }
-            }
+            val matchedIdxInCurrent = findMessageIndexEquivalent(current, targetMessageId)
+            val matchedInCurrent = if (matchedIdxInCurrent >= 0) current[matchedIdxInCurrent] else null
             return AroundWindowResult(
                 messages = current,
                 targetFound = matchedInCurrent != null,
@@ -508,42 +620,50 @@ object MessageWindowReducer {
                 resolvedTargetId = matchedInCurrent?.id,
             )
         }
-        val resolvedTargetId = sortedAround[targetIdxInAround].id
+        var resolvedTargetId = sortedAround[targetIdxInAround].id
 
-        var overlapsCurrent = false
-        if (current.isNotEmpty() && sortedAround.isNotEmpty()) {
-            val currentSettledIds = HashSet<String>(current.size * 2)
-            for (i in current.indices) {
-                val id = current[i].id
-                if (id.isNotBlank() && !id.startsWith("pending-")) {
-                    currentSettledIds.add(id)
-                }
-            }
-            if (currentSettledIds.isNotEmpty()) {
-                for (i in sortedAround.indices) {
-                    if (sortedAround[i].id in currentSettledIds) {
-                        overlapsCurrent = true
-                        break
+        val currentSettledIds = if (current.isNotEmpty() && sortedAround.isNotEmpty()) {
+            HashSet<String>(current.size * 2).apply {
+                for (i in current.indices) {
+                    val id = current[i].id
+                    if (id.isNotBlank() && !id.startsWith("pending-")) {
+                        add(id)
                     }
                 }
             }
+        } else {
+            emptySet()
         }
+        val overlapsCurrent = hasAnyMatchingId(sortedAround, currentSettledIds)
 
-        var overlapsLiveTail = false
-        if (knownLiveTailIds.isNotEmpty()) {
-            for (i in sortedAround.indices) {
-                if (sortedAround[i].id in knownLiveTailIds) {
-                    overlapsLiveTail = true
-                    break
+        val snapshotIds = if (liveTailSnapshot.isNotEmpty() && sortedAround.isNotEmpty()) {
+            HashSet<String>(liveTailSnapshot.size * 2).apply {
+                for (i in liveTailSnapshot.indices) {
+                    val id = liveTailSnapshot[i].id
+                    if (id.isNotBlank()) add(id)
                 }
             }
+        } else {
+            emptySet()
         }
+        val overlapsSnapshot = hasAnyMatchingId(sortedAround, snapshotIds)
+        val overlapsLiveTail = overlapsSnapshot || hasAnyMatchingId(sortedAround, knownLiveTailIds)
 
         if (overlapsCurrent) {
-            val acc = DedupeAccumulator(current.size + sortedAround.size)
+            val mergeSnapshot = overlapsSnapshot && currentWindow.hasMoreNewer
+            val acc = DedupeAccumulator(
+                current.size + sortedAround.size + if (mergeSnapshot) liveTailSnapshot.size else 0,
+            )
             acc.addAll(current)
             acc.addAll(sortedAround)
+            if (mergeSnapshot) {
+                acc.addAll(liveTailSnapshot)
+            }
             val merged = acc.toSortedArrayList()
+            val mergedTargetIdx = findMessageIndexEquivalent(merged, resolvedTargetId)
+            if (mergedTargetIdx >= 0) {
+                resolvedTargetId = merged[mergedTargetIdx].id
+            }
             var currentEarliest: Message? = null
             for (i in current.indices) {
                 if (!current[i].id.startsWith("pending-")) {
@@ -587,8 +707,26 @@ object MessageWindowReducer {
         val beforeCount = targetIdxInAround
         val afterCount = sortedAround.lastIndex - targetIdxInAround
         val nextHasMoreOlder = if (isAuthoritativeRemote) beforeCount >= beforeRequested else true
+        if (overlapsSnapshot) {
+            val acc = DedupeAccumulator(sortedAround.size + liveTailSnapshot.size)
+            acc.addAll(sortedAround)
+            acc.addAll(liveTailSnapshot)
+            val merged = acc.toSortedArrayList()
+            val mergedTargetIdx = findMessageIndexEquivalent(merged, resolvedTargetId)
+            if (mergedTargetIdx >= 0) {
+                resolvedTargetId = merged[mergedTargetIdx].id
+            }
+            return AroundWindowResult(
+                messages = merged,
+                targetFound = true,
+                overlappedExisting = false,
+                hasMoreOlder = nextHasMoreOlder,
+                hasMoreNewer = false,
+                resolvedTargetId = resolvedTargetId,
+            )
+        }
         val nextHasMoreNewer = when {
-            overlapsLiveTail -> false
+            overlapsLiveTail -> true
             isAuthoritativeRemote -> afterCount >= afterRequested
             else -> true
         }
@@ -600,6 +738,66 @@ object MessageWindowReducer {
             hasMoreNewer = nextHasMoreNewer,
             resolvedTargetId = resolvedTargetId,
         )
+    }
+
+    fun resolveDetachedNewerPageReanchor(
+        messages: List<Message>,
+        previousTailMsgId: String,
+        currentBottomOffset: Int,
+        firstVisibleIndex: Int,
+        firstVisibleKey: Any?,
+        bottomChromeKeys: Set<Any>,
+        wasAnchoredOnBottomChrome: Boolean,
+        lastRealAnchorMsgId: String?,
+        lastRealAnchorScrollOffset: Int,
+        hasVisibleItems: Boolean,
+    ): DetachedReanchorTarget? {
+        if (messages.isEmpty() || previousTailMsgId.isBlank()) return null
+        val anchorTailChronoIdx = findMessageIndexEquivalent(messages, previousTailMsgId)
+        if (anchorTailChronoIdx < 0) return null
+        val anchorTailListIdx = chronoToListIndex(anchorTailChronoIdx, messages.size, currentBottomOffset)
+        if (anchorTailListIdx <= currentBottomOffset) return null
+
+        if (!hasVisibleItems) {
+            return if (firstVisibleIndex < currentBottomOffset || wasAnchoredOnBottomChrome) {
+                DetachedReanchorTarget(listIndex = anchorTailListIdx, scrollOffset = 0)
+            } else {
+                null
+            }
+        }
+
+        if (firstVisibleKey != null && firstVisibleKey in bottomChromeKeys) {
+            return DetachedReanchorTarget(listIndex = anchorTailListIdx, scrollOffset = 0)
+        }
+
+        if (firstVisibleIndex < anchorTailListIdx) {
+            if (wasAnchoredOnBottomChrome) {
+                return DetachedReanchorTarget(listIndex = anchorTailListIdx, scrollOffset = 0)
+            }
+            if (!lastRealAnchorMsgId.isNullOrBlank()) {
+                val restoredChronoIdx = findMessageIndexEquivalent(messages, lastRealAnchorMsgId)
+                if (restoredChronoIdx >= 0) {
+                    val restoredListIdx = chronoToListIndex(restoredChronoIdx, messages.size, currentBottomOffset)
+                    if (restoredListIdx >= anchorTailListIdx) {
+                        return if (firstVisibleIndex < anchorTailListIdx - 1 || (restoredListIdx - firstVisibleIndex) > 2) {
+                            DetachedReanchorTarget(
+                                listIndex = restoredListIdx,
+                                scrollOffset = lastRealAnchorScrollOffset.coerceAtLeast(0),
+                            )
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }
+            return if (firstVisibleIndex < anchorTailListIdx - 1) {
+                DetachedReanchorTarget(listIndex = anchorTailListIdx, scrollOffset = 0)
+            } else {
+                null
+            }
+        }
+
+        return null
     }
 
     fun chronoToListIndex(chronoIdx: Int, messageCount: Int, bottomOffset: Int): Int =

@@ -2721,4 +2721,199 @@ class AppStoreTest {
             store.close()
         }
     }
+
+    @Test
+    fun unsolicitedApplySetMessagesPreservesDetachedWindowAndRefreshesLiveTail() {
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            val roomId = -556677L
+            val room = Room(
+                roomId = roomId,
+                roomName = "群聊",
+                utime = 1_700_000_050_000L,
+                lastMessage = LastMessage(content = "tail-50", timestamp = "10:00", username = "成员", userId = 100L),
+            )
+            val detachedWindow = (1..25).map { idx ->
+                Message(
+                    id = "win-$idx",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "成员",
+                    content = "win-$idx",
+                    timestamp = "09:00",
+                    time = 1_700_000_000_000L + idx * 1_000L,
+                )
+            }
+            val initialLiveTail = (41..50).map { idx ->
+                Message(
+                    id = "tail-$idx",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "成员",
+                    content = "tail-$idx",
+                    timestamp = "10:00",
+                    time = 1_700_000_000_000L + idx * 1_000L,
+                )
+            }
+            store.seedStateForTest(rooms = listOf(room))
+            store.seedDetachedWindowForTest(
+                roomId = roomId,
+                windowMessages = detachedWindow,
+                liveTail = initialLiveTail,
+            )
+            val beforeGen = store.windowStateFor(roomId).generation
+
+            // Unsolicited Bridge setMessages (no pending manual cloud backfill) with 45 latest messages
+            val broadcastLatest = (45..90).map { idx ->
+                Message(
+                    id = "tail-$idx",
+                    roomId = roomId,
+                    senderId = 101L,
+                    username = "新成员",
+                    content = "tail-$idx",
+                    timestamp = "10:30:00",
+                    time = 1_700_000_000_000L + idx * 1_000L,
+                )
+            }
+            store.applySetMessages(roomId, broadcastLatest)
+
+            // Detached window must remain untouched (no gap-stitching, no replacement, no generation bump)
+            assertEquals(detachedWindow.map { it.id }, store.messagesFor(roomId).map { it.id })
+            val winAfter = store.windowStateFor(roomId)
+            assertTrue(winAfter.hasMoreNewer)
+            assertEquals(beforeGen, winAfter.generation)
+
+            // Live tail cache is refreshed and capped to last 40, and room preview tracks newest tail
+            val refreshedTail = store.liveTailCacheForTest(roomId)
+            assertEquals(40, refreshedTail.size)
+            assertEquals("tail-51", refreshedTail.first().id)
+            assertEquals("tail-90", refreshedTail.last().id)
+            val updatedRoom = store.rooms.first { it.roomId == roomId }
+            assertEquals("tail-90", updatedRoom.lastMessage.content)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun unsolicitedApplySetMessagesPreservesInFlightJumpGeneration() {
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            val roomId = -556678L
+            val existing = (1..10).map { idx ->
+                Message(
+                    id = "m-$idx",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "成员",
+                    content = "m-$idx",
+                    timestamp = "09:00",
+                    time = 1_700_000_000_000L + idx * 1_000L,
+                )
+            }
+            store.seedStateForTest(messagesByRoom = mapOf(roomId to existing))
+            store.setWindowJumpingForTest(roomId, jumping = true)
+            val genBefore = store.windowStateFor(roomId).generation
+
+            val broadcast = listOf(
+                Message(
+                    id = "m-99",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "成员",
+                    content = "m-99",
+                    timestamp = "10:00",
+                    time = 1_700_000_099_000L,
+                ),
+            )
+            store.applySetMessages(roomId, broadcast)
+
+            assertEquals(existing.map { it.id }, store.messagesFor(roomId).map { it.id })
+            assertEquals(genBefore, store.windowStateFor(roomId).generation)
+            assertTrue(store.windowStateFor(roomId).isJumping)
+            assertEquals(listOf("m-99"), store.liveTailCacheForTest(roomId).map { it.id })
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun detachedAndJumpingWindowGuardsBlockInitialFetchAndDelayedOpenRefetch() {
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            val roomId = -556679L
+            val room = Room(
+                roomId = roomId,
+                roomName = "群聊",
+                utime = 1_700_000_050_000L,
+                unreadCount = 30,
+            )
+            val cachedMsgs = (31..50).map { idx ->
+                Message(
+                    id = "m-$idx",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "成员",
+                    content = "m-$idx",
+                    timestamp = "10:00",
+                    time = 1_700_000_000_000L + idx * 1_000L,
+                )
+            }
+            val detachedMsgs = (1..20).map { idx ->
+                Message(
+                    id = "m-$idx",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "成员",
+                    content = "m-$idx",
+                    timestamp = "09:00",
+                    time = 1_700_000_000_000L + idx * 1_000L,
+                )
+            }
+            store.seedStateForTest(
+                rooms = listOf(room),
+                messagesByRoom = mapOf(roomId to cachedMsgs),
+            )
+            store.setSessionStateForTest(
+                BridgeSessionState.Connected(
+                    account = OnlineAccountInfo(uin = 10001L, nick = "Test"),
+                    bridgeVersion = "1.0.0",
+                    protocolVersion = "2.26.10",
+                    searchCursor = false,
+                    historyCursor = false,
+                ),
+            )
+
+            // openRoom with cached messages schedules the 300ms delayed openRoomPostJob
+            store.openRoom(roomId)
+            assertFalse(store.windowStateFor(roomId).isInitialLoading)
+
+            // User jumps to unread start within 300ms, entering a detached window
+            store.seedDetachedWindowForTest(
+                roomId = roomId,
+                windowMessages = detachedMsgs,
+                liveTail = cachedMsgs,
+            )
+
+            // Direct loadInitialMessages and delayed openRoomPostJob must NOT start an initial fetch
+            store.loadInitialMessages(roomId)
+            assertFalse(store.windowStateFor(roomId).isInitialLoading)
+            Thread.sleep(420L)
+            assertFalse(store.windowStateFor(roomId).isInitialLoading)
+            assertTrue(store.windowStateFor(roomId).hasMoreNewer)
+            assertEquals(detachedMsgs.map { it.id }, store.messagesFor(roomId).map { it.id })
+
+            // Jumping guard also blocks loadInitialMessages even when hasMoreNewer is false
+            val jumpingRoomId = -556680L
+            store.seedStateForTest(
+                rooms = listOf(room, room.copy(roomId = jumpingRoomId)),
+                messagesByRoom = mapOf(roomId to detachedMsgs, jumpingRoomId to cachedMsgs),
+            )
+            store.setWindowJumpingForTest(jumpingRoomId, jumping = true)
+            store.loadInitialMessages(jumpingRoomId)
+            assertFalse(store.windowStateFor(jumpingRoomId).isInitialLoading)
+        } finally {
+            store.close()
+        }
+    }
 }

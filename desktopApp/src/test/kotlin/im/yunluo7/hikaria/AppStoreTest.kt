@@ -37,6 +37,7 @@ import im.yunluo7.hikaria.model.resolveSenderBadge
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.ReactionChoice
 import im.yunluo7.hikaria.data.RoomListEntry
+import im.yunluo7.hikaria.data.RoomMessageWindow
 import im.yunluo7.hikaria.data.buildRoomListEntries
 import im.yunluo7.hikaria.data.filterAssistantRoomsForList
 import im.yunluo7.hikaria.data.filterAssistantRoomsForList
@@ -2895,6 +2896,293 @@ class AppStoreTest {
             val probesAfterDisconnect = probeCalls.get()
             Thread.sleep(150L)
             assertEquals(probesAfterDisconnect, probeCalls.get())
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun applySetMessagesPreservesDetachedWindowAndMergesLiveTailOnUnsolicitedPush() {
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            val roomId = -81234567L
+            val detachedWindow = (25..75).map { idx ->
+                Message(
+                    id = "m-$idx",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "Alice",
+                    content = "unread-$idx",
+                    timestamp = "10:00",
+                    time = idx * 1_000L,
+                )
+            }
+            val existingTail = (165..185).map { idx ->
+                Message(
+                    id = "m-$idx",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "Alice",
+                    content = "tail-$idx",
+                    timestamp = "10:10",
+                    time = idx * 1_000L,
+                )
+            }
+            val unsolicitedPush = (180..215).map { idx ->
+                Message(
+                    id = "m-$idx",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "Alice",
+                    content = "push-$idx",
+                    timestamp = "10:20",
+                    time = idx * 1_000L,
+                )
+            }
+            store.seedStateForTest(
+                rooms = listOf(Room(roomId = roomId, roomName = "Detached Group", utime = 185_000L)),
+                messagesByRoom = mapOf(roomId to detachedWindow),
+            )
+            store.setLiveTailCacheForTest(roomId, existingTail)
+            store.setWindowStateForTest(
+                roomId,
+                RoomMessageWindow(
+                    hasMoreOlder = true,
+                    hasMoreNewer = true,
+                    generation = 7L,
+                ),
+            )
+
+            // Unsolicited Bridge setMessages push must not overwrite or gap-stitch detached window
+            val pendingMsg = Message(
+                id = "pending-local-1",
+                roomId = roomId,
+                senderId = 100L,
+                username = "Alice",
+                content = "sending",
+                timestamp = "10:25",
+                time = 220_000L,
+                isSelf = true,
+                sendStatus = SendStatus.SENDING,
+            )
+            store.applySetMessages(roomId, unsolicitedPush + pendingMsg)
+
+            assertEquals(detachedWindow.map { it.id }, store.messagesFor(roomId).map { it.id })
+            val winAfter = store.windowStateFor(roomId)
+            assertTrue(winAfter.hasMoreNewer)
+            assertEquals(7L, winAfter.generation)
+            // Merged live tail retains last 40 sorted unique non-pending messages (176..215)
+            val cachedTail = store.liveTailCacheForTest(roomId)
+            assertEquals(40, cachedTail.size)
+            assertEquals("m-176", cachedTail.first().id)
+            assertEquals("m-215", cachedTail.last().id)
+            assertTrue(cachedTail.none { it.id.startsWith("pending-") })
+            assertEquals(215_000L, store.rooms.first { it.roomId == roomId }.utime)
+
+            // In-flight jump (isJumping = true, even before hasMoreNewer flips) also preserves window & generation
+            store.setWindowStateForTest(
+                roomId,
+                RoomMessageWindow(
+                    hasMoreOlder = true,
+                    hasMoreNewer = false,
+                    isJumping = true,
+                    generation = 9L,
+                ),
+            )
+            store.applySetMessages(roomId, unsolicitedPush)
+            assertEquals(detachedWindow.map { it.id }, store.messagesFor(roomId).map { it.id })
+            assertTrue(store.windowStateFor(roomId).isJumping)
+            assertEquals(9L, store.windowStateFor(roomId).generation)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun applySetMessagesWithPendingBackfillWhileDetachedKeepsWindowAndUpdatesTail() {
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            val roomId = -81234568L
+            val detachedWindow = (30..50).map { idx ->
+                Message(
+                    id = "d-$idx",
+                    roomId = roomId,
+                    senderId = 200L,
+                    username = "Bob",
+                    content = "msg-$idx",
+                    timestamp = "11:00",
+                    time = idx * 1_000L,
+                )
+            }
+            val backfillLatest = (100..115).map { idx ->
+                Message(
+                    id = "d-$idx",
+                    roomId = roomId,
+                    senderId = 200L,
+                    username = "Bob",
+                    content = "latest-$idx",
+                    timestamp = "11:20",
+                    time = idx * 1_000L,
+                )
+            }
+            store.seedStateForTest(
+                rooms = listOf(Room(roomId = roomId, roomName = "Backfill Group", utime = 50_000L)),
+                messagesByRoom = mapOf(roomId to detachedWindow),
+            )
+            store.setWindowStateForTest(
+                roomId,
+                RoomMessageWindow(
+                    hasMoreOlder = false,
+                    hasMoreNewer = true,
+                    generation = 3L,
+                ),
+            )
+            store.registerPendingCloudHistoryFetch(
+                roomId = roomId,
+                requestedLimit = 25,
+                mode = CloudHistoryFetchMode.OLDER_FROM_EARLIEST,
+                anchorMessageId = "d-30",
+            )
+
+            store.applySetMessages(roomId, backfillLatest)
+
+            assertEquals(detachedWindow.map { it.id }, store.messagesFor(roomId).map { it.id })
+            assertTrue(store.windowStateFor(roomId).hasMoreNewer)
+            assertEquals(backfillLatest.map { it.id }, store.liveTailCacheForTest(roomId).map { it.id })
+            assertFalse(roomId in store.fetchingCloudHistoryRoomIds)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun openRoomPostJobRespectsDetachedWindowJumpingAndLoadMessagesAroundCancellation() {
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            val roomId = -81234569L
+            val cached = (1..20).map { idx ->
+                Message(
+                    id = "c-$idx",
+                    roomId = roomId,
+                    senderId = 100L,
+                    username = "Alice",
+                    content = "cached-$idx",
+                    timestamp = "09:00",
+                    time = idx * 1_000L,
+                )
+            }
+            val loadedInitialRooms = java.util.concurrent.CopyOnWriteArrayList<Long>()
+            store.openRoomPostDelayMsForTest = 50L
+            store.initialMessagesLoaderOverrideForTest = { rid -> loadedInitialRooms.add(rid) }
+            store.setSessionStateForTest(
+                BridgeSessionState.Connected(
+                    account = OnlineAccountInfo(uin = 10001L, nick = "Test"),
+                    bridgeVersion = "1.0.0",
+                    protocolVersion = "2.26.10",
+                    searchCursor = false,
+                    historyCursor = false,
+                ),
+            )
+            store.seedStateForTest(
+                rooms = listOf(Room(roomId = roomId, roomName = "Cached Group", utime = 20_000L)),
+                messagesByRoom = mapOf(roomId to cached),
+            )
+
+            // Attached room with cached messages triggers delayed loadInitialMessages normally
+            store.openRoom(roomId)
+            awaitCondition { loadedInitialRooms.size == 1 }
+            assertEquals(roomId, loadedInitialRooms.last())
+
+            // Switching to detached window before post-open delay fires skips loadInitialMessages
+            store.openRoom(roomId)
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = true))
+            Thread.sleep(140L)
+            assertEquals(1, loadedInitialRooms.size)
+
+            // Entering isJumping before post-open delay fires skips loadInitialMessages
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false))
+            store.openRoom(roomId)
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false, isJumping = true))
+            Thread.sleep(140L)
+            assertEquals(1, loadedInitialRooms.size)
+
+            // Calling loadMessagesAround cancels pending openRoomPostJob even if target is not found offline
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false))
+            store.openRoom(roomId)
+            runBlocking { store.loadMessagesAround(roomId, "missing-target") }
+            assertFalse(store.windowStateFor(roomId).isJumping)
+            Thread.sleep(140L)
+            assertEquals(1, loadedInitialRooms.size)
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun syncRoomsAndHistorySkipsInitialReloadWhenActiveRoomDetachedOrJumping() {
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            val roomId = -81234570L
+            val loadedInitialRooms = java.util.concurrent.CopyOnWriteArrayList<Long>()
+            store.openRoomPostDelayMsForTest = 60_000L
+            store.initialMessagesLoaderOverrideForTest = { rid -> loadedInitialRooms.add(rid) }
+            store.endpointConnectHandlerForTest = {}
+            store.bridgeConnectedOverrideForTest = true
+            store.updateBridgeEndpoints(
+                serverUrls = listOf("http://127.0.0.1:6789"),
+                pinnedServerUrl = "http://127.0.0.1:6789",
+                privateKey = "f".repeat(64),
+                autoConnect = false,
+            )
+            store.seedStateForTest(
+                rooms = listOf(Room(roomId = roomId, roomName = "Sync Guard Group", utime = 10_000L)),
+                messagesByRoom = mapOf(
+                    roomId to listOf(
+                        Message(
+                            id = "s-1",
+                            roomId = roomId,
+                            senderId = 100L,
+                            username = "Alice",
+                            content = "hello",
+                            timestamp = "12:00",
+                            time = 10_000L,
+                        ),
+                    ),
+                ),
+            )
+            store.openRoom(roomId)
+
+            // Detached window: syncRoomsAndHistory must not reset via loadInitialMessages
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = true))
+            store.syncRoomsAndHistory()
+            assertEquals(0, loadedInitialRooms.size)
+            awaitCondition(timeoutMs = 2_000L) { !store.isRefreshingRooms }
+
+            // Jumping window: syncRoomsAndHistory must not reset via loadInitialMessages
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false, isJumping = true))
+            store.syncRoomsAndHistory()
+            assertEquals(0, loadedInitialRooms.size)
+            awaitCondition(timeoutMs = 2_000L) { !store.isRefreshingRooms }
+
+            // Attached live-tail window: syncRoomsAndHistory reloads active room normally
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false, isJumping = false))
+            store.syncRoomsAndHistory()
+            assertEquals(listOf(roomId), loadedInitialRooms.toList())
+            awaitCondition(timeoutMs = 2_000L) { !store.isRefreshingRooms }
+
+            // Direct loadInitialMessages calls are also blocked while detached, jumping, or already loading
+            loadedInitialRooms.clear()
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = true))
+            store.loadInitialMessages(roomId)
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false, isJumping = true))
+            store.loadInitialMessages(roomId)
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false, isInitialLoading = true))
+            store.loadInitialMessages(roomId)
+            assertTrue(loadedInitialRooms.isEmpty())
+
+            store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false))
+            store.loadInitialMessages(roomId)
+            assertEquals(listOf(roomId), loadedInitialRooms.toList())
         } finally {
             store.close()
         }
