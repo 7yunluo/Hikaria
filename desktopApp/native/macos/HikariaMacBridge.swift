@@ -33,7 +33,13 @@ private func jsonString(_ object: Any) -> String? {
 }
 
 private func hasAppBundleId() -> Bool {
-    guard let bid = Bundle.main.bundleIdentifier else { return false }
+    let bundle = Bundle.main
+    // CLI binaries inside a JDK's Contents/Home/bin/ can report a non-nil bundleIdentifier
+    // while not being a real .app bundle, causing UNUserNotificationCenter/SMAppService to abort.
+    guard bundle.bundleURL.standardizedFileURL.pathExtension.lowercased() == "app" else {
+        return false
+    }
+    guard let bid = bundle.bundleIdentifier else { return false }
     return !bid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 }
 

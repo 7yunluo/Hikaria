@@ -297,7 +297,7 @@ class VoiceCallControllerTest {
         controller.hangup()
         assertEquals(1, transport.hangupCount)
         assertTrue(media.stopCount >= 1)
-        delay(50L)
+        awaitCondition { controller.state.value.phase == VoiceCallPhase.IDLE }
         assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
         scope.cancel()
     }
@@ -326,7 +326,7 @@ class VoiceCallControllerTest {
         )
         assertFalse(media.ringtonePlaying)
         assertEquals("已在其他设备接听", controller.state.value.statusText)
-        delay(40L)
+        awaitCondition { controller.state.value.phase == VoiceCallPhase.IDLE }
         assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
         scope.cancel()
     }
@@ -541,7 +541,7 @@ class VoiceCallControllerTest {
         controller.hangup()
         assertEquals(1, transport.leaveGroupCount)
         assertEquals(0, transport.hangupCount)
-        delay(40L)
+        awaitCondition { controller.state.value.phase == VoiceCallPhase.IDLE }
         assertEquals(VoiceCallPhase.IDLE, controller.state.value.phase)
         assertEquals(2, controller.groupCallStatusFor(555666777L)?.memberCount)
 
