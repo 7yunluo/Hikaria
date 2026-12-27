@@ -52,8 +52,8 @@ android {
         applicationId = "im.yunluo7.hikaria"
         minSdk = 31
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GIT_COMMIT_SHA", "\"$resolvedGitCommitSha\"")
         buildConfigField("long", "GIT_COMMIT_EPOCH_SECONDS", "${resolvedGitCommitEpochSeconds}L")

@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "im.yunluo7.hikaria"
-version = "0.3.0"
+version = "1.0.0"
 
 kotlin {
     jvmToolchain(25)
@@ -226,7 +226,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.AppImage, TargetFormat.Deb, TargetFormat.Exe, TargetFormat.Dmg)
             packageName = "Hikaria"
-            packageVersion = "0.3.0"
+            packageVersion = "1.0.0"
             description = "Hikaria 琉光 Desktop"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("packaging/app-resources"))
             modules(
@@ -256,7 +256,7 @@ compose.desktop {
                 dockName = "Hikaria 琉光"
                 packageName = "Hikaria"
                 // macOS jpackage requires CFBundleVersion/app-version major component >= 1
-                packageVersion = "1.0.3"
+                packageVersion = "1.0.0"
                 iconFile.set(project.file("src/main/resources/icons/hikaria.icns"))
                 entitlementsFile.set(project.file("packaging/macos/entitlements.plist"))
                 runtimeEntitlementsFile.set(project.file("packaging/macos/runtime-entitlements.plist"))
