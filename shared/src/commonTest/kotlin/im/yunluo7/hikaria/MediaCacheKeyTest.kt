@@ -6,6 +6,7 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheEntry
 import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.RemoteImageProbeInfo
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import org.junit.Assert.assertEquals
@@ -101,13 +102,47 @@ class MediaCacheKeyTest {
     @Test
     fun gifAutoDownloadLimitAndContentRangeParsingWork() {
         val limit = QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
-        assertEquals(3L * 1024L * 1024L, limit)
+        assertEquals(5L * 1024L * 1024L, limit)
+
+        assertEquals(limit, QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(loadOriginalByDefault = false, isOnWifi = false))
+        assertNull(QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(loadOriginalByDefault = false, isOnWifi = true))
+        assertNull(QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(loadOriginalByDefault = true, isOnWifi = false))
+        assertNull(QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(loadOriginalByDefault = true, isOnWifi = true))
 
         assertTrue(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(null))
         assertTrue(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(limit))
         assertFalse(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(limit + 1L))
+        assertTrue(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(50L * 1024L * 1024L, maxBytes = null))
         assertFalse(QqImageUrlPolicy.exceedsAutoDownloadGifLimit(limit))
         assertTrue(QqImageUrlPolicy.exceedsAutoDownloadGifLimit(limit + 1L))
+        assertFalse(QqImageUrlPolicy.exceedsAutoDownloadGifLimit(50L * 1024L * 1024L, maxBytes = null))
+
+        val staleFourMbProbe = RemoteImageProbeInfo(
+            identity = "nt:gif4m",
+            isGif = true,
+            contentLengthBytes = 4L * 1024L * 1024L,
+            exceedsAutoDownloadGifLimit = true,
+        )
+        assertFalse(staleFourMbProbe.exceedsAutoDownloadGifLimitFor(limit))
+        assertFalse(staleFourMbProbe.exceedsAutoDownloadGifLimitFor(null))
+
+        val sixMbProbe = RemoteImageProbeInfo(
+            identity = "nt:gif6m",
+            isGif = true,
+            contentLengthBytes = 6L * 1024L * 1024L,
+            exceedsAutoDownloadGifLimit = false,
+        )
+        assertTrue(sixMbProbe.exceedsAutoDownloadGifLimitFor(limit))
+        assertFalse(sixMbProbe.exceedsAutoDownloadGifLimitFor(null))
+
+        val chunkedOversizedProbe = RemoteImageProbeInfo(
+            identity = "nt:gifchunked",
+            isGif = true,
+            contentLengthBytes = null,
+            exceedsAutoDownloadGifLimit = true,
+        )
+        assertTrue(chunkedOversizedProbe.exceedsAutoDownloadGifLimitFor(limit))
+        assertFalse(chunkedOversizedProbe.exceedsAutoDownloadGifLimitFor(null))
 
         assertEquals(2_457_600L, QqImageUrlPolicy.parseContentRangeTotalLength("bytes 0-31/2457600"))
         assertEquals(4_194_304L, QqImageUrlPolicy.parseContentRangeTotalLength("bytes */4194304"))
@@ -143,6 +178,36 @@ class MediaCacheKeyTest {
                 loadOriginalByDefault = false,
                 fileSizeBytes = limit + 1L,
                 maxAutoDownloadGifBytes = limit,
+            ),
+        )
+        assertFalse(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntUrl,
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/gif",
+                loadOriginalByDefault = false,
+                fileSizeBytes = 20L * 1024L * 1024L,
+                maxAutoDownloadGifBytes = null,
+            ),
+        )
+        assertFalse(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntUrl,
+                category = MediaCacheCategory.STICKERS,
+                mimeType = "image/gif",
+                loadOriginalByDefault = false,
+                fileSizeBytes = 20L * 1024L * 1024L,
+                maxAutoDownloadGifBytes = null,
+            ),
+        )
+        assertTrue(
+            QqImageUrlPolicy.shouldUseThumbnail(
+                url = ntUrl,
+                category = MediaCacheCategory.PHOTOS,
+                mimeType = "image/jpeg",
+                loadOriginalByDefault = false,
+                fileSizeBytes = 2L * 1024L * 1024L,
+                maxAutoDownloadGifBytes = null,
             ),
         )
         assertFalse(

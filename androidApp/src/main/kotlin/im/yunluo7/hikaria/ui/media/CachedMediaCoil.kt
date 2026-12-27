@@ -132,11 +132,7 @@ class CachedMediaImageFetcher(
                 }
 
                 val knownOversizedGif = data.autoDownloadGifMaxBytes != null &&
-                    mediaCache.getProbeInfo(data.url)?.let { probe ->
-                        val probeLen = probe.contentLengthBytes
-                        probe.isGif && (probe.exceedsAutoDownloadGifLimit ||
-                            (probeLen != null && probeLen > data.autoDownloadGifMaxBytes))
-                    } == true
+                    mediaCache.getProbeInfo(data.url)?.exceedsAutoDownloadGifLimitFor(data.autoDownloadGifMaxBytes) == true
                 val canReturnCachedThumb = data.preferThumbnail || knownOversizedGif
                 val existingThumb = if (canReturnCachedThumb) {
                     mediaCache.getCachedThumbnailFile(data.cacheKey, data.url, touchAccess = true)
@@ -147,7 +143,7 @@ class CachedMediaImageFetcher(
                     null
                 }
                 if (existingThumb != null) {
-                    if (data.probeOriginalForGif && data.autoDownloadGifMaxBytes != null && !knownOversizedGif) {
+                    if (data.probeOriginalForGif && !knownOversizedGif) {
                         mediaCache.scheduleBackgroundGifUpgradeIfNeeded(
                             cacheKey = data.cacheKey,
                             roomId = data.roomId,

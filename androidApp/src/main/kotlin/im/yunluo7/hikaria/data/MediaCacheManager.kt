@@ -385,12 +385,18 @@ class MediaCacheManager(
             if (identity.isNotEmpty() && isHashIndexedImageCategory(tracked.category)) {
                 val isGif = tracked.mimeType.equals("image/gif", ignoreCase = true)
                 val existingProbe = probeCache[identity]
-                if (isGif && (existingProbe == null || !existingProbe.isGif || existingProbe.exceedsAutoDownloadGifLimit)) {
+                val resolvedSize = tracked.sizeBytes.takeIf { it > 0L } ?: existingProbe?.contentLengthBytes
+                val resolvedExceeds = QqImageUrlPolicy.exceedsAutoDownloadGifLimit(resolvedSize)
+                if (isGif && (existingProbe == null ||
+                        !existingProbe.isGif ||
+                        existingProbe.contentLengthBytes != resolvedSize ||
+                        existingProbe.exceedsAutoDownloadGifLimit != resolvedExceeds)
+                ) {
                     val updated = RemoteImageProbeInfo(
                         identity = identity,
                         isGif = true,
-                        contentLengthBytes = tracked.sizeBytes.takeIf { it > 0L } ?: existingProbe?.contentLengthBytes,
-                        exceedsAutoDownloadGifLimit = false,
+                        contentLengthBytes = resolvedSize,
+                        exceedsAutoDownloadGifLimit = resolvedExceeds,
                         updatedAtMs = System.currentTimeMillis(),
                     )
                     probeCache[identity] = updated
@@ -914,7 +920,7 @@ class MediaCacheManager(
     private suspend fun probeOriginalImageMeta(
         url: String,
         roomId: Long,
-        autoDownloadGifMaxBytes: Long,
+        autoDownloadGifMaxBytes: Long?,
     ): RemoteImageProbeInfo? {
         val identity = stableIdentityForUrl(url)
         if (identity.isEmpty()) return null
@@ -959,8 +965,9 @@ class MediaCacheManager(
                     }
                 }
                 if (probeRes.outcome == ProbeHttpOutcome.DEFINITIVE) {
+                    val recordLimit = autoDownloadGifMaxBytes ?: QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
                     val exceeds = probeRes.isGif &&
-                        QqImageUrlPolicy.exceedsAutoDownloadGifLimit(probeRes.contentLengthBytes, autoDownloadGifMaxBytes)
+                        QqImageUrlPolicy.exceedsAutoDownloadGifLimit(probeRes.contentLengthBytes, recordLimit)
                     recordProbeInfo(
                         url = url,
                         isGif = probeRes.isGif,
@@ -993,7 +1000,7 @@ class MediaCacheManager(
         url: String,
         suggestedName: String? = null,
         mimeType: String = "",
-        autoDownloadGifMaxBytes: Long = QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES,
+        autoDownloadGifMaxBytes: Long? = QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES,
         fileSizeBytes: Long? = null,
     ) {
         if (!bgScope.isActive) return
@@ -1003,7 +1010,7 @@ class MediaCacheManager(
         val identity = stableIdentityForUrl(url)
         if (identity.isEmpty()) return
         val cachedProbe = probeCache[identity]
-        if (cachedProbe != null && (!cachedProbe.isGif || cachedProbe.exceedsAutoDownloadGifLimit)) {
+        if (cachedProbe != null && (!cachedProbe.isGif || cachedProbe.exceedsAutoDownloadGifLimitFor(autoDownloadGifMaxBytes))) {
             return
         }
         if (inFlightAutoGifUpgrades.containsKey(identity)) return
@@ -1011,7 +1018,8 @@ class MediaCacheManager(
         val job = bgScope.launch {
             try {
                 if (hasCachedOriginal(cacheKey, url)) return@launch
-                if (fileSizeBytes != null &&
+                if (autoDownloadGifMaxBytes != null &&
+                    fileSizeBytes != null &&
                     fileSizeBytes > autoDownloadGifMaxBytes &&
                     QqImageUrlPolicy.isLikelyGifHint(url = url, mimeType = mimeType, fileName = suggestedName)
                 ) {
@@ -1030,7 +1038,7 @@ class MediaCacheManager(
                         autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
                     )
                     ?: return@launch
-                if (!probe.isGif || probe.exceedsAutoDownloadGifLimit) return@launch
+                if (!probe.isGif || probe.exceedsAutoDownloadGifLimitFor(autoDownloadGifMaxBytes)) return@launch
                 if (!QqImageUrlPolicy.shouldAutoDownloadGifOriginal(probe.contentLengthBytes, autoDownloadGifMaxBytes)) {
                     recordProbeInfo(
                         url = url,
@@ -1146,12 +1154,10 @@ class MediaCacheManager(
             maxAutoDownloadGifBytes = autoDownloadGifMaxBytes,
         )
 
-        if (autoDownloadGifMaxBytes != null && isHashIndexedImageCategory(category)) {
+        if ((autoDownloadGifMaxBytes != null || (useThumb && probeOriginalForGif)) && isHashIndexedImageCategory(category)) {
             val knownProbe = withContext(Dispatchers.IO) { getProbeInfo(url) }
             if (knownProbe != null && knownProbe.isGif) {
-                if (knownProbe.exceedsAutoDownloadGifLimit ||
-                    QqImageUrlPolicy.exceedsAutoDownloadGifLimit(knownProbe.contentLengthBytes, autoDownloadGifMaxBytes)
-                ) {
+                if (knownProbe.exceedsAutoDownloadGifLimitFor(autoDownloadGifMaxBytes)) {
                     return downloadFallbackThumbnailOrSkip(
                         cacheKey = cacheKey,
                         roomId = roomId,
@@ -1168,6 +1174,7 @@ class MediaCacheManager(
                     useThumb = false
                 }
             } else if (knownProbe == null &&
+                autoDownloadGifMaxBytes != null &&
                 fileSizeBytes != null &&
                 fileSizeBytes > autoDownloadGifMaxBytes &&
                 QqImageUrlPolicy.isLikelyGifHint(url = url, mimeType = mimeType, fileName = suggestedName)
@@ -1196,7 +1203,7 @@ class MediaCacheManager(
                     roomId = roomId,
                     autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
                 )
-                if (probed != null && probed.isGif && !probed.exceedsAutoDownloadGifLimit) {
+                if (probed != null && probed.isGif && !probed.exceedsAutoDownloadGifLimitFor(autoDownloadGifMaxBytes)) {
                     useThumb = false
                 }
             }

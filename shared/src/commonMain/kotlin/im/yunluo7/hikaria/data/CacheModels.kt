@@ -216,7 +216,16 @@ data class RemoteImageProbeInfo(
     val contentLengthBytes: Long? = null,
     val exceedsAutoDownloadGifLimit: Boolean = false,
     val updatedAtMs: Long = 0L,
-)
+) {
+    fun exceedsAutoDownloadGifLimitFor(maxBytes: Long?): Boolean {
+        if (!isGif || maxBytes == null) return false
+        val knownLen = contentLengthBytes
+        if (knownLen != null && knownLen > 0L) {
+            return knownLen > maxBytes
+        }
+        return exceedsAutoDownloadGifLimit
+    }
+}
 
 @Immutable
 data class CategoryStorageInfo(

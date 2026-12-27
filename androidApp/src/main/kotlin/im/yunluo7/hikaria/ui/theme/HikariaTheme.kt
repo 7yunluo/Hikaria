@@ -79,6 +79,9 @@ val LocalDimChatWallpaperInDarkMode = compositionLocalOf { true }
 /** 列表与看图是否默认加载原图（Android 默认关闭，按需点击加载原图）。 */
 val LocalLoadOriginalImagesByDefault = compositionLocalOf { false }
 
+/** 当前默认网络是否为 Wi-Fi（Wi-Fi 下所有 GIF 均自动下载原图）。 */
+val LocalIsOnWifiNetwork = compositionLocalOf { false }
+
 /** 当前宿主界面是否处于活跃可见态（前后台暂停时冻结非必要动画）。 */
 val LocalAnimationsActive = compositionLocalOf { true }
 
@@ -208,6 +211,7 @@ fun HikariaTheme(
     showMessageSeconds: Boolean = true,
     chatTextDisplayOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(),
     loadOriginalImagesByDefault: Boolean = false,
+    isOnWifi: Boolean = false,
     animatedEmojiEnabled: Boolean = true,
     dimChatWallpaperInDarkMode: Boolean = true,
     content: @Composable () -> Unit,
@@ -292,6 +296,7 @@ fun HikariaTheme(
                 LocalShowMessageSeconds provides showMessageSeconds,
                 LocalChatTextDisplayOptions provides chatTextDisplayOptions,
                 LocalLoadOriginalImagesByDefault provides loadOriginalImagesByDefault,
+                LocalIsOnWifiNetwork provides isOnWifi,
                 LocalAnimatedEmojiEnabled provides animatedEmojiEnabled,
                 LocalDimChatWallpaperInDarkMode provides dimChatWallpaperInDarkMode,
             ) {

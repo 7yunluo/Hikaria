@@ -155,6 +155,7 @@ import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
+import im.yunluo7.hikaria.ui.theme.LocalIsOnWifiNetwork
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import kotlinx.coroutines.launch
@@ -3054,6 +3055,7 @@ private fun ChatStickerItem(
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+    val isOnWifi = LocalIsOnWifiNetwork.current
     val cacheRevProvider = LocalCacheRevisionProvider.current
     LaunchedEffect(mediaCache, cacheKey, file.url) {
         val mgr = mediaCache ?: return@LaunchedEffect
@@ -3096,21 +3098,34 @@ private fun ChatStickerItem(
         mediaCache?.peekProbeInfo(file.url)
     }
     val probeContentLen = probeInfo?.contentLengthBytes
+    val autoDownloadGifMaxBytes = if (manualOriginalRequested || hasCachedOriginal) {
+        null
+    } else {
+        QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(
+            loadOriginalByDefault = loadOriginalByDefault,
+            isOnWifi = isOnWifi,
+        )
+    }
     val isOversizedUnloadedGif = !hasCachedOriginal &&
-        !loadOriginalByDefault &&
-        !manualOriginalRequested &&
-        probeInfo?.isGif == true &&
-        (probeInfo.exceedsAutoDownloadGifLimit || QqImageUrlPolicy.exceedsAutoDownloadGifLimit(probeContentLen))
+        autoDownloadGifMaxBytes != null &&
+        probeInfo?.exceedsAutoDownloadGifLimitFor(autoDownloadGifMaxBytes) == true
     val effectiveMime = cachedEntry?.mimeType?.takeIf {
         it.isNotBlank() && it != "application/octet-stream"
     } ?: file.type
     val effectiveFileName = file.name?.takeIf { it.isNotBlank() } ?: cachedEntry?.fileName
     val animatedSyncHint = !isOversizedUnloadedGif && (
         isAnimated ||
+            probeInfo?.isGif == true ||
             ImageContainerInspector.isAnimatedMime(effectiveMime) ||
             effectiveFileName?.substringAfterLast('.', "")?.lowercase(Locale.US).let { it == "gif" || it == "apng" }
         )
     SyncAnimatedDrawablePlayback(if (animatedSyncHint) null else animatedDrawable)
+    LaunchedEffect(autoDownloadGifMaxBytes) {
+        if (autoDownloadGifMaxBytes == null && loadFailed && probeInfo?.isGif == true) {
+            loadFailed = false
+            manualRetryNonce += 1
+        }
+    }
     LaunchedEffect(loadFailed, cacheRevProvider) {
         if (!loadFailed) return@LaunchedEffect
         var skipInitial = true
@@ -3139,11 +3154,6 @@ private fun ChatStickerItem(
         )
     }
     val animatedDecodeHint = animatedSyncHint
-    val autoDownloadGifMaxBytes = if (loadOriginalByDefault || manualOriginalRequested || hasCachedOriginal) {
-        null
-    } else {
-        QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
-    }
     val useThumbnail = isOversizedUnloadedGif && QqImageUrlPolicy.supportsThumbnailVariant(file.url)
     val downloadProgress by if ((isLoading || downloadingManualOriginal) && !loadFailed && mediaCache != null) {
         remember(mediaCache, cacheKey, useThumbnail, hasCachedOriginal, downloadingManualOriginal, retryGen) {
@@ -3347,7 +3357,7 @@ private fun ChatStickerItem(
                 )
             }
             if (isOversizedUnloadedGif && !downloadingManualOriginal) {
-                val sizeLabel = probeContentLen?.let { "GIF · ${formatStorageSize(it)}" } ?: "GIF · >3 MB"
+                val sizeLabel = probeContentLen?.let { "GIF · ${formatStorageSize(it)}" } ?: "GIF · >5 MB"
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -3367,7 +3377,7 @@ private fun ChatStickerItem(
             }
         } else {
             val oversizedLabel = if (loadFailed && isOversizedUnloadedGif) {
-                probeContentLen?.let { "GIF ${formatStorageSize(it)}\n点击下载" } ?: "GIF 超过 3 MB\n点击下载"
+                probeContentLen?.let { "GIF ${formatStorageSize(it)}\n点击下载" } ?: "GIF 超过 5 MB\n点击下载"
             } else if (loadFailed) {
                 "刷新表情"
             } else {
@@ -3441,6 +3451,7 @@ private fun ChatPhotoItem(
     val coroutineScope = rememberCoroutineScope()
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+    val isOnWifi = LocalIsOnWifiNetwork.current
     var originalUpgradeNonce by remember(cacheKey, file.url) { mutableIntStateOf(0) }
     var probeRevision by remember(cacheKey, file.url) { mutableIntStateOf(0) }
     var manualOriginalRequested by remember(cacheKey, file.url) { mutableStateOf(false) }
@@ -3486,30 +3497,38 @@ private fun ChatPhotoItem(
         mediaCache?.peekProbeInfo(file.url)
     }
     val probeContentLen = probeInfo?.contentLengthBytes
+    val autoDownloadGifMaxBytes = if (manualOriginalRequested || hasCachedOriginal) {
+        null
+    } else {
+        QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(
+            loadOriginalByDefault = loadOriginalByDefault,
+            isOnWifi = isOnWifi,
+        )
+    }
     val isOversizedUnloadedGif = !hasCachedOriginal &&
-        !loadOriginalByDefault &&
-        !manualOriginalRequested &&
-        probeInfo?.isGif == true &&
-        (probeInfo.exceedsAutoDownloadGifLimit || QqImageUrlPolicy.exceedsAutoDownloadGifLimit(probeContentLen))
+        autoDownloadGifMaxBytes != null &&
+        probeInfo?.exceedsAutoDownloadGifLimitFor(autoDownloadGifMaxBytes) == true
     val effectiveMime = cachedEntry?.mimeType?.takeIf {
         it.isNotBlank() && it != "application/octet-stream"
     } ?: file.type
     val effectiveFileName = file.name?.takeIf { it.isNotBlank() } ?: cachedEntry?.fileName
-    val animatedDecodeHint = remember(isAnimated, effectiveMime, effectiveFileName, isOversizedUnloadedGif) {
+    val animatedDecodeHint = remember(isAnimated, effectiveMime, effectiveFileName, isOversizedUnloadedGif, probeInfo?.isGif) {
         if (isOversizedUnloadedGif) {
             false
         } else {
             val animatedExt = effectiveFileName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
             isAnimated ||
+                probeInfo?.isGif == true ||
                 ImageContainerInspector.isAnimatedMime(effectiveMime) ||
                 animatedExt == "gif" ||
                 animatedExt == "apng"
         }
     }
-    val autoDownloadGifMaxBytes = if (loadOriginalByDefault || manualOriginalRequested || hasCachedOriginal) {
-        null
-    } else {
-        QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
+    LaunchedEffect(autoDownloadGifMaxBytes) {
+        if (autoDownloadGifMaxBytes == null && loadFailed && probeInfo?.isGif == true) {
+            loadFailed = false
+            manualRetryNonce += 1
+        }
     }
     val useThumbnail = remember(
         file.url,
@@ -3520,6 +3539,7 @@ private fun ChatPhotoItem(
         file.size,
         file.isFace,
         isAnimated,
+        probeInfo?.isGif,
         hasCachedOriginal,
         manualOriginalRequested,
         isOversizedUnloadedGif,
@@ -3529,7 +3549,7 @@ private fun ChatPhotoItem(
         when {
             hasCachedOriginal || manualOriginalRequested -> false
             isOversizedUnloadedGif -> QqImageUrlPolicy.supportsThumbnailVariant(file.url)
-            isAnimated -> false
+            isAnimated || probeInfo?.isGif == true -> false
             else -> QqImageUrlPolicy.shouldUseThumbnail(
                 url = file.url,
                 category = MediaCacheKey.categoryForFile(file),
@@ -3543,7 +3563,7 @@ private fun ChatPhotoItem(
             )
         }
     }
-    val probeOriginalForGif = useThumbnail && !isOversizedUnloadedGif && autoDownloadGifMaxBytes != null
+    val probeOriginalForGif = useThumbnail && !isOversizedUnloadedGif
     val downloadProgress by if ((isLoading || downloadingManualOriginal) && !loadFailed && mediaCache != null) {
         remember(mediaCache, cacheKey, useThumbnail, hasCachedOriginal, downloadingManualOriginal, retryGen) {
             val progressKey = if (useThumbnail && !hasCachedOriginal && !downloadingManualOriginal) {
@@ -3769,9 +3789,9 @@ private fun ChatPhotoItem(
             }
             val badgeText = when {
                 isOversizedUnloadedGif && !downloadingManualOriginal ->
-                    probeContentLen?.let { "GIF · ${formatStorageSize(it)}" } ?: "GIF · >3 MB"
+                    probeContentLen?.let { "GIF · ${formatStorageSize(it)}" } ?: "GIF · >5 MB"
                 isLongImage && contentScale != ContentScale.Fit -> "长图"
-                isAnimated || file.type.equals("image/gif", ignoreCase = true) -> "GIF"
+                isAnimated || file.type.equals("image/gif", ignoreCase = true) || probeInfo?.isGif == true -> "GIF"
                 else -> null
             }
             if (badgeText != null) {
@@ -3800,7 +3820,7 @@ private fun ChatPhotoItem(
             }
         } else {
             val placeholderLabel = if (loadFailed && isOversizedUnloadedGif) {
-                probeContentLen?.let { "GIF ${formatStorageSize(it)}\n点击下载" } ?: "GIF 超过 3 MB\n点击下载"
+                probeContentLen?.let { "GIF ${formatStorageSize(it)}\n点击下载" } ?: "GIF 超过 5 MB\n点击下载"
             } else if (loadFailed) {
                 "点击刷新图片"
             } else {

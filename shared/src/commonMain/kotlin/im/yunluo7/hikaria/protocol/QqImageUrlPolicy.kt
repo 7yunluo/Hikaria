@@ -11,19 +11,24 @@ object QqImageUrlPolicy {
     const val THUMBNAIL_SPEC = "720"
     const val ORIGINAL_SPEC = "0"
     const val THUMBNAIL_MAX_SIDE_PX = 720
-    const val MAX_AUTO_DOWNLOAD_GIF_BYTES: Long = 3L * 1024L * 1024L
+    const val MAX_AUTO_DOWNLOAD_GIF_BYTES: Long = 5L * 1024L * 1024L
 
     private val LEGACY_QPIC_SPEC_REGEX = Regex("""/(0|720|198)$""")
 
+    fun effectiveAutoDownloadGifMaxBytes(
+        loadOriginalByDefault: Boolean,
+        isOnWifi: Boolean,
+    ): Long? = if (loadOriginalByDefault || isOnWifi) null else MAX_AUTO_DOWNLOAD_GIF_BYTES
+
     fun exceedsAutoDownloadGifLimit(
         sizeBytes: Long?,
-        maxBytes: Long = MAX_AUTO_DOWNLOAD_GIF_BYTES,
-    ): Boolean = sizeBytes != null && sizeBytes > maxBytes
+        maxBytes: Long? = MAX_AUTO_DOWNLOAD_GIF_BYTES,
+    ): Boolean = maxBytes != null && sizeBytes != null && sizeBytes > maxBytes
 
     fun shouldAutoDownloadGifOriginal(
         sizeBytes: Long?,
-        maxBytes: Long = MAX_AUTO_DOWNLOAD_GIF_BYTES,
-    ): Boolean = sizeBytes == null || sizeBytes <= maxBytes
+        maxBytes: Long? = MAX_AUTO_DOWNLOAD_GIF_BYTES,
+    ): Boolean = maxBytes == null || sizeBytes == null || sizeBytes <= maxBytes
 
     fun parseContentRangeTotalLength(contentRange: String?): Long? {
         val raw = contentRange?.trim()?.takeIf { it.isNotEmpty() } ?: return null

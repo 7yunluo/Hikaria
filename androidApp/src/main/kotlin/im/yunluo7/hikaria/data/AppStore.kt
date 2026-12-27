@@ -924,6 +924,9 @@ class AppStore(
     var isNetworkAvailable by mutableStateOf(true)
         private set
 
+    var isOnWifi by mutableStateOf(BridgeForegroundService.isWifiActive(appContext))
+        private set
+
     var pendingOpenSystemRequests by mutableStateOf(false)
         private set
     var notificationNavSeq by mutableIntStateOf(0)
@@ -11420,9 +11423,18 @@ class AppStore(
         appName = appContext?.getString(R.string.app_name) ?: "Hikaria",
     )
 
-    fun onNetworkStateChanged(available: Boolean, networkSignature: Long? = null) = onMain {
+    fun onNetworkStateChanged(
+        available: Boolean,
+        networkSignature: Long? = null,
+        isWifi: Boolean? = null,
+    ) = onMain {
         val availabilityChanged = isNetworkAvailable != available
         isNetworkAvailable = available
+        if (!available) {
+            isOnWifi = false
+        } else if (isWifi != null) {
+            isOnWifi = isWifi
+        }
         val validSig = networkSignature?.takeIf { it != 0L }
         val prevOnlineSig = lastOnlineNetworkSignature
         val networkChanged = available && validSig != null && prevOnlineSig != null && prevOnlineSig != validSig

@@ -2699,4 +2699,26 @@ class AppStoreTest {
             store.close()
         }
     }
+
+    @Test
+    fun onNetworkStateChangedTracksWifiState() {
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            assertFalse(store.isOnWifi)
+
+            store.onNetworkStateChanged(available = true, networkSignature = 101L, isWifi = true)
+            assertTrue(store.isOnWifi)
+
+            store.onNetworkStateChanged(available = true, networkSignature = 202L, isWifi = false)
+            assertFalse(store.isOnWifi)
+
+            store.onNetworkStateChanged(available = true, networkSignature = 303L, isWifi = true)
+            assertTrue(store.isOnWifi)
+
+            store.onNetworkStateChanged(available = false, networkSignature = 0L)
+            assertFalse(store.isOnWifi)
+        } finally {
+            store.close()
+        }
+    }
 }

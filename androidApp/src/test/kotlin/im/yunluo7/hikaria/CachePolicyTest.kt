@@ -437,10 +437,17 @@ class CachePolicyTest {
             ex.sendResponseHeaders(206, 32L)
             ex.responseBody.use { it.write(gifPayload, 0, 32) }
         }
-        // 2. Range 206 with GIF magic bytes, total 4 MB (> 3 MB)
-        server.createContext("/gif-large") { ex ->
+        // 2. Range 206 with GIF magic bytes, total 4 MB (<= 5 MB auto-download limit)
+        server.createContext("/gif-medium") { ex ->
             ex.responseHeaders.add("Content-Type", "application/octet-stream")
             ex.responseHeaders.add("Content-Range", "bytes 0-31/4194304")
+            ex.sendResponseHeaders(206, 32L)
+            ex.responseBody.use { it.write(gifPayload, 0, 32) }
+        }
+        // 3. Range 206 with GIF magic bytes, total 6 MB (> 5 MB)
+        server.createContext("/gif-large") { ex ->
+            ex.responseHeaders.add("Content-Type", "application/octet-stream")
+            ex.responseHeaders.add("Content-Range", "bytes 0-31/6291456")
             ex.sendResponseHeaders(206, 32L)
             ex.responseBody.use { it.write(gifPayload, 0, 32) }
         }
@@ -479,11 +486,20 @@ class CachePolicyTest {
             assertEquals(1_572_864L, smallGif.contentLengthBytes)
             assertTrue(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(smallGif.contentLengthBytes))
 
+            val mediumGif = MediaCacheManager.probeRemoteImageFormat(client, "$base/gif-medium")
+            assertEquals(ProbeHttpOutcome.DEFINITIVE, mediumGif.outcome)
+            assertTrue(mediumGif.isGif)
+            assertEquals(4_194_304L, mediumGif.contentLengthBytes)
+            assertTrue(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(mediumGif.contentLengthBytes))
+            assertFalse(QqImageUrlPolicy.exceedsAutoDownloadGifLimit(mediumGif.contentLengthBytes))
+
             val largeGif = MediaCacheManager.probeRemoteImageFormat(client, "$base/gif-large")
             assertEquals(ProbeHttpOutcome.DEFINITIVE, largeGif.outcome)
             assertTrue(largeGif.isGif)
-            assertEquals(4_194_304L, largeGif.contentLengthBytes)
+            assertEquals(6_291_456L, largeGif.contentLengthBytes)
             assertTrue(QqImageUrlPolicy.exceedsAutoDownloadGifLimit(largeGif.contentLengthBytes))
+            assertFalse(QqImageUrlPolicy.exceedsAutoDownloadGifLimit(largeGif.contentLengthBytes, maxBytes = null))
+            assertTrue(QqImageUrlPolicy.shouldAutoDownloadGifOriginal(largeGif.contentLengthBytes, maxBytes = null))
 
             val staticJpg = MediaCacheManager.probeRemoteImageFormat(client, "$base/static-jpg")
             assertEquals(ProbeHttpOutcome.DEFINITIVE, staticJpg.outcome)

@@ -118,6 +118,7 @@ import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
+import im.yunluo7.hikaria.ui.theme.LocalIsOnWifiNetwork
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -1852,7 +1853,11 @@ private fun RecentStickersPage(
         val density = LocalDensity.current
         val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
         val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
-        val gifAutoLimit = if (loadOriginalByDefault) null else QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
+        val isOnWifi = LocalIsOnWifiNetwork.current
+        val gifAutoLimit = QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(
+            loadOriginalByDefault = loadOriginalByDefault,
+            isOnWifi = isOnWifi,
+        )
         val recentGridState = rememberLazyGridState()
         LazyVerticalGrid(
             state = recentGridState,
@@ -1969,7 +1974,11 @@ private fun RemoteStickerGridPage(
         val density = LocalDensity.current
         val thumbPx = with(density) { 96.dp.roundToPx().coerceAtLeast(1) }
         val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
-        val gifAutoLimit = if (loadOriginalByDefault) null else QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
+        val isOnWifi = LocalIsOnWifiNetwork.current
+        val gifAutoLimit = QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(
+            loadOriginalByDefault = loadOriginalByDefault,
+            isOnWifi = isOnWifi,
+        )
         val remoteGridState = rememberLazyGridState()
         LazyVerticalGrid(
             state = remoteGridState,

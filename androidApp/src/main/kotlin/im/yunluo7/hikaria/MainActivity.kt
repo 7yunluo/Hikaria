@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
                 showMessageSeconds = prefs.showMessageSeconds,
                 chatTextDisplayOptions = prefs.chatTextDisplayOptions,
                 loadOriginalImagesByDefault = prefs.loadOriginalImagesByDefault,
+                isOnWifi = store.isOnWifi,
                 animatedEmojiEnabled = prefs.animatedEmojiEnabled,
                 dimChatWallpaperInDarkMode = prefs.dimChatWallpaperInDarkMode,
             ) {
@@ -153,8 +154,9 @@ class MainActivity : ComponentActivity() {
         val initialNet = cm.activeNetwork
         val initialCaps = initialNet?.let { cm.getNetworkCapabilities(it) }
         val initialSig = BridgeForegroundService.computeNetworkSignature(initialNet, initialCaps)
+        val initialWifi = BridgeForegroundService.isWifiNetwork(initialCaps)
         lastActivityNetworkSignature = initialSig
-        currentStore.onNetworkStateChanged(initialSig != 0L, initialSig)
+        currentStore.onNetworkStateChanged(initialSig != 0L, initialSig, isWifi = initialWifi)
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -162,8 +164,9 @@ class MainActivity : ComponentActivity() {
                     val activeNet = cm.activeNetwork ?: network
                     val activeCaps = cm.getNetworkCapabilities(activeNet)
                     val sig = BridgeForegroundService.computeNetworkSignature(activeNet, activeCaps)
+                    val wifi = BridgeForegroundService.isWifiNetwork(activeCaps)
                     lastActivityNetworkSignature = sig
-                    currentStore.onNetworkStateChanged(sig != 0L, sig)
+                    currentStore.onNetworkStateChanged(sig != 0L, sig, isWifi = wifi)
                 }
             }
 
@@ -174,8 +177,9 @@ class MainActivity : ComponentActivity() {
                         val activeNet = cm.activeNetwork ?: network
                         val activeCaps = cm.getNetworkCapabilities(activeNet) ?: networkCapabilities
                         val resolvedSig = BridgeForegroundService.computeNetworkSignature(activeNet, activeCaps)
+                        val wifi = BridgeForegroundService.isWifiNetwork(activeCaps)
                         lastActivityNetworkSignature = resolvedSig
-                        currentStore.onNetworkStateChanged(resolvedSig != 0L, resolvedSig)
+                        currentStore.onNetworkStateChanged(resolvedSig != 0L, resolvedSig, isWifi = wifi)
                     }
                 }
             }
@@ -185,8 +189,9 @@ class MainActivity : ComponentActivity() {
                     val activeNet = cm.activeNetwork
                     val activeCaps = activeNet?.let { cm.getNetworkCapabilities(it) }
                     val sig = BridgeForegroundService.computeNetworkSignature(activeNet, activeCaps)
+                    val wifi = BridgeForegroundService.isWifiNetwork(activeCaps)
                     lastActivityNetworkSignature = sig
-                    currentStore.onNetworkStateChanged(sig != 0L, sig)
+                    currentStore.onNetworkStateChanged(sig != 0L, sig, isWifi = wifi)
                 }
             }
         }

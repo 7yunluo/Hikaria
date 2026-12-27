@@ -100,6 +100,7 @@ import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
+import im.yunluo7.hikaria.ui.theme.LocalIsOnWifiNetwork
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import kotlinx.coroutines.launch
@@ -479,6 +480,7 @@ fun RoomMediaGalleryDialog(
                         val spacing = layoutMetrics.spacingDp.dp
                         val tileCorner = RoundedCornerShape(layoutMetrics.cornerRadiusDp.dp)
                         val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+                        val isOnWifi = LocalIsOnWifiNetwork.current
 
                         LazyVerticalGrid(
                             state = mediaGridState,
@@ -587,7 +589,10 @@ fun RoomMediaGalleryDialog(
                                                 },
                                         ) {
                                             var thumbLoading by remember(msg.id, file.url) { mutableStateOf(false) }
-                                            val autoGifLimit = if (loadOriginalByDefault) null else QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
+                                            val autoGifLimit = QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(
+                                                loadOriginalByDefault = loadOriginalByDefault,
+                                                isOnWifi = isOnWifi,
+                                            )
                                             val preferThumb = !isSticker && QqImageUrlPolicy.shouldUseThumbnail(
                                                 url = file.url,
                                                 category = MediaCacheKey.categoryForFile(file),
@@ -609,7 +614,7 @@ fun RoomMediaGalleryDialog(
                                                     fileName = file.name,
                                                     mimeType = file.type,
                                                     preferThumbnail = preferThumb,
-                                                    autoDownloadGifMaxBytes = if (isSticker) autoGifLimit else null,
+                                                    autoDownloadGifMaxBytes = if (isSticker || !preferThumb) autoGifLimit else null,
                                                     fileSizeBytes = file.size,
                                                 ),
                                                 contentDescription = file.name ?: if (isSticker) "表情" else "图片",

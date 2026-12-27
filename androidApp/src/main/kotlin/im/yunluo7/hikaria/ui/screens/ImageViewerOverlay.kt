@@ -116,6 +116,7 @@ import im.yunluo7.hikaria.ui.media.computeVisibleTiles
 import im.yunluo7.hikaria.ui.media.inspectOriginalImageFile
 import im.yunluo7.hikaria.ui.media.shouldUseTiledDetail
 import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
+import im.yunluo7.hikaria.ui.theme.LocalIsOnWifiNetwork
 import im.yunluo7.hikaria.ui.theme.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import kotlinx.coroutines.CoroutineStart
@@ -456,6 +457,11 @@ private fun BaseMediaViewer(
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+    val isOnWifi = LocalIsOnWifiNetwork.current
+    val effectiveAutoDownloadGifMaxBytes = QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(
+        loadOriginalByDefault = loadOriginalByDefault,
+        isOnWifi = isOnWifi,
+    )
     val density = LocalDensity.current
     val minFlingDistancePx = with(density) { 24.dp.toPx() }
 
@@ -477,11 +483,10 @@ private fun BaseMediaViewer(
 
     fun isOversizedUnloadedGifFor(item: GalleryImageItem): Boolean {
         val key = itemCacheKey(item)
-        if (loadOriginalByDefault || item.autoLoadOriginal || key in loadedOriginalKeys) return false
+        if (effectiveAutoDownloadGifMaxBytes == null || item.autoLoadOriginal || key in loadedOriginalKeys) return false
         if (mediaCache?.peekHasCachedOriginal(key, item.file.url) == true) return false
         val probe = mediaCache?.peekProbeInfo(item.file.url) ?: return false
-        val probeLen = probe.contentLengthBytes
-        return probe.isGif && (probe.exceedsAutoDownloadGifLimit || QqImageUrlPolicy.exceedsAutoDownloadGifLimit(probeLen))
+        return probe.exceedsAutoDownloadGifLimitFor(effectiveAutoDownloadGifMaxBytes)
     }
 
     fun resolvedMediaMetaFor(item: GalleryImageItem): Pair<String, String?> {
@@ -511,6 +516,7 @@ private fun BaseMediaViewer(
         if (mediaCache?.peekHasCachedOriginal(key, item.file.url) == true) return true
         if (isOversizedUnloadedGifFor(item)) return false
         if (!allowOnDemandOriginal) return true
+        if (mediaCache?.peekProbeInfo(item.file.url)?.isGif == true) return true
         val (resolvedMime, resolvedName) = resolvedMediaMetaFor(item)
         if (MediaVisualMetaCache.get(key, item.file.url)?.isAnimated == true ||
             ImageContainerInspector.isAnimatedMime(resolvedMime)
@@ -526,7 +532,7 @@ private fun BaseMediaViewer(
             width = item.file.width,
             height = item.file.height,
             fileSizeBytes = item.file.size,
-            maxAutoDownloadGifBytes = QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES,
+            maxAutoDownloadGifBytes = effectiveAutoDownloadGifMaxBytes,
         )
         return !canUseThumbnail
     }
@@ -977,6 +983,21 @@ private fun ZoomableGalleryImage(
     val context = LocalContext.current
     val mediaCache = (context.applicationContext as? HikariaApplication)?.mediaCacheManager
     val loadOriginalByDefault = LocalLoadOriginalImagesByDefault.current
+    val isOnWifi = LocalIsOnWifiNetwork.current
+    val autoDownloadGifMaxBytes = if (isOriginalReady) {
+        null
+    } else {
+        QqImageUrlPolicy.effectiveAutoDownloadGifMaxBytes(
+            loadOriginalByDefault = loadOriginalByDefault,
+            isOnWifi = isOnWifi,
+        )
+    }
+    LaunchedEffect(autoDownloadGifMaxBytes) {
+        if (autoDownloadGifMaxBytes == null && loadFailed) {
+            loadFailed = false
+            manualRetryNonce += 1
+        }
+    }
     val animatedMediaHint = remember(
         cacheKey,
         file.url,
@@ -1001,6 +1022,7 @@ private fun ZoomableGalleryImage(
                 return ext == "gif" || ext == "apng"
             }
             MediaVisualMetaCache.get(cacheKey, file.url)?.isAnimated == true ||
+                mediaCache?.peekProbeInfo(file.url)?.isGif == true ||
                 ImageContainerInspector.isAnimatedMime(resolvedMime) ||
                 hasAnimatedExtension(file.name) ||
                 hasAnimatedExtension(file.url)
@@ -1457,11 +1479,6 @@ private fun ZoomableGalleryImage(
         contentAlignment = Alignment.Center,
     ) {
         if (!loadFailed) {
-            val autoDownloadGifMaxBytes = if (isOriginalReady || loadOriginalByDefault) {
-                null
-            } else {
-                QqImageUrlPolicy.MAX_AUTO_DOWNLOAD_GIF_BYTES
-            }
             val requestModel = remember(
                 context,
                 cacheKey,
@@ -1487,7 +1504,7 @@ private fun ZoomableGalleryImage(
                             mimeType = file.type,
                             preferThumbnail = !isOriginalReady,
                             autoDownloadGifMaxBytes = autoDownloadGifMaxBytes,
-                            probeOriginalForGif = !isOriginalReady && !isOversizedUnloadedGif && autoDownloadGifMaxBytes != null,
+                            probeOriginalForGif = !isOriginalReady && !isOversizedUnloadedGif,
                             fileSizeBytes = file.size,
                         ),
                     )

@@ -178,9 +178,10 @@ class BridgeForegroundService : Service() {
         val initialCaps = initialNet?.let { cm.getNetworkCapabilities(it) }
         val initialSig = computeNetworkSignature(initialNet, initialCaps)
         val initialOnline = initialSig != 0L
+        val initialWifi = isWifiNetwork(initialCaps)
         lastReportedNetworkSignature = initialSig
         setNetworkAvailable(initialOnline)
-        appStore()?.onNetworkStateChanged(initialOnline, initialSig)
+        appStore()?.onNetworkStateChanged(initialOnline, initialSig, isWifi = initialWifi)
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
@@ -191,10 +192,11 @@ class BridgeForegroundService : Service() {
                     val activeCaps = cm.getNetworkCapabilities(activeNet)
                     val sig = computeNetworkSignature(activeNet, activeCaps)
                     val online = sig != 0L
+                    val wifi = isWifiNetwork(activeCaps)
                     lastReportedNetworkSignature = sig
                     setNetworkAvailable(online)
                     withContext(Dispatchers.Main) {
-                        appStore()?.onNetworkStateChanged(online, sig)
+                        appStore()?.onNetworkStateChanged(online, sig, isWifi = wifi)
                     }
                 }
                 networkDebounceJob.getAndSet(nextJob)?.cancel()
@@ -211,10 +213,11 @@ class BridgeForegroundService : Service() {
                         val activeCaps = cm.getNetworkCapabilities(activeNet) ?: networkCapabilities
                         val resolvedSig = computeNetworkSignature(activeNet, activeCaps)
                         val online = resolvedSig != 0L
+                        val wifi = isWifiNetwork(activeCaps)
                         lastReportedNetworkSignature = resolvedSig
                         setNetworkAvailable(online)
                         withContext(Dispatchers.Main) {
-                            appStore()?.onNetworkStateChanged(online, resolvedSig)
+                            appStore()?.onNetworkStateChanged(online, resolvedSig, isWifi = wifi)
                         }
                     }
                     networkDebounceJob.getAndSet(nextJob)?.cancel()
@@ -228,10 +231,11 @@ class BridgeForegroundService : Service() {
                     val activeCaps = activeNet?.let { cm.getNetworkCapabilities(it) }
                     val sig = computeNetworkSignature(activeNet, activeCaps)
                     val stillOnline = sig != 0L
+                    val wifi = isWifiNetwork(activeCaps)
                     lastReportedNetworkSignature = sig
                     setNetworkAvailable(stillOnline)
                     withContext(Dispatchers.Main) {
-                        appStore()?.onNetworkStateChanged(stillOnline, sig)
+                        appStore()?.onNetworkStateChanged(stillOnline, sig, isWifi = wifi)
                     }
                 }
                 networkDebounceJob.getAndSet(nextJob)?.cancel()
@@ -346,6 +350,21 @@ class BridgeForegroundService : Service() {
         private fun setNetworkAvailable(available: Boolean) {
             isNetworkAvailable = available
             networkAvailableFlow.value = available
+        }
+
+        internal fun isWifiNetwork(caps: NetworkCapabilities?): Boolean {
+            if (caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                return false
+            }
+            return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        }
+
+        internal fun isWifiActive(context: Context?): Boolean {
+            if (context == null) return false
+            val cm = runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull() ?: return false
+            val activeNet = runCatching { cm.activeNetwork }.getOrNull() ?: return false
+            val caps = runCatching { cm.getNetworkCapabilities(activeNet) }.getOrNull()
+            return isWifiNetwork(caps)
         }
 
         internal fun computeNetworkSignature(network: Network?, caps: NetworkCapabilities?): Long {

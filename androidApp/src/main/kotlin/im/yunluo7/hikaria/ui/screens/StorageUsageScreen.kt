@@ -240,7 +240,7 @@ fun StorageUsageScreen(
                 SectionGroup(title = "图片加载") {
                     GlassSwitchPreference(
                         title = "默认加载原图",
-                        summary = "关闭时静态图片优先加载缩略图，3 MB 以内 GIF 自动下载原图播放，大图页可点击「查看原图」按需加载",
+                        summary = "关闭时静态图片优先加载缩略图，Wi-Fi 下 GIF 不限大小自动下载，非 Wi-Fi 下 5 MB 以内自动下载，大图页可点击「查看原图」按需加载",
                         startAction = { SettingIcon(MiuixIcons.Image) },
                         checked = prefs.loadOriginalImagesByDefault,
                         onCheckedChange = store::setLoadOriginalImagesByDefault,
