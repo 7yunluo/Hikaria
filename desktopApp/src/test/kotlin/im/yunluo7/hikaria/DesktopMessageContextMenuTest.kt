@@ -13,8 +13,10 @@ import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.ui.chat.DesktopAvatarMenuAction
 import im.yunluo7.hikaria.ui.chat.DesktopGenericFileMenuAction
+import im.yunluo7.hikaria.ui.chat.DesktopMessageMenuHitBounds
 import im.yunluo7.hikaria.ui.chat.DesktopMessageMenuMode
 import im.yunluo7.hikaria.ui.chat.DesktopPendingMessageMenuAction
+import im.yunluo7.hikaria.ui.chat.computeDesktopReactionUsersMenuPlacement
 import im.yunluo7.hikaria.ui.chat.canCopyFileDownloadLink
 import im.yunluo7.hikaria.ui.chat.canMentionMessageSender
 import im.yunluo7.hikaria.ui.chat.canShowDesktopMessageReactions
@@ -664,5 +666,49 @@ class DesktopMessageContextMenuTest {
             emptyList<DesktopPendingMessageMenuAction>(),
             resolveDesktopPendingMessageMenuActions(basePending, readOnlyMode = true),
         )
+    }
+
+    @Test
+    fun hitBoundsTracksAndClearsReactionUsersRect() {
+        val bounds = DesktopMessageMenuHitBounds()
+        bounds.reactionUsersRect = Rect(100f, 200f, 300f, 400f)
+        assertTrue(bounds.contains(Offset(150f, 250f)))
+        assertFalse(bounds.contains(Offset(50f, 50f)))
+        bounds.clear()
+        assertFalse(bounds.contains(Offset(150f, 250f)))
+    }
+
+    @Test
+    fun computeDesktopReactionUsersMenuPlacementFlipsUpNearBottomAndClampsInsideOverlay() {
+        val normal = computeDesktopReactionUsersMenuPlacement(
+            overlayWidth = 1000,
+            overlayHeight = 700,
+            pointerX = 200,
+            pointerY = 120,
+            menuW = 236,
+            menuH = 220,
+            sidePadPx = 10,
+            marginPx = 8,
+            gapPx = 8,
+        )
+        assertFalse(normal.menuAbove)
+        assertTrue(normal.menuX in 10..(1000 - 10 - 236))
+        assertTrue(normal.menuY >= 8)
+
+        val nearBottom = computeDesktopReactionUsersMenuPlacement(
+            overlayWidth = 1000,
+            overlayHeight = 700,
+            pointerX = 950,
+            pointerY = 660,
+            menuW = 236,
+            menuH = 220,
+            sidePadPx = 10,
+            marginPx = 8,
+            gapPx = 8,
+        )
+        assertTrue(nearBottom.menuAbove)
+        assertTrue(nearBottom.menuX <= 1000 - 10 - 236)
+        assertTrue(nearBottom.menuY >= 8)
+        assertTrue(nearBottom.menuY + 220 <= 700 - 8)
     }
 }

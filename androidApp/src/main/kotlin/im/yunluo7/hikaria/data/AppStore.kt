@@ -56,6 +56,7 @@ import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.MessageReactionUsersResult
 import im.yunluo7.hikaria.model.MessageSearchCursor
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.OnlineAccountInfo
@@ -1067,6 +1068,7 @@ class AppStore(
     private val reactionServerEpochByMessage = mutableMapOf<String, Long>()
     private val reactionServerEpochByRoom = mutableMapOf<Long, Long>()
     internal var messageReactionSender: (suspend (Long, String, String, Int, Boolean) -> Result<Unit>)? = null
+    internal var messageReactionUsersFetcher: (suspend (Long, String, String, Int) -> Result<MessageReactionUsersResult>)? = null
     internal var videoTaskPreparer: (suspend (PendingVideoTask, Boolean, (String, Float) -> Unit) -> Result<PreparedOutgoingVideo>)? = null
     internal var videoChunkSender: (suspend (Long, String, File, String, Boolean, Int?, Int?, Int?, (Float) -> Unit) -> Result<Unit>)? = null
     private var manuallyDisconnected = false
@@ -10569,6 +10571,7 @@ class AppStore(
             if (!acquired) return
         }
 
+        val selfUin = currentSelfUin()
         replaceSingleMessage(roomId, messageId) { msg ->
             msg.copy(
                 reactions = applyOptimisticReactionToggle(
@@ -10577,6 +10580,7 @@ class AppStore(
                     reactionType = reactionType,
                     displayEmoji = displayEmoji,
                     setFlag = setFlag,
+                    selfUin = selfUin,
                 ),
             )
         }
@@ -10617,6 +10621,7 @@ class AppStore(
                                         reactionType = reactionType,
                                         displayEmoji = displayEmoji,
                                         setFlag = !setFlag,
+                                        selfUin = selfUin,
                                     ),
                                 )
                             }
@@ -10632,6 +10637,60 @@ class AppStore(
         val next = QqReactionCatalog.recordRecentKey(prefsState.recentReactionKeys, reactionId, reactionType)
         if (next != prefsState.recentReactionKeys) {
             updatePrefs { it.copy(recentReactionKeys = next) }
+        }
+    }
+
+    suspend fun fetchMessageReactionUsers(
+        roomId: Long,
+        messageId: String,
+        reaction: MessageReaction,
+    ): MessageReactionUsersResult {
+        if (roomId < 0L && groupMembersByRoom[roomId].isNullOrEmpty()) {
+            loadGroupMembersIfNeeded(roomId)
+        }
+        val remoteFetcher = messageReactionUsersFetcher
+        val res = try {
+            if (remoteFetcher != null) {
+                remoteFetcher(roomId, messageId, reaction.id, reaction.type)
+            } else {
+                withContext(Dispatchers.IO) {
+                    bridgeClient.getMessageReactionUsers(roomId, messageId, reaction.id, reaction.type)
+                }
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+        return res.getOrElse { err ->
+            MessageReactionUsersResult(
+                source = "cache",
+                error = err.message ?: "获取回应成员失败",
+            )
+        }.also { result ->
+            if (result.users.isNotEmpty()) {
+                val discoveredIds = result.users.mapNotNull { it.userId.takeIf { id -> id > 0L } }
+                if (discoveredIds.isNotEmpty()) {
+                    onMain {
+                        replaceSingleMessage(roomId, messageId) { msg ->
+                            val idx = msg.reactions.indexOfFirst { it.id == reaction.id && it.type == reaction.type }
+                            if (idx < 0) {
+                                msg
+                            } else {
+                                val current = msg.reactions[idx]
+                                val merged = LinkedHashSet<Long>(current.userIds.size + discoveredIds.size)
+                                merged.addAll(current.userIds)
+                                merged.addAll(discoveredIds)
+                                if (merged.size == current.userIds.size) {
+                                    msg
+                                } else {
+                                    val nextReactions = msg.reactions.toMutableList()
+                                    nextReactions[idx] = current.copy(userIds = merged.toList())
+                                    msg.copy(reactions = nextReactions)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -14894,6 +14953,7 @@ private fun applyOptimisticReactionToggle(
     reactionType: Int,
     displayEmoji: String,
     setFlag: Boolean,
+    selfUin: Long = 0L,
 ): List<MessageReaction> {
     val existing = reactions.firstOrNull { it.id == reactionId && it.type == reactionType }
     return if (setFlag) {
@@ -14904,13 +14964,19 @@ private fun applyOptimisticReactionToggle(
                 emoji = displayEmoji,
                 count = 1,
                 isClicked = true,
+                userIds = if (selfUin > 0L) listOf(selfUin) else emptyList(),
             )
         } else if (existing.isClicked) {
             reactions
         } else {
+            val nextUserIds = if (selfUin > 0L && selfUin !in existing.userIds) {
+                existing.userIds + selfUin
+            } else {
+                existing.userIds
+            }
             reactions.map {
                 if (it.id == reactionId && it.type == reactionType) {
-                    it.copy(count = it.count + 1, isClicked = true)
+                    it.copy(count = it.count + 1, isClicked = true, userIds = nextUserIds)
                 } else {
                     it
                 }
@@ -14922,9 +14988,10 @@ private fun applyOptimisticReactionToggle(
         } else if (existing.count <= 1) {
             reactions.filterNot { it.id == reactionId && it.type == reactionType }
         } else {
+            val nextUserIds = if (selfUin > 0L) existing.userIds.filterNot { it == selfUin } else existing.userIds
             reactions.map {
                 if (it.id == reactionId && it.type == reactionType) {
-                    it.copy(count = it.count - 1, isClicked = false)
+                    it.copy(count = it.count - 1, isClicked = false, userIds = nextUserIds)
                 } else {
                     it
                 }

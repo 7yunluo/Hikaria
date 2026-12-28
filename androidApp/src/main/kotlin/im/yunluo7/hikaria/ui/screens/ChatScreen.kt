@@ -701,6 +701,7 @@ fun ChatScreen(
     var userProfileTarget by remember(room.roomId) { mutableStateOf<UserProfileTarget?>(null) }
     val menuAnchorState = remember(room.roomId) { mutableStateOf<MessageMenuAnchor?>(null) }
     val avatarMenuAnchorState = remember(room.roomId) { mutableStateOf<AvatarMenuAnchor?>(null) }
+    val reactionUsersAnchorState = remember(room.roomId) { mutableStateOf<ReactionUsersMenuAnchor?>(null) }
     val messageFocusController = rememberMessageFocusController(resetKey = room.roomId)
     val menuHitBounds = remember(room.roomId) { AndroidMessageMenuHitBounds() }
     val focusedTextSelectionHost = remember(room.roomId) { FocusedMessageTextSelectionHost() }
@@ -945,6 +946,7 @@ fun ChatScreen(
                 voiceRecorder.mode == VoiceRecordingMode.IDLE &&
                 menuAnchorState.value == null &&
                 avatarMenuAnchorState.value == null &&
+                reactionUsersAnchorState.value == null &&
                 galleryState == null &&
                 stickerViewerState == null
         }
@@ -2175,7 +2177,11 @@ fun ChatScreen(
             isListScrolling = {
                 if (isRemoteSearchModeState.value) searchListState.isScrollInProgress else listState.isScrollInProgress
             },
-            isMenuOpen = { menuAnchorState.value != null || avatarMenuAnchorState.value != null },
+            isMenuOpen = {
+                menuAnchorState.value != null ||
+                    avatarMenuAnchorState.value != null ||
+                    reactionUsersAnchorState.value != null
+            },
             isFileCached = { msg, f ->
                 store.mediaCache?.isCached(MediaCacheKey.forMessageFile(room.roomId, msg.id, f)) == true
             },
@@ -2372,7 +2378,15 @@ fun ChatScreen(
                 }
             },
             onAvatarLongClick = { anchor ->
+                reactionUsersAnchorState.value = null
                 avatarMenuAnchorState.value = anchor
+            },
+            onReactionLongClick = { anchor ->
+                menuAnchorState.value = null
+                avatarMenuAnchorState.value = null
+                focusedTextSelectionHost.clearSelection()
+                messageFocusController.endFocus()
+                reactionUsersAnchorState.value = anchor
             },
             onJumpToReply = { msg, replyId ->
                 val remoteActive = isRemoteSearchModeState.value
@@ -2500,6 +2514,7 @@ fun ChatScreen(
                 }
             },
             onLongClick = { msg, bounds, pressInRoot ->
+                reactionUsersAnchorState.value = null
                 val list = displayedMessagesState.value
                 val stableKey = store.stableMessageKey(msg).ifBlank { msg.id }
                 val chronoIdx = list.indexOfLast { candidate ->
@@ -4503,6 +4518,7 @@ fun ChatScreen(
             groupMembersById = groupMembersById,
             menuAnchorState = menuAnchorState,
             avatarMenuAnchorState = avatarMenuAnchorState,
+            reactionUsersAnchorState = reactionUsersAnchorState,
             backdrop = backdrop,
             menuHitBounds = menuHitBounds,
             focusedTextSelectionHost = focusedTextSelectionHost,
@@ -6224,6 +6240,7 @@ private class ChatRowCallbacks(
     val onOpenUserProfile: (UserProfileTarget) -> Unit,
     val onMentionSender: (Long, String) -> Unit,
     val onAvatarLongClick: (AvatarMenuAnchor) -> Unit = {},
+    val onReactionLongClick: (ReactionUsersMenuAnchor) -> Unit = {},
     val onJumpToReply: (Message, String) -> Unit,
     val onLocateInContext: (Message) -> Unit,
     val onToggleReaction: (Message, MessageReaction) -> Unit,
@@ -6500,6 +6517,7 @@ private fun ChatContextMenusHost(
     groupMembersById: Map<Long, GroupMember>,
     menuAnchorState: androidx.compose.runtime.MutableState<MessageMenuAnchor?>,
     avatarMenuAnchorState: androidx.compose.runtime.MutableState<AvatarMenuAnchor?>,
+    reactionUsersAnchorState: androidx.compose.runtime.MutableState<ReactionUsersMenuAnchor?>,
     backdrop: LayerBackdrop?,
     menuHitBounds: AndroidMessageMenuHitBounds? = null,
     focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
@@ -6525,6 +6543,7 @@ private fun ChatContextMenusHost(
 ) {
     val menuAnchor = menuAnchorState.value
     val avatarMenuAnchor = avatarMenuAnchorState.value
+    val reactionUsersAnchor = reactionUsersAnchorState.value
 
     val context = LocalContext.current
     val chatSelfUin by remember(store) {
@@ -6766,6 +6785,38 @@ private fun ChatContextMenusHost(
             }
         },
     )
+
+    val reactionUsersLiveMsg = reactionUsersAnchor?.let { a ->
+        store.messagesFor(a.roomId).firstOrNull { it.id == a.messageId }
+    }
+    val chatSelfNick = (store.sessionState as? BridgeSessionState.Connected)?.account?.nick
+        ?: store.selfAccount?.nick
+        ?: ""
+    ReactionUsersContextMenu(
+        anchor = reactionUsersAnchor,
+        liveMessage = reactionUsersLiveMsg,
+        selfUin = chatSelfUin,
+        selfNick = chatSelfNick,
+        groupMembersById = groupMembersById,
+        backdrop = backdrop,
+        onLoadUsers = { rid, mid, reaction ->
+            store.fetchMessageReactionUsers(rid, mid, reaction)
+        },
+        onSelectUser = { user ->
+            val targetRoomId = reactionUsersAnchor?.roomId ?: roomId
+            reactionUsersAnchorState.value = null
+            onOpenUserProfile(
+                UserProfileTarget(
+                    userId = user.userId,
+                    nameHint = user.displayName,
+                    sourceGroupId = targetRoomId.takeIf { it < 0L },
+                    roleHint = user.role,
+                    titleHint = user.title,
+                ),
+            )
+        },
+        onDismiss = { reactionUsersAnchorState.value = null },
+    )
 }
 
 @Composable
@@ -6949,6 +7000,7 @@ private fun ChatMessageListRow(
         onOpenUserProfile = callbacks.onOpenUserProfile,
         onMentionSender = callbacks.onMentionSender,
         onAvatarLongClick = callbacks.onAvatarLongClick,
+        onReactionLongClick = callbacks.onReactionLongClick,
         onJumpToReply = handlers.onJumpToReply,
         onLocateInContext = handlers.onLocateInContext,
         onToggleReaction = handlers.onToggleReaction,
@@ -7011,6 +7063,7 @@ internal fun MessageRow(
     onOpenUserProfile: (UserProfileTarget) -> Unit = {},
     onMentionSender: (Long, String) -> Unit,
     onAvatarLongClick: (AvatarMenuAnchor) -> Unit = {},
+    onReactionLongClick: (ReactionUsersMenuAnchor) -> Unit = {},
     onJumpToReply: (String) -> Unit,
     onLocateInContext: () -> Unit = {},
     onToggleReaction: (MessageReaction) -> Unit,
@@ -7560,16 +7613,44 @@ internal fun MessageRow(
                         } else {
                             null
                         }
+                        val pillPressTracker = remember(stableKey, reaction.type, reaction.id) {
+                            PressPositionTracker()
+                        }
                         Row(
                             modifier = Modifier
+                                .trackPressPositionInRoot(pillPressTracker)
                                 .clip(CircleShape)
                                 .background(activeBg)
                                 .border(1.dp, activeBorder, CircleShape)
                                 .then(
-                                    when {
-                                        multiSelectMode -> Modifier.clickable { onToggleSelect() }
-                                        canToggleReaction -> Modifier.clickable { onToggleReaction(reaction) }
-                                        else -> Modifier
+                                    if (multiSelectMode) {
+                                        Modifier.clickable { onToggleSelect() }
+                                    } else {
+                                        Modifier.combinedClickable(
+                                            onClick = {
+                                                if (canToggleReaction) onToggleReaction(reaction)
+                                            },
+                                            onLongClick = {
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                val bounds = pillPressTracker.coords
+                                                    ?.takeIf { it.isAttached }
+                                                    ?.boundsInRoot()
+                                                    ?: Rect.Zero
+                                                val pressInRoot = resolvePressPositionInRoot(
+                                                    pillPressTracker.lastPressInRoot,
+                                                    bounds,
+                                                )
+                                                onReactionLongClick(
+                                                    ReactionUsersMenuAnchor(
+                                                        roomId = message.roomId,
+                                                        messageId = message.id,
+                                                        reaction = reaction,
+                                                        pillBoundsInRoot = bounds,
+                                                        pressPositionInRoot = pressInRoot,
+                                                    ),
+                                                )
+                                            },
+                                        )
                                     },
                                 )
                                 .padding(horizontal = 8.dp, vertical = 3.dp),

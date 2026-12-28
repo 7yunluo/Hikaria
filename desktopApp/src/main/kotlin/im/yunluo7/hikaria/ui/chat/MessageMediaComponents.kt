@@ -942,6 +942,7 @@ fun DesktopMessageRow(
     onOpenForwardTarget: (Message) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
     onOpenContextMenu: (DesktopMessageMenuAnchor) -> Unit,
+    onOpenReactionUsers: ((DesktopReactionUsersAnchor) -> Unit)? = null,
     onDoubleClickReply: (Message) -> Unit = { store.startReply(it) },
     onAutoRenewImage: (Message) -> Unit = {},
     onAutoRenewReplyImage: (Message) -> Unit = {},
@@ -1715,6 +1716,8 @@ fun DesktopMessageRow(
 
             if (message.reactions.isNotEmpty()) {
                 ReactionBar(
+                    roomId = message.roomId,
+                    messageId = message.id,
                     reactions = message.reactions,
                     interactive = selectionMode || canShowDesktopMessageReactions(
                         isGroup = isGroup,
@@ -1724,6 +1727,7 @@ fun DesktopMessageRow(
                     onToggle = { r ->
                         if (selectionMode) onToggleSelect() else store.toggleReaction(message.roomId, message.id, r)
                     },
+                    onOpenUsers = if (selectionMode) null else onOpenReactionUsers,
                     modifier = Modifier.padding(start = belowBubbleStart, end = belowBubbleEnd, top = 4.dp),
                 )
             }
@@ -5034,11 +5038,14 @@ private fun BotButtonGrid(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun ReactionBar(
+    roomId: Long,
+    messageId: String,
     reactions: List<MessageReaction>,
     onToggle: (MessageReaction) -> Unit,
+    onOpenUsers: ((DesktopReactionUsersAnchor) -> Unit)? = null,
     modifier: Modifier = Modifier,
     interactive: Boolean = true,
 ) {
@@ -5055,8 +5062,35 @@ private fun ReactionBar(
                 liuli.acrylicElevated.copy(alpha = 0.72f)
             }
             val border = if (reaction.isClicked) liuli.brand else liuli.hairline
+            val pillCoordsRef = remember(messageId, reaction.type, reaction.id) { arrayOf<LayoutCoordinates?>(null) }
             Row(
                 modifier = Modifier
+                    .onPlaced { pillCoordsRef[0] = it }
+                    .then(
+                        if (onOpenUsers != null) {
+                            Modifier.onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { event ->
+                                if (event.buttons.isSecondaryPressed) {
+                                    val change = event.changes.firstOrNull() ?: return@onPointerEvent
+                                    if (change.isConsumed) return@onPointerEvent
+                                    change.consume()
+                                    val coords = pillCoordsRef[0]?.takeIf { it.isAttached }
+                                    val pointerInRoot = coords?.localToRoot(change.position) ?: change.position
+                                    val pillBoundsInRoot = coords?.boundsInRoot() ?: Rect(pointerInRoot, Size.Zero)
+                                    onOpenUsers(
+                                        DesktopReactionUsersAnchor(
+                                            roomId = roomId,
+                                            messageId = messageId,
+                                            reaction = reaction,
+                                            pillBoundsInRoot = pillBoundsInRoot,
+                                            pointerInRoot = pointerInRoot,
+                                        ),
+                                    )
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
                     .clip(CircleShape)
                     .background(bg)
                     .border(1.dp, border, CircleShape)

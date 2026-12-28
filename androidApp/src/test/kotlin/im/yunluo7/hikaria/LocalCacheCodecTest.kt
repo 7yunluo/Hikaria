@@ -70,7 +70,16 @@ class LocalCacheCodecTest {
                     MessageFile(type = "image/png", url = "https://example.com/1.png", name = "1.png", width = 800, height = 600),
                 ),
                 replyTo = ReplyPreview(messageId = "msg-0", username = "Bob", content = "上一句", senderId = 101L),
-                reactions = listOf(MessageReaction(id = "76", type = 1, emoji = "👍", count = 3, isClicked = true)),
+                reactions = listOf(
+                    MessageReaction(
+                        id = "76",
+                        type = 1,
+                        emoji = "👍",
+                        count = 3,
+                        isClicked = true,
+                        userIds = listOf(1001L, 1002L),
+                    ),
+                ),
                 deleted = false,
                 system = false,
                 recallInfo = null,
@@ -164,6 +173,27 @@ class LocalCacheCodecTest {
         assertTrue(legacyDecoded.replyTo?.files?.isEmpty() == true)
         assertEquals(null, legacyDecoded.replyTo?.code)
         assertTrue(legacyDecoded.replyTo?.deleted == false)
+
+        val legacyReactionJson = """
+            {
+              "id": "legacy-reaction-msg",
+              "roomId": -1001,
+              "senderId": 100,
+              "username": "Alice",
+              "content": "hi",
+              "timestamp": "12:00",
+              "time": 1700000000,
+              "files": [],
+              "reactions": [
+                {"id": "76", "type": 1, "emoji": "👍", "count": 2, "isClicked": false}
+              ]
+            }
+        """.trimIndent()
+        val legacyReactionDecoded = LocalCacheCodec.decodeMessage(legacyReactionJson)!!
+        assertEquals(1, legacyReactionDecoded.reactions.size)
+        assertEquals("76", legacyReactionDecoded.reactions[0].id)
+        assertEquals(2, legacyReactionDecoded.reactions[0].count)
+        assertTrue(legacyReactionDecoded.reactions[0].userIds.isEmpty())
     }
 
     @Test

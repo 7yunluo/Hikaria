@@ -166,16 +166,19 @@ internal class DesktopMessageMenuHitBounds {
     var quickReactionRect: Rect? = null
     var expandedReactionRect: Rect? = null
     var actionMenuRect: Rect? = null
+    var reactionUsersRect: Rect? = null
 
     fun contains(pointInRoot: Offset): Boolean =
         quickReactionRect?.contains(pointInRoot) == true ||
             expandedReactionRect?.contains(pointInRoot) == true ||
-            actionMenuRect?.contains(pointInRoot) == true
+            actionMenuRect?.contains(pointInRoot) == true ||
+            reactionUsersRect?.contains(pointInRoot) == true
 
     fun clear() {
         quickReactionRect = null
         expandedReactionRect = null
         actionMenuRect = null
+        reactionUsersRect = null
     }
 }
 

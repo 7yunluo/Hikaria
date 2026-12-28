@@ -25,6 +25,8 @@ import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.MessageReactionUser
+import im.yunluo7.hikaria.model.MessageReactionUsersResult
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomHistoryFetchProgress
@@ -3492,6 +3494,83 @@ class AppStoreTest {
             store.setWindowStateForTest(roomId, RoomMessageWindow(hasMoreOlder = true, hasMoreNewer = false))
             store.loadInitialMessages(roomId)
             assertEquals(listOf(roomId), loadedInitialRooms.toList())
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun toggleReactionUpdatesUserIdsAndRollsBackAndFetchMergesRemoteUsers() = runBlocking {
+        val store = AppStore()
+        try {
+            val groupRoomId = -1101652099L
+            val msgId = "group-msg-react-users"
+            val selfUin = 1000L
+            val existingReaction = MessageReaction(
+                id = "76",
+                type = 1,
+                emoji = "👍",
+                count = 1,
+                isClicked = false,
+                userIds = listOf(2001L),
+            )
+            store.seedStateForTest(
+                lastKnownAccount = OnlineAccountInfo(uin = selfUin, nick = "Me", canSetMessageReaction = true),
+                messagesByRoom = mapOf(
+                    groupRoomId to listOf(
+                        Message(
+                            id = msgId,
+                            roomId = groupRoomId,
+                            senderId = 2001L,
+                            username = "Alice",
+                            content = "hello",
+                            timestamp = "15:40",
+                            time = 1000L,
+                            reactions = listOf(existingReaction),
+                            sendStatus = SendStatus.SENT,
+                        ),
+                    ),
+                ),
+            )
+
+            // Failed toggle rolls back selfUin addition cleanly
+            store.messageReactionSender = { _, _, _, _, _ ->
+                Result.failure(IllegalStateException("fail"))
+            }
+            val toast = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeout(2_000L) { store.toastEvents.first() }
+            }
+            store.toggleReaction(groupRoomId, msgId, existingReaction)
+            assertEquals("fail", toast.await())
+            assertEquals(listOf(2001L), store.messagesFor(groupRoomId).first().reactions.first().userIds)
+
+            // Successful toggle adds selfUin
+            store.messageReactionSender = { _, _, _, _, _ -> Result.success(Unit) }
+            store.toggleReaction(groupRoomId, msgId, existingReaction)
+            awaitCondition(timeoutMs = 2_000L) {
+                store.messagesFor(groupRoomId).first().reactions.first().userIds == listOf(2001L, selfUin)
+            }
+
+            // fetchMessageReactionUsers merges newly discovered IDs into in-memory MessageReaction.userIds
+            store.messageReactionUsersFetcher = { _, _, _, _ ->
+                Result.success(
+                    MessageReactionUsersResult(
+                        users = listOf(
+                            MessageReactionUser(userId = 2002L, nickname = "Bob"),
+                            MessageReactionUser(userId = 2001L, nickname = "Alice"),
+                        ),
+                        totalCount = 3,
+                        isComplete = true,
+                        source = "server",
+                    ),
+                )
+            }
+            val fetched = store.fetchMessageReactionUsers(groupRoomId, msgId, existingReaction)
+            assertEquals("server", fetched.source)
+            assertEquals(
+                listOf(2001L, selfUin, 2002L),
+                store.messagesFor(groupRoomId).first().reactions.first().userIds,
+            )
         } finally {
             store.close()
         }

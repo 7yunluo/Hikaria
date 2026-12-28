@@ -180,6 +180,7 @@ internal fun SenderMessagesSubScreen(
     var errorText by remember(room.roomId, senderId) { mutableStateOf<String?>(null) }
 
     var menuAnchor by remember(room.roomId, senderId) { mutableStateOf<MessageMenuAnchor?>(null) }
+    var reactionUsersAnchor by remember(room.roomId, senderId) { mutableStateOf<ReactionUsersMenuAnchor?>(null) }
     var profileTarget by remember { mutableStateOf<UserProfileTarget?>(null) }
     var galleryState by remember { mutableStateOf<Pair<List<GalleryImageItem>, Int>?>(null) }
     var stickerViewerState by remember { mutableStateOf<Pair<List<GalleryImageItem>, Int>?>(null) }
@@ -259,6 +260,7 @@ internal fun SenderMessagesSubScreen(
             activeVideo != null -> activeVideo = null
             stickerViewerState != null -> stickerViewerState = null
             galleryState != null -> galleryState = null
+            reactionUsersAnchor != null -> reactionUsersAnchor = null
             menuAnchor != null -> menuAnchor = null
             else -> onDismiss()
         }
@@ -700,6 +702,10 @@ internal fun SenderMessagesSubScreen(
                                             }
                                         },
                                         onToggleReaction = {},
+                                        onReactionLongClick = { anchor ->
+                                            menuAnchor = null
+                                            reactionUsersAnchor = anchor
+                                        },
                                         onLongClick = { bounds, pressInRoot ->
                                             val canOpenMenu = msg.system || !msg.deleted ||
                                                 shouldRenderAsRecalledBubble(msg, antiRecallEnabled)
@@ -1004,6 +1010,30 @@ internal fun SenderMessagesSubScreen(
             },
             onSetEssence = null,
             onRecall = { menuAnchor = null },
+        )
+
+        ReactionUsersContextMenu(
+            anchor = reactionUsersAnchor,
+            liveMessage = reactionUsersAnchor?.let { a -> senderMessagesById[a.messageId] },
+            selfUin = selfUin,
+            selfNick = selfNick,
+            groupMembersById = groupMembersById,
+            backdrop = backdrop,
+            onLoadUsers = { rid, mid, reaction ->
+                store.fetchMessageReactionUsers(rid, mid, reaction)
+            },
+            onSelectUser = { user ->
+                val targetRoomId = reactionUsersAnchor?.roomId ?: room.roomId
+                reactionUsersAnchor = null
+                profileTarget = UserProfileTarget(
+                    userId = user.userId,
+                    nameHint = user.displayName,
+                    sourceGroupId = targetRoomId.takeIf { it < 0L },
+                    roleHint = user.role,
+                    titleHint = user.title,
+                )
+            },
+            onDismiss = { reactionUsersAnchor = null },
         )
 
         galleryState?.let { (items, startIdx) ->

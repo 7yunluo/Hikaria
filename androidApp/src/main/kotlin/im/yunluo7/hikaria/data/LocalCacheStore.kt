@@ -401,6 +401,16 @@ object LocalCacheCodec {
                                 put("emoji", reaction.emoji)
                                 put("count", reaction.count)
                                 if (reaction.isClicked) put("isClicked", true)
+                                if (reaction.userIds.isNotEmpty()) {
+                                    put(
+                                        "userIds",
+                                        JSONArray().apply {
+                                            for (uid in reaction.userIds) {
+                                                if (uid > 0L) put(uid)
+                                            }
+                                        },
+                                    )
+                                }
                             },
                         )
                     }
@@ -489,6 +499,17 @@ object LocalCacheCodec {
             buildList(reactionsArr.length()) {
                 for (j in 0 until reactionsArr.length()) {
                     val r = reactionsArr.optJSONObject(j) ?: continue
+                    val userIdsArr = r.optJSONArray("userIds")
+                    val userIds = if (userIdsArr != null && userIdsArr.length() > 0) {
+                        val seen = LinkedHashSet<Long>(userIdsArr.length())
+                        for (uIdx in 0 until userIdsArr.length()) {
+                            val uid = userIdsArr.optLong(uIdx, 0L)
+                            if (uid > 0L) seen.add(uid)
+                        }
+                        if (seen.isEmpty()) emptyList() else seen.toList()
+                    } else {
+                        emptyList()
+                    }
                     add(
                         MessageReaction(
                             id = r.optString("id", ""),
@@ -496,6 +517,7 @@ object LocalCacheCodec {
                             emoji = r.optString("emoji", ""),
                             count = r.optInt("count", 1),
                             isClicked = r.optBoolean("isClicked", false),
+                            userIds = userIds,
                         ),
                     )
                 }

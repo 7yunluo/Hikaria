@@ -21,6 +21,9 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageButton
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.MessageReactionUser
+import im.yunluo7.hikaria.model.MessageReactionUsersDisplay
+import im.yunluo7.hikaria.model.MessageReactionUsersResult
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
@@ -464,6 +467,8 @@ object BridgeJsonMapper {
                 reactionsArr.optJSONObject(i)?.let { r ->
                     val rId = r.optCleanString("id")
                     val rType = r.optInt("type", 1)
+                    val userIdsArr = r.optJSONArray("user_ids") ?: r.optJSONArray("userIds")
+                    val userIds = parseReactionUserIds(userIdsArr)
                     add(
                         MessageReaction(
                             id = rId,
@@ -471,11 +476,162 @@ object BridgeJsonMapper {
                             emoji = mapReactionDisplay(rId, rType),
                             count = r.optInt("count", 1),
                             isClicked = r.optTruthyBoolean("is_clicked", false),
+                            userIds = userIds,
                         ),
                     )
                 }
             }
         }
+    }
+
+    fun parseReactionUserIds(arr: JSONArray?): List<Long> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val seen = LinkedHashSet<Long>(arr.length())
+        for (i in 0 until arr.length()) {
+            val raw = arr.opt(i)
+            val id = when (raw) {
+                is Number -> raw.toLong()
+                is String -> raw.trim().toLongOrNull() ?: 0L
+                else -> 0L
+            }
+            if (id > 0L) {
+                seen.add(id)
+            }
+        }
+        return if (seen.isEmpty()) emptyList() else seen.toList()
+    }
+
+    fun parseMessageReactionUsersResponse(obj: JSONObject?): MessageReactionUsersResult {
+        if (obj == null) {
+            return MessageReactionUsersResult(source = "partial", error = "获取回应成员返回为空")
+        }
+        val arr = obj.optJSONArray("users")
+        val seen = HashSet<Long>()
+        val users = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val uObj = arr.optJSONObject(i) ?: continue
+                    val uid = uObj.optNullableLong("userId")
+                        ?: uObj.optNullableLong("user_id")
+                        ?: continue
+                    if (uid <= 0L || !seen.add(uid)) continue
+                    val nickname = uObj.optCleanString("nickname").ifBlank { uObj.optCleanString("nick") }.trim()
+                    val card = uObj.optCleanString("card").trim()
+                    val role = uObj.optNullableString("role")?.trim()?.takeIf { it.isNotEmpty() }
+                    val title = uObj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() }
+                    val isSelf = uObj.optTruthyBoolean("isSelf", uObj.optTruthyBoolean("is_self", false))
+                    add(
+                        MessageReactionUser(
+                            userId = uid,
+                            nickname = nickname,
+                            card = card,
+                            role = role,
+                            title = title,
+                            isSelf = isSelf,
+                        ),
+                    )
+                }
+            }
+        }
+        val totalCount = (obj.optNullableIntSingle("totalCount")
+            ?: obj.optNullableIntSingle("total_count")
+            ?: users.size).coerceAtLeast(0)
+        val isComplete = obj.optTruthyBoolean(
+            "isComplete",
+            obj.optTruthyBoolean("is_complete", users.size >= totalCount),
+        )
+        val source = obj.optCleanString("source").ifBlank { "cache" }
+        val error = obj.optNullableString("error")?.trim()?.takeIf { it.isNotEmpty() }
+        return MessageReactionUsersResult(
+            users = users,
+            totalCount = totalCount,
+            isComplete = isComplete,
+            source = source,
+            error = error,
+        )
+    }
+
+    fun resolveReactionUsersDisplay(
+        reaction: MessageReaction,
+        remoteResult: MessageReactionUsersResult?,
+        groupMembersById: Map<Long, GroupMember>,
+        selfUin: Long,
+        selfNick: String,
+    ): MessageReactionUsersDisplay {
+        val byId = LinkedHashMap<Long, MessageReactionUser>()
+
+        fun upsert(
+            userId: Long,
+            base: MessageReactionUser? = null,
+        ) {
+            if (userId <= 0L) return
+            val existing = byId[userId]
+            val member = groupMembersById[userId]
+            val isSelf = (selfUin > 0L && userId == selfUin) || base?.isSelf == true || existing?.isSelf == true
+            val card = member?.card?.trim().orEmpty()
+                .ifBlank { base?.card?.trim().orEmpty() }
+                .ifBlank { existing?.card?.trim().orEmpty() }
+            val nickname = member?.nickname?.trim().orEmpty()
+                .ifBlank { base?.nickname?.trim().orEmpty() }
+                .ifBlank { existing?.nickname?.trim().orEmpty() }
+                .ifBlank { if (isSelf) selfNick.trim().ifBlank { "我" } else "" }
+            val role = member?.role?.trim()?.takeIf { it.isNotEmpty() }
+                ?: base?.role?.trim()?.takeIf { it.isNotEmpty() }
+                ?: existing?.role
+            val title = member?.title?.trim()?.takeIf { it.isNotEmpty() }
+                ?: base?.title?.trim()?.takeIf { it.isNotEmpty() }
+                ?: existing?.title
+            byId[userId] = MessageReactionUser(
+                userId = userId,
+                nickname = nickname,
+                card = card,
+                role = role,
+                title = title,
+                isSelf = isSelf,
+            )
+        }
+
+        remoteResult?.users?.forEach { upsert(it.userId, it) }
+        reaction.userIds.forEach { upsert(it) }
+        if (reaction.isClicked && selfUin > 0L) {
+            upsert(selfUin)
+        }
+
+        val ordered = if (byId.size <= 1) {
+            byId.values.toList()
+        } else {
+            val selfEntries = ArrayList<MessageReactionUser>(1)
+            val others = ArrayList<MessageReactionUser>(byId.size)
+            for (entry in byId.values) {
+                if (entry.isSelf) {
+                    selfEntries.add(entry)
+                } else {
+                    others.add(entry)
+                }
+            }
+            selfEntries + others
+        }
+        val effectiveTotal = maxOf(reaction.count, remoteResult?.totalCount ?: 0, ordered.size)
+        val missingCount = (effectiveTotal - ordered.size).coerceAtLeast(0)
+        return MessageReactionUsersDisplay(
+            users = ordered,
+            totalCount = effectiveTotal,
+            missingCount = missingCount,
+            unsupportedByServer = remoteResult?.unsupportedByServer == true,
+            error = remoteResult?.error,
+        )
+    }
+
+    fun formatReactionMenuTitle(reaction: MessageReaction, totalCount: Int): String {
+        val safeCount = totalCount.coerceAtLeast(0)
+        if (reaction.type == 1) {
+            val rawDesc = QqFaceCatalog.reactionContentDescription(reaction.id, reaction.type, reaction.emoji)
+            val cleanName = rawDesc.trim().removePrefix("[").removeSuffix("]").trim()
+            if (cleanName.isNotEmpty() && !cleanName.startsWith("表情") && cleanName != reaction.id) {
+                return "$cleanName · $safeCount 人回应"
+            }
+        }
+        return "$safeCount 人回应"
     }
 
     fun mergeRenewMessage(

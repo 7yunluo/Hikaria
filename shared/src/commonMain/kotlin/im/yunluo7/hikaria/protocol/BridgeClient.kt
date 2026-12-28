@@ -37,6 +37,7 @@ import im.yunluo7.hikaria.model.HistorySyncAck
 import im.yunluo7.hikaria.model.HistorySyncProgress
 import im.yunluo7.hikaria.model.IgnoredChat
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageReactionUsersResult
 import im.yunluo7.hikaria.model.MessageSearchCursor
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
@@ -287,6 +288,9 @@ class BridgeClient(
     @Volatile
     private var supportsMessageCalendar: Boolean = false
 
+    @Volatile
+    private var supportsMessageReactionUsers: Boolean = false
+
     val currentBaseUrl: String get() = baseUrl
     val currentSelfUin: Long get() = selfUin
     val isConnected: Boolean get() = socket?.connected() == true
@@ -296,6 +300,7 @@ class BridgeClient(
     val supportsScheduledMessages: Boolean get() = scheduledMessages && isConnected
     val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
     val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
+    val supportsMessageReactionUsersCapability: Boolean get() = supportsMessageReactionUsers && isConnected
 
     fun reconnectIfDisconnected() {
         val current = socket ?: return
@@ -388,6 +393,7 @@ class BridgeClient(
         supportsHistorySyncProgress = false
         supportsAccountConfig = false
         supportsMessageCalendar = false
+        supportsMessageReactionUsers = false
         if (current != null && listener != null) {
             current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
         }
@@ -460,6 +466,7 @@ class BridgeClient(
             val nextHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
             val nextAccountConfig = cap?.optBoolean("accountConfig", false) == true
             val nextMessageCalendar = cap?.optBoolean("messageCalendar", false) == true
+            val nextMessageReactionUsers = cap?.optBoolean("messageReactionUsers", false) == true
             val nextVoiceCall = cap?.optBoolean("voiceCall", false) == true
             val disableIdLogin = if (cap?.has("disabledFeatures") == true) {
                 val features = cap.optJSONArray("disabledFeatures")
@@ -486,6 +493,7 @@ class BridgeClient(
             supportsHistorySyncProgress = nextHistorySyncProgress
             supportsAccountConfig = nextAccountConfig
             supportsMessageCalendar = nextMessageCalendar
+            supportsMessageReactionUsers = nextMessageReactionUsers
             voiceCall = nextVoiceCall
             dispatchInbound(s, gen) {
                 callbacks.onAuthSucceeded(disableIdLogin)
@@ -2754,6 +2762,42 @@ class BridgeClient(
             }
         } ?: return Result.failure(IllegalStateException("操作超时"))
         return if (ack.value == null) Result.success(Unit) else Result.failure(IllegalStateException(ack.value))
+    }
+
+    suspend fun getMessageReactionUsers(
+        roomId: Long,
+        messageId: String,
+        reactionId: String,
+        reactionType: Int,
+    ): Result<MessageReactionUsersResult> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!supportsMessageReactionUsers) {
+            return Result.success(
+                MessageReactionUsersResult(
+                    unsupportedByServer = true,
+                    source = "unsupported",
+                ),
+            )
+        }
+        val payload = JSONObject().apply {
+            put("roomId", roomId)
+            put("messageId", messageId)
+            put("id", reactionId)
+            put("type", reactionType)
+        }
+        val ack = withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine<AckResult<JSONObject?>> { cont ->
+                s.emit(
+                    "getMessageReactionUsers",
+                    payload,
+                    Ack { ackArgs ->
+                        val raw = ackArgs.firstOrNull() as? JSONObject
+                        if (cont.isActive) cont.resume(AckResult(raw))
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取回应成员超时"))
+        return Result.success(BridgeJsonMapper.parseMessageReactionUsersResponse(ack.value))
     }
 
     fun submitLogin(form: BridgeLoginForm, forceRefreshQr: Boolean = false): Boolean {

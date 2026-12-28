@@ -418,6 +418,39 @@ data class MessageReaction(
     val emoji: String,
     val count: Int,
     val isClicked: Boolean,
+    val userIds: List<Long> = emptyList(),
+)
+
+@Immutable
+data class MessageReactionUser(
+    val userId: Long,
+    val nickname: String = "",
+    val card: String = "",
+    val role: String? = null,
+    val title: String? = null,
+    val isSelf: Boolean = false,
+) {
+    val displayName: String
+        get() = card.ifBlank { nickname.ifBlank { userId.toString() } }
+}
+
+@Immutable
+data class MessageReactionUsersResult(
+    val users: List<MessageReactionUser> = emptyList(),
+    val totalCount: Int = 0,
+    val isComplete: Boolean = false,
+    val source: String = "cache",
+    val unsupportedByServer: Boolean = false,
+    val error: String? = null,
+)
+
+@Immutable
+data class MessageReactionUsersDisplay(
+    val users: List<MessageReactionUser> = emptyList(),
+    val totalCount: Int = 0,
+    val missingCount: Int = 0,
+    val unsupportedByServer: Boolean = false,
+    val error: String? = null,
 )
 
 @Immutable

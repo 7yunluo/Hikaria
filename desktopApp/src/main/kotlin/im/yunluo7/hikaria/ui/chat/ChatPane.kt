@@ -658,6 +658,7 @@ fun WindowScope.ChatPane(
     val readyRoomIdState = remember(room.roomId) { mutableStateOf<Long?>(null) }
     val isProgrammaticScrollingState = remember(room.roomId) { mutableStateOf(false) }
     val menuAnchorState = remember(room.roomId) { mutableStateOf<DesktopMessageMenuAnchor?>(null) }
+    val reactionUsersAnchorState = remember(room.roomId) { mutableStateOf<DesktopReactionUsersAnchor?>(null) }
     val messageFocusController = rememberMessageFocusController(resetKey = room.roomId)
     val pendingDeleteMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val pendingScreenshotMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
@@ -1175,6 +1176,7 @@ fun WindowScope.ChatPane(
     }
     val onOpenContextMenuFromRow = remember(room.roomId, messageFocusController) {
         { anchor: DesktopMessageMenuAnchor ->
+            reactionUsersAnchorState.value = null
             val inSenderHistory = senderHistoryTargetState.value != null
             val isMessageMode = resolveDesktopMessageMenuMode(anchor.selectedText) == DesktopMessageMenuMode.MESSAGE
             if (!inSenderHistory && isMessageMode) {
@@ -1203,6 +1205,13 @@ fun WindowScope.ChatPane(
                 messageFocusController.endFocus()
                 menuAnchorState.value = anchor
             }
+        }
+    }
+    val onOpenReactionUsersFromRow = remember(room.roomId, messageFocusController) {
+        { anchor: DesktopReactionUsersAnchor ->
+            menuAnchorState.value = null
+            messageFocusController.endFocus()
+            reactionUsersAnchorState.value = anchor
         }
     }
 
@@ -1243,8 +1252,9 @@ fun WindowScope.ChatPane(
     LaunchedEffect(room.roomId, listState) {
         snapshotFlow { listState.isScrollInProgress }
             .collect { scrolling ->
-                if (scrolling && menuAnchorState.value != null) {
+                if (scrolling && (menuAnchorState.value != null || reactionUsersAnchorState.value != null)) {
                     menuAnchorState.value = null
+                    reactionUsersAnchorState.value = null
                 }
             }
     }
@@ -1491,16 +1501,17 @@ fun WindowScope.ChatPane(
                 dissolveController.updateContainerCoords(it)
             }
             .onPointerEvent(PointerEventType.Press, PointerEventPass.Initial) { ev ->
-                if (menuAnchorState.value == null) return@onPointerEvent
+                if (menuAnchorState.value == null && reactionUsersAnchorState.value == null) return@onPointerEvent
                 val change = ev.changes.firstOrNull() ?: return@onPointerEvent
                 val coords = transitionController.containerCoords?.takeIf { it.isAttached }
                 val pointerInRoot = coords?.localToRoot(change.position) ?: change.position
                 if (menuHitBounds.contains(pointerInRoot)) {
                     return@onPointerEvent
                 }
-                // 右键点击菜单外部时不消费事件：若点中另一条消息气泡可当帧直接弹出新菜单（零延迟），点中空白则收起旧菜单；
+                // 右键点击菜单外部时不消费事件：若点中另一条消息气泡或表情回应可当帧直接弹出新菜单（零延迟），点中空白则收起旧菜单；
                 // 左键点击菜单外部时消费事件并收起菜单，避免误触背后的消息链接或图片。
                 menuAnchorState.value = null
+                reactionUsersAnchorState.value = null
                 if (!ev.buttons.isSecondaryPressed) {
                     ev.changes.forEach { it.consume() }
                 }
@@ -1533,6 +1544,7 @@ fun WindowScope.ChatPane(
         val activeSenderHistory = senderHistoryTargetState.value
         LaunchedEffect(activeSenderHistory) {
             menuAnchorState.value = null
+            reactionUsersAnchorState.value = null
         }
 
         if (activeSenderHistory != null) {
@@ -1551,14 +1563,17 @@ fun WindowScope.ChatPane(
                 topSafeInsetDp = topSafeInsetDp,
                 bottomSafeInsetDp = bottomSafeInsetDp,
                 hasActiveOverlay = menuAnchorState.value != null ||
+                    reactionUsersAnchorState.value != null ||
                     viewingCardSourceState.value != null ||
                     pendingSaveStickerTargetState.value != null,
                 onBack = {
                     menuAnchorState.value = null
+                    reactionUsersAnchorState.value = null
                     senderHistoryTargetState.value = null
                 },
                 onLocateMessage = { targetId ->
                     menuAnchorState.value = null
+                    reactionUsersAnchorState.value = null
                     senderHistoryTargetState.value = null
                     onJumpToMessageCallback(targetId)
                 },
@@ -1571,6 +1586,7 @@ fun WindowScope.ChatPane(
                 onOpenForwardTargets = onOpenForwardTargets,
                 onOpenUserProfile = onOpenUserProfile,
                 onOpenContextMenu = onOpenContextMenuFromRow,
+                onOpenReactionUsers = onOpenReactionUsersFromRow,
                 onViewCardSource = onViewCardSourceFromRow,
                 onHandleActionUrl = onHandleActionUrlFromRow,
                 modifier = Modifier.fillMaxSize(),
@@ -1713,6 +1729,7 @@ fun WindowScope.ChatPane(
                             onOpenForwardTarget = onOpenForwardTargetFromRow,
                             onOpenUserProfile = onOpenUserProfile,
                             onOpenContextMenu = onOpenContextMenuFromRow,
+                            onOpenReactionUsers = onOpenReactionUsersFromRow,
                             onDoubleClickReply = onDoubleClickReplyFromRow,
                             onAutoRenewImage = onAutoRenewImageFromRow,
                             onAutoRenewReplyImage = onAutoRenewReplyImageFromRow,
@@ -2290,6 +2307,7 @@ fun WindowScope.ChatPane(
                             pendingQuoteMessagesState = pendingQuoteMessagesState,
                             pendingDeleteMessagesState = pendingDeleteMessagesState,
                             menuAnchorState = menuAnchorState,
+                            reactionUsersAnchorState = reactionUsersAnchorState,
                             senderHistoryTargetState = senderHistoryTargetState,
                             viewingCardSourceState = viewingCardSourceState,
                             pendingSaveStickerTargetState = pendingSaveStickerTargetState,
@@ -2357,6 +2375,8 @@ fun WindowScope.ChatPane(
                 mediaCache = mediaCache,
                 scope = scope,
                 menuAnchorState = menuAnchorState,
+                reactionUsersAnchorState = reactionUsersAnchorState,
+                roomMessagesById = roomMessagesById,
                 menuHitBounds = menuHitBounds,
                 focusController = if (activeSenderHistory == null) messageFocusController else null,
                 focusSafeTopDp = topFadeHeightDp,
@@ -2372,6 +2392,7 @@ fun WindowScope.ChatPane(
                 onLocateMessage = if (activeSenderHistory != null) {
                     { msg ->
                         menuAnchorState.value = null
+                        reactionUsersAnchorState.value = null
                         senderHistoryTargetState.value = null
                         onJumpToMessageCallback(msg.id)
                     }
@@ -2380,6 +2401,7 @@ fun WindowScope.ChatPane(
                 },
                 onReply = onDoubleClickReplyFromRow,
                 onMentionMember = onMentionMemberFromRow,
+                onOpenUserProfile = currentOnOpenUserProfile,
                 onOpenVideoViewer = currentOnOpenVideoViewer,
                 onOpenForwardTargets = currentOnOpenForwardTargets,
             )
@@ -3080,6 +3102,7 @@ private fun ChatMessageListItem(
     onOpenForwardTarget: (Message) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
     onOpenContextMenu: (DesktopMessageMenuAnchor) -> Unit,
+    onOpenReactionUsers: ((DesktopReactionUsersAnchor) -> Unit)? = null,
     onDoubleClickReply: (Message) -> Unit,
     onAutoRenewImage: (Message) -> Unit,
     onAutoRenewReplyImage: (Message) -> Unit,
@@ -3158,6 +3181,7 @@ private fun ChatMessageListItem(
             onOpenForwardTarget = onOpenForwardTarget,
             onOpenUserProfile = onOpenUserProfile,
             onOpenContextMenu = onOpenContextMenu,
+            onOpenReactionUsers = onOpenReactionUsers,
             onDoubleClickReply = onDoubleClickReply,
             onAutoRenewImage = onAutoRenewImage,
             onAutoRenewReplyImage = onAutoRenewReplyImage,
@@ -3701,6 +3725,7 @@ private fun ChatBottomOverlayHost(
     pendingQuoteMessagesState: MutableState<List<Message>?>,
     pendingDeleteMessagesState: MutableState<List<Message>?>,
     menuAnchorState: MutableState<DesktopMessageMenuAnchor?>,
+    reactionUsersAnchorState: MutableState<DesktopReactionUsersAnchor?>,
     senderHistoryTargetState: MutableState<Pair<Long, String>?>,
     viewingCardSourceState: MutableState<String?>,
     pendingSaveStickerTargetState: MutableState<Triple<String, String?, java.io.File?>?>,
@@ -3826,6 +3851,7 @@ private fun ChatBottomOverlayHost(
             pendingQuoteMessagesState,
             pendingDeleteMessagesState,
             menuAnchorState,
+            reactionUsersAnchorState,
             senderHistoryTargetState,
             viewingCardSourceState,
             pendingSaveStickerTargetState,
@@ -3837,6 +3863,7 @@ private fun ChatBottomOverlayHost(
                     pendingQuoteMessagesState.value == null &&
                     pendingDeleteMessagesState.value == null &&
                     menuAnchorState.value == null &&
+                    reactionUsersAnchorState.value == null &&
                     senderHistoryTargetState.value == null &&
                     viewingCardSourceState.value == null &&
                     pendingSaveStickerTargetState.value == null
@@ -3916,6 +3943,8 @@ private fun ChatMessageContextMenuHost(
     mediaCache: im.yunluo7.hikaria.data.MediaCacheManager?,
     scope: kotlinx.coroutines.CoroutineScope,
     menuAnchorState: MutableState<DesktopMessageMenuAnchor?>,
+    reactionUsersAnchorState: MutableState<DesktopReactionUsersAnchor?>,
+    roomMessagesById: Map<String, Message>,
     menuHitBounds: DesktopMessageMenuHitBounds? = null,
     focusController: MessageFocusController? = null,
     focusSafeTopDp: Dp = 0.dp,
@@ -3931,6 +3960,7 @@ private fun ChatMessageContextMenuHost(
     onLocateMessage: ((Message) -> Unit)? = null,
     onReply: (Message) -> Unit,
     onMentionMember: (GroupMember) -> Unit,
+    onOpenUserProfile: (UserProfileTarget) -> Unit,
     onOpenVideoViewer: (DesktopVideoViewerTarget) -> Unit,
     onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
 ) {
@@ -4273,6 +4303,27 @@ private fun ChatMessageContextMenuHost(
             val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
             store.cancelPendingMessage(targetRoomId, msg.id)
         },
+    )
+
+    val reactionUsersAnchor = reactionUsersAnchorState.value
+    val reactionUsersLiveMsg = reactionUsersAnchor?.let { a -> roomMessagesById[a.messageId] }
+    val desktopSelfUin = store.selfAccount?.uin ?: 0L
+    val desktopSelfNick = store.selfAccount?.nick.orEmpty()
+    DesktopReactionUsersMenu(
+        anchor = reactionUsersAnchor,
+        liveMessage = reactionUsersLiveMsg,
+        selfUin = desktopSelfUin,
+        selfNick = desktopSelfNick,
+        groupMembersById = groupMembersById,
+        hitBounds = menuHitBounds,
+        onLoadUsers = { rid, mid, reaction ->
+            store.fetchMessageReactionUsers(rid, mid, reaction)
+        },
+        onOpenUserProfile = { target ->
+            reactionUsersAnchorState.value = null
+            onOpenUserProfile(target)
+        },
+        onDismiss = { reactionUsersAnchorState.value = null },
     )
 }
 

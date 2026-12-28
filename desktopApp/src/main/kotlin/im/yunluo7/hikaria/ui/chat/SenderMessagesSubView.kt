@@ -137,6 +137,7 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
     onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
     onOpenContextMenu: (DesktopMessageMenuAnchor) -> Unit,
+    onOpenReactionUsers: ((DesktopReactionUsersAnchor) -> Unit)? = null,
     onViewCardSource: (Message) -> Unit,
     onHandleActionUrl: (Message, String) -> Unit,
     modifier: Modifier = Modifier,
@@ -471,6 +472,7 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
                                     },
                                     onOpenUserProfile = onOpenUserProfile,
                                     onOpenContextMenu = onOpenContextMenu,
+                                    onOpenReactionUsers = onOpenReactionUsers,
                                     onDoubleClickReply = {},
                                     onAutoRenewImage = { targetMsg ->
                                         store.renewMessage(effRoomId, targetMsg)
