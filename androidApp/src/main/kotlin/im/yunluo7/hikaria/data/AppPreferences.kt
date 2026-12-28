@@ -91,6 +91,7 @@ data class AppPreferencesState(
     val customMessageSummaryEnabled: Boolean = false,
     val customMessageSummary: String = "",
     val useHikariaMainTitle: Boolean = false,
+    val quoteEnabled: Boolean = false,
 ) {
     val effectiveComposerPlaceholder: String =
         composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
@@ -201,6 +202,7 @@ class AppPreferences(
             accountPrefs.getString(KEY_CUSTOM_MESSAGE_SUMMARY, "") ?: "",
         ),
         useHikariaMainTitle = globalPrefs.getBoolean(KEY_USE_HIKARIA_MAIN_TITLE, false),
+        quoteEnabled = globalPrefs.getBoolean(KEY_QUOTE_ENABLED, false),
     ).also { loaded ->
         synchronized(saveLock) {
             lastSavedState = loaded
@@ -252,6 +254,7 @@ class AppPreferences(
         if (prev == null || prev.animatedEmojiEnabled != state.animatedEmojiEnabled) gEdit().putBoolean(KEY_ANIMATED_EMOJI_ENABLED, state.animatedEmojiEnabled)
         if (prev == null || prev.dimChatWallpaperInDarkMode != state.dimChatWallpaperInDarkMode) gEdit().putBoolean(KEY_DIM_CHAT_WALLPAPER_IN_DARK_MODE, state.dimChatWallpaperInDarkMode)
         if (prev == null || prev.useHikariaMainTitle != state.useHikariaMainTitle) gEdit().putBoolean(KEY_USE_HIKARIA_MAIN_TITLE, state.useHikariaMainTitle)
+        if (prev == null || prev.quoteEnabled != state.quoteEnabled) gEdit().putBoolean(KEY_QUOTE_ENABLED, state.quoteEnabled)
 
         val samePrefsFile = accountPrefs === globalPrefs
         var accountEditor: SharedPreferences.Editor? = if (samePrefsFile) globalEditor else null
@@ -457,5 +460,6 @@ class AppPreferences(
         private const val KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED = "custom_message_summary_enabled"
         private const val KEY_CUSTOM_MESSAGE_SUMMARY = "custom_message_summary"
         private const val KEY_USE_HIKARIA_MAIN_TITLE = "use_hikaria_main_title"
+        private const val KEY_QUOTE_ENABLED = "quote_enabled"
     }
 }

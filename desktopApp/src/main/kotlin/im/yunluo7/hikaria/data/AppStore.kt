@@ -10401,6 +10401,7 @@ class AppStore(
         it.copy(blockedWords = MessageTextPostProcessor.normalizeBlockedWords(words))
     }
     fun setAntiRecallEnabled(enabled: Boolean) = updatePrefs { it.copy(antiRecallEnabled = enabled) }
+    fun setQuoteEnabled(enabled: Boolean) = updatePrefs { it.copy(quoteEnabled = enabled) }
     fun setChatFontSizeSp(sizeSp: Float) = updatePrefs {
         it.copy(chatFontSizeSp = sizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
     }

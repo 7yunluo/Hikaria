@@ -83,6 +83,7 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.ChatQuoteFormatter
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MessageEssenceState
@@ -105,6 +106,7 @@ import im.yunluo7.hikaria.ui.components.DesktopContextMenuCustomRow
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuDivider
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuRow
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.QuoteIcon
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.liquid.WithCachedRegionBackdrop
@@ -501,6 +503,7 @@ internal fun DesktopMessageContextMenu(
     onRevealVideoInFolder: (Message) -> Unit = {},
     isVideoCached: (Message) -> Boolean = { false },
     onForward: (Message) -> Unit,
+    onQuote: ((Message) -> Unit)? = null,
     onMultiSelect: (Message) -> Unit,
     onFilterBySender: (Message) -> Unit,
     onLocateMessage: ((Message) -> Unit)? = null,
@@ -1313,6 +1316,15 @@ internal fun DesktopMessageContextMenu(
                                 hoverBg = liuli.hoverOverlay,
                                 onClick = { if (anchor != null) onForward(msg) },
                             )
+                            if (onQuote != null && ChatQuoteFormatter.canQuoteMessage(msg, antiRecallEnabled)) {
+                                DesktopContextMenuRow(
+                                    icon = QuoteIcon,
+                                    label = "Quote",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onQuote(msg) },
+                                )
+                            }
                             if (!readOnlyMode) {
                                 DesktopContextMenuRow(
                                     icon = MiuixIcons.SelectAll,
@@ -1322,14 +1334,25 @@ internal fun DesktopMessageContextMenu(
                                     onClick = { if (anchor != null) onMultiSelect(msg) },
                                 )
                             }
-                        } else if (!readOnlyMode) {
-                            DesktopContextMenuRow(
-                                icon = MiuixIcons.SelectAll,
-                                label = "多选",
-                                textColor = liuli.onGlass,
-                                hoverBg = liuli.hoverOverlay,
-                                onClick = { if (anchor != null) onMultiSelect(msg) },
-                            )
+                        } else {
+                            if (onQuote != null && ChatQuoteFormatter.canQuoteMessage(msg, antiRecallEnabled)) {
+                                DesktopContextMenuRow(
+                                    icon = QuoteIcon,
+                                    label = "Quote",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onQuote(msg) },
+                                )
+                            }
+                            if (!readOnlyMode) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.SelectAll,
+                                    label = "多选",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onMultiSelect(msg) },
+                                )
+                            }
                         }
                         if (!readOnlyMode && isGroup && msg.senderId > 0L) {
                             DesktopContextMenuRow(

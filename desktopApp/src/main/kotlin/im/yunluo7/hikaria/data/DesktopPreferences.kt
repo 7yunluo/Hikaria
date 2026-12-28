@@ -133,6 +133,7 @@ data class AppPreferencesState(
     val customMessageSummaryEnabled: Boolean = false,
     val customMessageSummary: String = "",
     val windowsRenderBackend: WindowsRenderBackend = WindowsRenderBackend.AUTO,
+    val quoteEnabled: Boolean = false,
 ) {
     val effectiveComposerPlaceholder: String
         get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
@@ -292,6 +293,7 @@ class DesktopPreferences(
                 windowsRenderBackend = WindowsRenderBackend.fromId(
                     obj.optString(KEY_WINDOWS_RENDER_BACKEND, WindowsRenderBackend.AUTO.id),
                 ),
+                quoteEnabled = obj.optBoolean(KEY_QUOTE_ENABLED, false),
             )
         }.getOrElse { AppPreferencesState() }
     }
@@ -450,6 +452,7 @@ class DesktopPreferences(
         put(KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED, state.customMessageSummaryEnabled)
         put(KEY_CUSTOM_MESSAGE_SUMMARY, BridgeJsonMapper.sanitizeCustomMessageSummary(state.customMessageSummary))
         put(KEY_WINDOWS_RENDER_BACKEND, state.windowsRenderBackend.id)
+        put(KEY_QUOTE_ENABLED, state.quoteEnabled)
     }
 
     private fun normalizeVoiceSpeed(speed: Float): Float = when {
@@ -614,5 +617,6 @@ class DesktopPreferences(
         private const val KEY_CUSTOM_MESSAGE_SUMMARY_ENABLED = "custom_message_summary_enabled"
         private const val KEY_CUSTOM_MESSAGE_SUMMARY = "custom_message_summary"
         private const val KEY_WINDOWS_RENDER_BACKEND = WindowsSkikoRenderGuard.PREF_KEY_WINDOWS_RENDER_BACKEND
+        private const val KEY_QUOTE_ENABLED = "quote_enabled"
     }
 }

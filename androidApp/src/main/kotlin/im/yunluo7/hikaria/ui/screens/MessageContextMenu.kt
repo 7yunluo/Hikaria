@@ -97,6 +97,7 @@ import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
 import im.yunluo7.hikaria.ui.animation.DropletExpandDirection
 import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
 import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
+import im.yunluo7.hikaria.ui.components.QuoteIcon
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.menu.MessageFocusController
 import im.yunluo7.hikaria.ui.menu.MessageFocusMenuRequest
@@ -115,6 +116,7 @@ import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
+import im.yunluo7.hikaria.protocol.ChatQuoteFormatter
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
@@ -669,6 +671,7 @@ internal fun canShowAndroidMessageReactions(
 internal fun MessageContextMenu(
     anchor: MessageMenuAnchor?,
     isGroup: Boolean,
+    antiRecallEnabled: Boolean = false,
     canSetMessageReaction: Boolean = true,
     readOnlyMode: Boolean = false,
     recentReactionKeys: List<String> = emptyList(),
@@ -682,6 +685,7 @@ internal fun MessageContextMenu(
     onSaveFileToDownloads: (Message) -> Unit,
     onSaveToLocalStickers: ((Message) -> Unit)? = null,
     onForward: (Message) -> Unit,
+    onQuote: ((Message) -> Unit)? = null,
     onMultiSelect: (Message) -> Unit,
     onFilterBySender: (Message) -> Unit,
     onLocateMessage: ((Message) -> Unit)? = null,
@@ -1459,6 +1463,13 @@ internal fun MessageContextMenu(
                                     label = "转发",
                                     onClick = { if (anchor != null) onForward(msg) },
                                 )
+                                if (onQuote != null && ChatQuoteFormatter.canQuoteMessage(msg, antiRecallEnabled)) {
+                                    MessageMenuRow(
+                                        icon = QuoteIcon,
+                                        label = "Quote",
+                                        onClick = { if (anchor != null) onQuote(msg) },
+                                    )
+                                }
                                 if (!readOnlyMode) {
                                     MessageMenuRow(
                                         icon = MiuixIcons.SelectAll,
@@ -1466,12 +1477,21 @@ internal fun MessageContextMenu(
                                         onClick = { if (anchor != null) onMultiSelect(msg) },
                                     )
                                 }
-                            } else if (!readOnlyMode) {
-                                MessageMenuRow(
-                                    icon = MiuixIcons.SelectAll,
-                                    label = "多选",
-                                    onClick = { if (anchor != null) onMultiSelect(msg) },
-                                )
+                            } else {
+                                if (onQuote != null && ChatQuoteFormatter.canQuoteMessage(msg, antiRecallEnabled)) {
+                                    MessageMenuRow(
+                                        icon = QuoteIcon,
+                                        label = "Quote",
+                                        onClick = { if (anchor != null) onQuote(msg) },
+                                    )
+                                }
+                                if (!readOnlyMode) {
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.SelectAll,
+                                        label = "多选",
+                                        onClick = { if (anchor != null) onMultiSelect(msg) },
+                                    )
+                                }
                             }
                             if (!readOnlyMode && isGroup && msg.senderId > 0L) {
                                 MessageMenuRow(

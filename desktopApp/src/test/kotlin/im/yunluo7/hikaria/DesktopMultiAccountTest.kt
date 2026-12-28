@@ -70,6 +70,7 @@ class DesktopMultiAccountTest {
                 themeMode = ThemeMode.DARK,
                 uiScale = 1.25f,
                 windowWidthDp = 1320f,
+                quoteEnabled = true,
                 bridgeConfig = BridgeConfig(serverUrl = "https://legacy.example", privateKey = "a".repeat(64)),
                 antiRecallEnabled = true,
                 blockedWords = listOf("spoiler"),
@@ -87,6 +88,7 @@ class DesktopMultiAccountTest {
         assertEquals(ThemeMode.DARK, altInitial.themeMode)
         assertEquals(1.25f, altInitial.uiScale, 0.001f)
         assertEquals(1320f, altInitial.windowWidthDp, 0.001f)
+        assertTrue(altInitial.quoteEnabled)
         // Account-scoped settings start isolated/clean
         assertEquals("", altInitial.bridgeConfig.privateKey)
         assertFalse(altInitial.antiRecallEnabled)

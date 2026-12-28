@@ -103,6 +103,7 @@ import im.yunluo7.hikaria.ui.components.ChatWallpaperBackground
 import im.yunluo7.hikaria.ui.components.CollapsibleTopBar
 import im.yunluo7.hikaria.ui.components.GlassSwitchPreference
 import im.yunluo7.hikaria.ui.components.GroupDivider
+import im.yunluo7.hikaria.ui.components.QuoteIcon
 import im.yunluo7.hikaria.ui.components.SectionGroup
 import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.TitleCollapse
@@ -2366,6 +2367,14 @@ fun FeatureSettingsScreen(
                         )
                     }
                 }
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "Quote",
+                    summary = "开启后可在消息弹出菜单与多选底栏中生成透明背景的 Quote 图片",
+                    startAction = { SettingIcon(QuoteIcon) },
+                    checked = prefs.quoteEnabled,
+                    onCheckedChange = store::setQuoteEnabled,
+                )
             }
         }
 

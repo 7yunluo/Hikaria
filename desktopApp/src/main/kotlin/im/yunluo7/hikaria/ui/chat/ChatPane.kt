@@ -59,6 +59,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
+import im.yunluo7.hikaria.ui.dialogs.ChatQuoteDialog
 import im.yunluo7.hikaria.ui.dialogs.ChatScreenshotDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -126,6 +127,7 @@ import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.protocol.ChatDateFormatter
+import im.yunluo7.hikaria.protocol.ChatQuoteFormatter
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
 import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.MediaContentHashCache
@@ -654,6 +656,7 @@ fun WindowScope.ChatPane(
     val messageFocusController = rememberMessageFocusController(resetKey = room.roomId)
     val pendingDeleteMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val pendingScreenshotMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
+    val pendingQuoteMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val senderHistoryTargetState = remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
     LaunchedEffect(externalSenderHistoryRequest?.first) {
         val req = externalSenderHistoryRequest ?: return@LaunchedEffect
@@ -2203,6 +2206,7 @@ fun WindowScope.ChatPane(
                             focusComposerRequest = focusComposerRequest,
                             canAutoFocusComposer = canAutoFocusComposer && editingScheduledMessageState.value == null,
                             pendingScreenshotMessagesState = pendingScreenshotMessagesState,
+                            pendingQuoteMessagesState = pendingQuoteMessagesState,
                             pendingDeleteMessagesState = pendingDeleteMessagesState,
                             menuAnchorState = menuAnchorState,
                             senderHistoryTargetState = senderHistoryTargetState,
@@ -2279,6 +2283,7 @@ fun WindowScope.ChatPane(
                 selectionModeState = selectionModeState,
                 selectedIdsState = selectedIdsState,
                 pendingDeleteMessagesState = pendingDeleteMessagesState,
+                pendingQuoteMessagesState = pendingQuoteMessagesState,
                 senderHistoryTargetState = senderHistoryTargetState,
                 viewingCardSourceState = viewingCardSourceState,
                 pendingSaveStickerTargetState = pendingSaveStickerTargetState,
@@ -2334,6 +2339,7 @@ fun WindowScope.ChatPane(
             pendingSaveStickerTargetState = pendingSaveStickerTargetState,
             preferPrependOnSaveState = preferPrependOnSaveState,
             pendingScreenshotMessagesState = pendingScreenshotMessagesState,
+            pendingQuoteMessagesState = pendingQuoteMessagesState,
             pendingDeleteMessagesState = pendingDeleteMessagesState,
             showDateCalendarState = showDateCalendarState,
             calendarInitialEpochDayState = calendarInitialEpochDayState,
@@ -3610,6 +3616,7 @@ private fun ChatBottomOverlayHost(
     focusComposerRequest: Long,
     canAutoFocusComposer: Boolean,
     pendingScreenshotMessagesState: MutableState<List<Message>?>,
+    pendingQuoteMessagesState: MutableState<List<Message>?>,
     pendingDeleteMessagesState: MutableState<List<Message>?>,
     menuAnchorState: MutableState<DesktopMessageMenuAnchor?>,
     senderHistoryTargetState: MutableState<Pair<Long, String>?>,
@@ -3673,6 +3680,23 @@ private fun ChatBottomOverlayHost(
                             }
                         },
                     )
+                    if (store.prefsState.quoteEnabled) {
+                        TextButton(
+                            text = "Quote",
+                            enabled = selectedIds.isNotEmpty(),
+                            onClick = {
+                                val chosen = messagesState.value.filter {
+                                    it.id in selectedIdsState.value &&
+                                        ChatQuoteFormatter.canQuoteMessage(it, store.prefsState.antiRecallEnabled)
+                                }
+                                if (chosen.isNotEmpty()) {
+                                    pendingQuoteMessagesState.value = chosen
+                                } else {
+                                    store.emitLocalToast("所选消息暂不支持生成 Quote")
+                                }
+                            },
+                        )
+                    }
                     TextButton(
                         text = "转发",
                         enabled = selectedIds.isNotEmpty(),
@@ -3717,6 +3741,7 @@ private fun ChatBottomOverlayHost(
             canAutoFocusComposer,
             selectionModeState,
             pendingScreenshotMessagesState,
+            pendingQuoteMessagesState,
             pendingDeleteMessagesState,
             menuAnchorState,
             senderHistoryTargetState,
@@ -3727,6 +3752,7 @@ private fun ChatBottomOverlayHost(
                 canAutoFocusComposer &&
                     !selectionModeState.value &&
                     pendingScreenshotMessagesState.value == null &&
+                    pendingQuoteMessagesState.value == null &&
                     pendingDeleteMessagesState.value == null &&
                     menuAnchorState.value == null &&
                     senderHistoryTargetState.value == null &&
@@ -3814,6 +3840,7 @@ private fun ChatMessageContextMenuHost(
     selectionModeState: MutableState<Boolean>,
     selectedIdsState: MutableState<Set<String>>,
     pendingDeleteMessagesState: MutableState<List<Message>?>,
+    pendingQuoteMessagesState: MutableState<List<Message>?>,
     senderHistoryTargetState: MutableState<Pair<Long, String>?>,
     viewingCardSourceState: MutableState<String?>,
     pendingSaveStickerTargetState: MutableState<Triple<String, String?, java.io.File?>?>,
@@ -4105,6 +4132,14 @@ private fun ChatMessageContextMenuHost(
             menuAnchorState.value = null
             onOpenForwardTargets(ForwardTargetRequest(listOf(msg), merged = false))
         },
+        onQuote = if (store.prefsState.quoteEnabled) {
+            { msg ->
+                menuAnchorState.value = null
+                pendingQuoteMessagesState.value = listOf(msg)
+            }
+        } else {
+            null
+        },
         onMultiSelect = { msg ->
             menuAnchorState.value = null
             selectionModeState.value = true
@@ -4171,6 +4206,7 @@ private fun ChatRoomDialogsHost(
     pendingSaveStickerTargetState: MutableState<Triple<String, String?, java.io.File?>?>,
     preferPrependOnSaveState: MutableState<Boolean>,
     pendingScreenshotMessagesState: MutableState<List<Message>?>,
+    pendingQuoteMessagesState: MutableState<List<Message>?>,
     pendingDeleteMessagesState: MutableState<List<Message>?>,
     showDateCalendarState: MutableState<Boolean>,
     calendarInitialEpochDayState: MutableState<Long?>,
@@ -4246,6 +4282,23 @@ private fun ChatRoomDialogsHost(
             store = store,
             onDismiss = { exported ->
                 pendingScreenshotMessagesState.value = null
+                if (exported) {
+                    selectionModeState.value = false
+                    selectedIdsState.value = emptySet()
+                }
+            },
+        )
+    }
+
+    pendingQuoteMessagesState.value?.takeIf { it.isNotEmpty() }?.let { chosen ->
+        ChatQuoteDialog(
+            room = room,
+            messages = chosen,
+            allMessagesById = roomMessagesById,
+            groupMembersById = groupMembersById,
+            store = store,
+            onDismiss = { exported ->
+                pendingQuoteMessagesState.value = null
                 if (exported) {
                     selectionModeState.value = false
                     selectedIdsState.value = emptySet()

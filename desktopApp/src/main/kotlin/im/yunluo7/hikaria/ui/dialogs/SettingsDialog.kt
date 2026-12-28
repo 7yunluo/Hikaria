@@ -116,6 +116,7 @@ import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.QuoteIcon
 import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
@@ -3094,6 +3095,14 @@ private fun FeatureSettingsTab(store: AppStore) {
                 )
             }
         }
+        SettingsGroupDivider()
+        SettingsSwitchRow(
+            title = "Quote",
+            summary = "开启后可在消息弹出菜单与多选底栏中生成透明背景的 Quote 图片",
+            icon = QuoteIcon,
+            checked = prefs.quoteEnabled,
+            onCheckedChange = store::setQuoteEnabled,
+        )
     }
 
     SettingsSectionGroup(

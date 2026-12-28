@@ -19,6 +19,9 @@
         name="screenshots"
         path="screenshots/" />
     <cache-path
+        name="quotes"
+        path="quotes/" />
+    <cache-path
         name="updates"
         path="updates/" />
 </paths>

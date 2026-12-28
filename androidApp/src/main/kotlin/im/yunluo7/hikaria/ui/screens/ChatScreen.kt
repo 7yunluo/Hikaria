@@ -277,6 +277,7 @@ import im.yunluo7.hikaria.protocol.MediaContentHashCache
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.ChatDateFormatter
+import im.yunluo7.hikaria.protocol.ChatQuoteFormatter
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
@@ -627,6 +628,9 @@ fun ChatScreen(
     val antiRecallEnabled by remember(store) {
         derivedStateOf { store.prefsState.antiRecallEnabled }
     }
+    val quoteEnabled by remember(store) {
+        derivedStateOf { store.prefsState.quoteEnabled }
+    }
     val effectiveWallpaper by remember(store, room.roomId) {
         derivedStateOf { store.prefsState.effectiveWallpaperFor(room.roomId) }
     }
@@ -700,6 +704,7 @@ fun ChatScreen(
     var forwardMessage by remember { mutableStateOf<Message?>(null) }
     var pendingMultiForward by remember { mutableStateOf<Pair<List<Message>, Boolean>?>(null) }
     var pendingScreenshotMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
+    var pendingQuoteMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     var multiSelectMode by remember(room.roomId) { mutableStateOf(false) }
     val selectedMessageIds = remember(room.roomId) { mutableStateMapOf<String, Boolean>() }
     var pendingDeleteMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
@@ -3916,6 +3921,7 @@ fun ChatScreen(
                 MultiSelectBottomBar(
                     selectedCount = selectedMessageIds.size,
                     backdrop = backdrop,
+                    quoteEnabled = quoteEnabled,
                     onCopy = {
                         val textOptions = store.prefsState.chatTextDisplayOptions
                         val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
@@ -3953,6 +3959,17 @@ fun ChatScreen(
                         val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
                         if (chosen.isNotEmpty()) {
                             pendingScreenshotMessages = chosen
+                        }
+                    },
+                    onQuote = {
+                        val chosen = allMessages.filter {
+                            selectedMessageIds.containsKey(it.id) &&
+                                ChatQuoteFormatter.canQuoteMessage(it, antiRecallEnabled)
+                        }
+                        if (chosen.isNotEmpty()) {
+                            pendingQuoteMessages = chosen
+                        } else {
+                            Toast.makeText(context, "所选消息暂不支持生成 Quote", Toast.LENGTH_SHORT).show()
                         }
                     },
                     onDelete = {
@@ -4454,6 +4471,7 @@ fun ChatScreen(
                 }
             },
             onRequestForward = { msg -> forwardMessage = msg },
+            onRequestQuote = if (quoteEnabled) { msg -> pendingQuoteMessages = listOf(msg) } else null,
             onEnterMultiSelect = { msg ->
                 multiSelectMode = true
                 selectedMessageIds.clear()
@@ -5175,6 +5193,23 @@ fun ChatScreen(
                 store = store,
                 onDismiss = { exported ->
                     pendingScreenshotMessages = null
+                    if (exported) {
+                        multiSelectMode = false
+                        selectedMessageIds.clear()
+                    }
+                },
+            )
+        }
+
+        pendingQuoteMessages?.takeIf { it.isNotEmpty() }?.let { chosen ->
+            ChatQuoteDialog(
+                messages = chosen,
+                allMessagesById = roomMessagesById,
+                room = room,
+                groupMembersById = groupMembersById,
+                store = store,
+                onDismiss = { exported ->
+                    pendingQuoteMessages = null
                     if (exported) {
                         multiSelectMode = false
                         selectedMessageIds.clear()
@@ -6414,6 +6449,7 @@ private fun ChatContextMenusHost(
     onRequestSaveToSticker: (Message, MessageFile) -> Unit,
     onRequestSaveToDownloads: (Message, MessageFile) -> Unit,
     onRequestForward: (Message) -> Unit,
+    onRequestQuote: ((Message) -> Unit)? = null,
     onEnterMultiSelect: (Message) -> Unit,
     onFilterBySender: (Long, String) -> Unit,
     onViewCardSource: (String?) -> Unit,
@@ -6445,6 +6481,9 @@ private fun ChatContextMenusHost(
     val recentReactionKeys by remember(store) {
         derivedStateOf { store.prefsState.recentReactionKeys }
     }
+    val antiRecallEnabled by remember(store) {
+        derivedStateOf { store.prefsState.antiRecallEnabled }
+    }
     LaunchedEffect(menuAnchor?.message?.id, roomId, chatSelfRole) {
         val anchorMsg = menuAnchor?.message
         if (anchorMsg != null && GroupManagementPolicy.canManageEssence(isGroup, anchorMsg, chatSelfRole)) {
@@ -6454,6 +6493,7 @@ private fun ChatContextMenusHost(
     MessageContextMenu(
         anchor = menuAnchor,
         isGroup = isGroup,
+        antiRecallEnabled = antiRecallEnabled,
         canSetMessageReaction = store.canSetMessageReaction,
         recentReactionKeys = recentReactionKeys,
         selfRole = chatSelfRole,
@@ -6544,6 +6584,14 @@ private fun ChatContextMenusHost(
         onForward = { msg ->
             onRequestForward(msg)
             menuAnchorState.value = null
+        },
+        onQuote = onRequestQuote?.let { handler ->
+            { msg ->
+                handler(msg)
+                focusedTextSelectionHost?.clearSelection()
+                focusController?.endFocus()
+                menuAnchorState.value = null
+            }
         },
         onMultiSelect = { msg ->
             onEnterMultiSelect(msg)
@@ -9819,10 +9867,12 @@ private fun ComposerOriginalToggleChip(
 private fun MultiSelectBottomBar(
     selectedCount: Int,
     backdrop: LayerBackdrop? = null,
+    quoteEnabled: Boolean = false,
     onCopy: () -> Unit,
     onForward: () -> Unit,
     onMergedForward: () -> Unit,
     onScreenshot: () -> Unit,
+    onQuote: () -> Unit = {},
     onDelete: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -9859,6 +9909,11 @@ private fun MultiSelectBottomBar(
             ) {
                 ComposerActionChip("截图") {
                     if (selectedCount > 0) onScreenshot()
+                }
+                if (quoteEnabled) {
+                    ComposerActionChip("Quote") {
+                        if (selectedCount > 0) onQuote()
+                    }
                 }
                 ComposerActionChip("复制") {
                     if (selectedCount > 0) onCopy()
