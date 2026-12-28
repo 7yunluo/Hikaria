@@ -1092,7 +1092,7 @@ class AppStore(
     private val stableMessageKeyAliases = LinkedHashMap<String, String>()
     private val pendingCreatedAtMs = ConcurrentHashMap<String, Long>()
     private val roomMessageRemovalInterceptors =
-        LinkedHashMap<Long, MutableList<(Long, List<String>, () -> Unit) -> Boolean>>()
+        LinkedHashMap<Long, MutableList<(Long, List<String>, Message?, () -> Unit) -> Boolean>>()
     private val pendingSelfRecalls = LinkedHashMap<Pair<Long, String>, Long>()
     private val recentSelfAutoRemoveRemote = LinkedHashMap<Pair<Long, String>, Long>()
     private val selfRecallTrackTtlMs = 20_000L
@@ -1128,7 +1128,7 @@ class AppStore(
 
     fun registerMessageRemovalInterceptor(
         roomId: Long,
-        interceptor: (targetRoomId: Long, messageIds: List<String>, onCommit: () -> Unit) -> Boolean,
+        interceptor: (targetRoomId: Long, messageIds: List<String>, replacementMessage: Message?, onCommit: () -> Unit) -> Boolean,
     ): () -> Unit {
         val list = roomMessageRemovalInterceptors.getOrPut(roomId) { mutableListOf() }
         list.add(interceptor)
@@ -1146,9 +1146,17 @@ class AppStore(
         }
     }
 
+    fun registerMessageRemovalInterceptor(
+        roomId: Long,
+        interceptor: (targetRoomId: Long, messageIds: List<String>, onCommit: () -> Unit) -> Boolean,
+    ): () -> Unit = registerMessageRemovalInterceptor(roomId) { targetRoomId, messageIds, _, onCommit ->
+        interceptor(targetRoomId, messageIds, onCommit)
+    }
+
     internal fun requestAnimatedRemoveMessages(
         roomId: Long,
         messageIds: List<String>,
+        replacementMessage: Message? = null,
         onCommit: () -> Unit,
     ) {
         var committed = false
@@ -1175,7 +1183,7 @@ class AppStore(
         for (rid in candidateRooms) {
             val interceptors = roomMessageRemovalInterceptors[rid]?.asReversed()?.toList().orEmpty()
             for (interceptor in interceptors) {
-                if (interceptor(rid, normalizedIds, commitOnce)) {
+                if (interceptor(rid, normalizedIds, replacementMessage, commitOnce)) {
                     return
                 }
             }
@@ -1283,7 +1291,7 @@ class AppStore(
         } else {
             emptyList()
         }
-        requestAnimatedRemoveMessages(roomId, normalizedIds) {
+        requestAnimatedRemoveMessages(roomId, normalizedIds, replacement) {
             clearPendingSelfRecall(roomId, normalizedIds)
             applyRemoveMessages(roomId, normalizedIds, replacement)
         }
@@ -1880,7 +1888,7 @@ class AppStore(
                     replacementMessage: Message?,
                 ) = enqueueOrderedBridgeEvent(
                     QueuedBridgeEvent.Action {
-                        requestAnimatedRemoveMessages(roomId, messageIds) {
+                        requestAnimatedRemoveMessages(roomId, messageIds, replacementMessage) {
                             clearPendingSelfRecall(roomId, messageIds)
                             applyRemoveMessages(roomId, messageIds, replacementMessage)
                         }
@@ -10646,7 +10654,7 @@ class AppStore(
         }
         if (target == null || target.deleted || target.system) return
         val notice = RecallInfoFormatter.buildSelfRecallNoticeMessage(roomId, target, currentSelfUin())
-        requestAnimatedRemoveMessages(roomId, listOf(target.id)) {
+        requestAnimatedRemoveMessages(roomId, listOf(target.id), notice) {
             applyRemoveMessages(roomId, listOf(target.id), notice)
         }
     }

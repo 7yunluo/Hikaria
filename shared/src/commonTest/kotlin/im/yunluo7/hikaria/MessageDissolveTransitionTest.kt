@@ -142,4 +142,73 @@ class MessageDissolveTransitionTest {
         assertFalse(controller.isDissolving("msg-2"))
         assertEquals(1, cancelledCommit)
     }
+
+    @Test
+    fun `translate shifts positions and active vertices while skipping cleared particles`() {
+        val pixels = IntArray(4) { 0xFFFFFFFF.toInt() }
+        val batch = DissolveParticleBatch.fromPixels(
+            pixels = pixels,
+            width = 4,
+            height = 1,
+            originX = 10f,
+            originY = 20f,
+            density = 1f,
+            maxParticles = 16,
+            seed = 0.5f,
+        )
+        assertNotNull(batch)
+        assertEquals(4, batch.particleCount)
+
+        // 标记第 0 个粒子为已清理以验证 translate 跳过其顶点缓冲
+        batch.cleared[0] = true
+        val clearedBeforeX = batch.vertexPositions[0]
+        val clearedBeforeY = batch.vertexPositions[1]
+        val activeIdx = 1
+        val posXBefore = batch.posX[activeIdx]
+        val posYBefore = batch.posY[activeIdx]
+        val vtxBase = activeIdx * 12
+        val vtxXBefore = batch.vertexPositions[vtxBase]
+        val vtxYBefore = batch.vertexPositions[vtxBase + 1]
+
+        batch.translate(15f, -7f)
+
+        assertEquals(posXBefore + 15f, batch.posX[activeIdx])
+        assertEquals(posYBefore - 7f, batch.posY[activeIdx])
+        assertEquals(vtxXBefore + 15f, batch.vertexPositions[vtxBase])
+        assertEquals(vtxYBefore - 7f, batch.vertexPositions[vtxBase + 1])
+        assertEquals(clearedBeforeX, batch.vertexPositions[0])
+        assertEquals(clearedBeforeY, batch.vertexPositions[1])
+    }
+
+    @Test
+    fun `replacement reveal honors token checks and skips offscreen dissolves`() = runBlocking {
+        val controller = MessageDissolveController()
+        controller.registerReplacementReveal("notice-1")
+        assertTrue(controller.isRevealingReplacement("notice-1"))
+        val firstToken = controller.revealingNoticeKeys["notice-1"]
+        assertNotNull(firstToken)
+
+        controller.registerReplacementReveal("notice-1")
+        val secondToken = controller.revealingNoticeKeys["notice-1"]
+        assertNotNull(secondToken)
+        assertTrue(secondToken != firstToken)
+
+        // 过期 token 不应误清除最新登记的 reveal
+        controller.clearReplacementReveal("notice-1", firstToken)
+        assertTrue(controller.isRevealingReplacement("notice-1"))
+
+        controller.clearReplacementReveal("notice-1", secondToken)
+        assertFalse(controller.isRevealingReplacement("notice-1"))
+
+        // 不可见宿主（无截图批次）不应登记 replacementRevealKey，避免提示条延迟出现
+        var committed = false
+        controller.dissolveAndCommit(
+            stableKeys = listOf("missing-host"),
+            density = 1f,
+            replacementRevealKey = "notice-offscreen",
+            onCommitDelete = { committed = true },
+        )
+        assertTrue(committed)
+        assertFalse(controller.isRevealingReplacement("notice-offscreen"))
+    }
 }

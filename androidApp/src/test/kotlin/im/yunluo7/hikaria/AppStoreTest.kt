@@ -1668,12 +1668,14 @@ class AppStoreTest {
 
         val commits = mutableListOf<() -> Unit>()
         val observedDeletedFlags = mutableListOf<Boolean>()
-        val unregister = store.registerMessageRemovalInterceptor(roomId) { _, ids, onCommit ->
+        val observedReplacements = mutableListOf<Message?>()
+        val unregister = store.registerMessageRemovalInterceptor(roomId) { _, ids, replacementMessage, onCommit ->
             ids.forEach { id ->
                 store.messagesFor(roomId).firstOrNull { it.id == id }?.let {
                     observedDeletedFlags.add(it.deleted)
                 }
             }
+            observedReplacements.add(replacementMessage)
             commits.add(onCommit)
             true
         }
@@ -1688,6 +1690,9 @@ class AppStoreTest {
         store.applyDeleteMessage(ownMsg1.id)
         assertEquals(1, commits.size)
         assertEquals(listOf(false), observedDeletedFlags)
+        assertNotNull(observedReplacements[0])
+        assertEquals("你撤回了一条消息", observedReplacements[0]!!.content)
+        assertTrue(observedReplacements[0]!!.system)
         val beforeCommit1 = store.messagesFor(roomId).first { it.id == ownMsg1.id }
         assertFalse(beforeCommit1.deleted)
         commits.removeAt(0).invoke()
@@ -1706,6 +1711,9 @@ class AppStoreTest {
         )
         assertEquals(1, commits.size)
         assertEquals(listOf(false, false), observedDeletedFlags)
+        assertNotNull(observedReplacements[1])
+        assertEquals("你撤回了一条消息", observedReplacements[1]!!.content)
+        assertTrue(observedReplacements[1]!!.system)
         val beforeCommit2 = store.messagesFor(roomId).first { it.id == ownMsg2.id }
         assertFalse(beforeCommit2.deleted)
         commits.removeAt(0).invoke()

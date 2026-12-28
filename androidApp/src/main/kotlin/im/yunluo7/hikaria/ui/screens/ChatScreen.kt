@@ -255,6 +255,7 @@ import im.yunluo7.hikaria.ui.voice.VoiceGroupEntrySheet
 import im.yunluo7.hikaria.ui.voice.VoiceGroupOngoingBanner
 import im.yunluo7.hikaria.ui.animation.isFreshOutgoingMessage
 import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
+import im.yunluo7.hikaria.ui.animation.messageDissolveReplacementReveal
 import im.yunluo7.hikaria.ui.animation.rememberMessageBottomEnterModifier
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.ScheduledMessageFormatter
@@ -1300,7 +1301,7 @@ fun ChatScreen(
     DisposableEffect(room.roomId, dissolveController, messageFocusController) {
         val roomDissolveJob = SupervisorJob(scope.coroutineContext[Job])
         val roomDissolveScope = CoroutineScope(scope.coroutineContext + roomDissolveJob)
-        val unregister = store.registerMessageRemovalInterceptor(room.roomId) { targetRoomId, targetIds, commit ->
+        val unregister = store.registerMessageRemovalInterceptor(room.roomId) { targetRoomId, targetIds, replacementMessage, commit ->
             val matched = store.messagesFor(targetRoomId).filter { msg ->
                 targetIds.any { id -> MessageIdMatcher.isDuplicateMessageId(msg.id, id) }
             }
@@ -1322,6 +1323,7 @@ fun ChatScreen(
                 menuAnchorState.value = null
                 messageFocusController.endFocus()
             }
+            val replacementRevealKey = replacementMessage?.let { store.stableMessageKey(it).ifBlank { it.id } }
             roomDissolveScope.launch {
                 dissolveController.dissolveAndCommit(
                     stableKeys = pendingKeys,
@@ -1337,6 +1339,7 @@ fun ChatScreen(
                             }
                         }
                     },
+                    replacementRevealKey = replacementRevealKey,
                     onCommitDelete = commit,
                 )
             }
@@ -3134,6 +3137,10 @@ fun ChatScreen(
                                 modifier = Modifier
                                     .zIndex(if (isFocusedRow) 10f else 0f)
                                     .messageDissolveCapture(
+                                        stableKey = stableKey,
+                                        controller = dissolveController,
+                                    )
+                                    .messageDissolveReplacementReveal(
                                         stableKey = stableKey,
                                         controller = dissolveController,
                                     )

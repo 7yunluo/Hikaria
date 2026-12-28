@@ -3,6 +3,9 @@
 
 package im.yunluo7.hikaria.ui.animation
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -28,6 +31,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -37,6 +41,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.ceil
@@ -67,6 +72,9 @@ object MessageDissolveSpec {
     const val ALPHA_FADE_THRESHOLD = 0.55f
     const val DEAD_EXTRA_TIME = 0.9f
     const val LIST_COLLAPSE_DURATION_MS = 250
+    const val REPLACEMENT_REVEAL_DELAY_MS = 140
+    const val REPLACEMENT_REVEAL_DURATION_MS = 240
+    const val REPLACEMENT_REVEAL_INITIAL_SCALE = 0.92f
     const val DEFAULT_MAX_PARTICLES_PER_MESSAGE = 12_000
     const val DEFAULT_MAX_PARTICLES_TOTAL = 24_000
 
@@ -166,6 +174,33 @@ class DissolveParticleBatch private constructor(
         val cBase = index * 6
         for (k in 0 until 6) {
             vertexColors[cBase + k] = 0
+        }
+    }
+
+    internal fun translate(dx: Float, dy: Float) {
+        if (dx == 0f && dy == 0f) return
+        val posXArr = posX
+        val posYArr = posY
+        val clearedArr = cleared
+        val vPos = vertexPositions
+        for (i in 0 until particleCount) {
+            posXArr[i] += dx
+            posYArr[i] += dy
+            if (!clearedArr[i]) {
+                val pBase = i * 12
+                vPos[pBase] += dx
+                vPos[pBase + 1] += dy
+                vPos[pBase + 2] += dx
+                vPos[pBase + 3] += dy
+                vPos[pBase + 4] += dx
+                vPos[pBase + 5] += dy
+                vPos[pBase + 6] += dx
+                vPos[pBase + 7] += dy
+                vPos[pBase + 8] += dx
+                vPos[pBase + 9] += dy
+                vPos[pBase + 10] += dx
+                vPos[pBase + 11] += dy
+            }
         }
     }
 
@@ -399,10 +434,12 @@ class MessageDissolveController {
         private set
 
     internal val capturingKeys = mutableStateMapOf<String, Boolean>()
+    internal val revealingNoticeKeys = mutableStateMapOf<String, Long>()
     internal val activeBatches = mutableStateListOf<DissolveParticleBatch>()
     internal var frameTick by mutableLongStateOf(0L)
         private set
 
+    private var revealTokenSeq = 0L
     private val itemHosts = HashMap<String, DissolveItemHost>()
     private val dissolvingKeys = HashSet<String>()
 
@@ -411,6 +448,23 @@ class MessageDissolveController {
 
     fun isDissolving(stableKey: String): Boolean =
         stableKey.isNotBlank() && dissolvingKeys.contains(stableKey)
+
+    fun registerReplacementReveal(stableKey: String) {
+        val trimmed = stableKey.trim()
+        if (trimmed.isEmpty()) return
+        revealingNoticeKeys[trimmed] = ++revealTokenSeq
+    }
+
+    fun clearReplacementReveal(stableKey: String, token: Long? = null) {
+        val trimmed = stableKey.trim()
+        if (trimmed.isEmpty()) return
+        if (token == null || revealingNoticeKeys[trimmed] == token) {
+            revealingNoticeKeys.remove(trimmed)
+        }
+    }
+
+    fun isRevealingReplacement(stableKey: String): Boolean =
+        stableKey.isNotBlank() && revealingNoticeKeys.containsKey(stableKey)
 
     fun hasVisibleHost(stableKey: String): Boolean {
         val host = itemHosts[stableKey] ?: return false
@@ -480,6 +534,7 @@ class MessageDissolveController {
         stableKeys: List<String>,
         density: Float,
         beforeCapture: (suspend () -> Unit)? = null,
+        replacementRevealKey: String? = null,
         onCommitDelete: () -> Unit,
     ) {
         val uniqueKeys = stableKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -517,9 +572,10 @@ class MessageDissolveController {
             val perItemLimit = (MessageDissolveSpec.DEFAULT_MAX_PARTICLES_TOTAL / visibleHosts.size)
                 .coerceIn(1_500, MessageDissolveSpec.DEFAULT_MAX_PARTICLES_PER_MESSAGE)
 
-            val newBatches = ArrayList<DissolveParticleBatch>(visibleHosts.size)
-            for ((_, host, bounds) in visibleHosts) {
+            val createdEntries = ArrayList<Triple<DissolveItemHost, Rect, DissolveParticleBatch>>(visibleHosts.size)
+            for ((_, host, initialBounds) in visibleHosts) {
                 val layer = host.graphicsLayer ?: continue
+                val captureBounds = relativeBoundsOf(host.coords) ?: initialBounds
                 val bitmap: ImageBitmap = try {
                     layer.toImageBitmap()
                 } catch (ce: CancellationException) {
@@ -538,17 +594,30 @@ class MessageDissolveController {
                         pixels = pixels,
                         width = w,
                         height = h,
-                        originX = bounds.left,
-                        originY = bounds.top,
+                        originX = captureBounds.left,
+                        originY = captureBounds.top,
                         density = density,
                         maxParticles = perItemLimit,
                     )
                 }
                 if (batch != null) {
-                    newBatches.add(batch)
+                    createdEntries.add(Triple(host, captureBounds, batch))
                 }
             }
-            if (newBatches.isNotEmpty()) {
+            if (createdEntries.isNotEmpty()) {
+                val newBatches = ArrayList<DissolveParticleBatch>(createdEntries.size)
+                for ((host, captureBounds, batch) in createdEntries) {
+                    val latestBounds = relativeBoundsOf(host.coords)
+                    if (latestBounds != null) {
+                        val dx = latestBounds.left - captureBounds.left
+                        val dy = latestBounds.top - captureBounds.top
+                        batch.translate(dx, dy)
+                    }
+                    newBatches.add(batch)
+                }
+                if (!replacementRevealKey.isNullOrBlank()) {
+                    registerReplacementReveal(replacementRevealKey)
+                }
                 activeBatches.addAll(newBatches)
             }
         } finally {
@@ -617,6 +686,45 @@ fun Modifier.messageDissolveCapture(
             this@drawWithContent.drawContent()
         }
         drawLayer(graphicsLayer)
+    }
+}
+
+/**
+ * 挂载在消息行外层容器上，仅当该行作为粒子抹消的原子替换提示条首次出现时，
+ * 延迟一小段破散时间后执行柔和的淡入与轻缩放，避免第 0 帧生硬闪现。
+ */
+@Composable
+fun Modifier.messageDissolveReplacementReveal(
+    stableKey: String,
+    controller: MessageDissolveController?,
+): Modifier {
+    if (controller == null || stableKey.isBlank()) return this
+    val revealToken by remember(controller, stableKey) {
+        derivedStateOf { controller.revealingNoticeKeys[stableKey] }
+    }
+    val token = revealToken ?: return this
+    val progress = remember(stableKey, token) { Animatable(0f) }
+    LaunchedEffect(stableKey, token) {
+        try {
+            delay(MessageDissolveSpec.REPLACEMENT_REVEAL_DELAY_MS.toLong())
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = MessageDissolveSpec.REPLACEMENT_REVEAL_DURATION_MS,
+                    easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+                ),
+            )
+        } finally {
+            controller.clearReplacementReveal(stableKey, token)
+        }
+    }
+    return this.graphicsLayer {
+        val p = progress.value.coerceIn(0f, 1f)
+        alpha = p
+        val s = MessageDissolveSpec.REPLACEMENT_REVEAL_INITIAL_SCALE +
+            (1f - MessageDissolveSpec.REPLACEMENT_REVEAL_INITIAL_SCALE) * p
+        scaleX = s
+        scaleY = s
     }
 }
 

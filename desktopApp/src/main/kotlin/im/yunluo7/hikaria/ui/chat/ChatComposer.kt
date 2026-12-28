@@ -428,6 +428,7 @@ private const val DESKTOP_ATTACH_POPOVER_END_PADDING_DP = 54f
 private val DESKTOP_ATTACH_POPOVER_SHADOW_BLEED = 24.dp
 internal val DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED = 22.dp
 private const val DESKTOP_REPLY_BANNER_LAYOUT_ID = "desktop_composer_reply_banner"
+private const val DESKTOP_EDIT_RESEND_BANNER_LAYOUT_ID = "desktop_composer_edit_resend_banner"
 
 @Composable
 fun ChatComposer(
@@ -440,6 +441,7 @@ fun ChatComposer(
     stickerDropletState: DropletAdhesionState? = null,
     attachDisplacement: ComposerPanelDisplacementHandle? = null,
     replyDisplacement: ComposerPanelDisplacementHandle? = null,
+    editResendDisplacement: ComposerPanelDisplacementHandle? = null,
     externalInsertRequest: Pair<Long, String>? = null,
     onConsumeExternalInsert: (Long) -> Unit = {},
     externalBackspaceRequest: Long = 0L,
@@ -1521,6 +1523,7 @@ fun ChatComposer(
                 transitionController = transitionController,
                 inputBarDropletController = inputBarDropletController,
                 replyDisplacement = replyDisplacement,
+                editResendDisplacement = editResendDisplacement,
                 onJumpToReply = onJumpToReply,
                 onCancelEditAndResend = { cancelEditAndResend() },
                 onRequestFocus = { requestComposerFocus() },
@@ -2250,7 +2253,6 @@ private fun DesktopComposerCoreColumnLayout(
         val extraPadPx = verticalPaddingTotal.roundToPx()
         val childConstraints = constraints.copy(minHeight = 0)
         val placeables = ArrayList<androidx.compose.ui.layout.Placeable>(measurables.size)
-        val isReplyFlags = BooleanArray(measurables.size)
         var maxWidth = constraints.minWidth
         var totalHeight = 0
         var visibleCount = 0
@@ -2259,8 +2261,8 @@ private fun DesktopComposerCoreColumnLayout(
 
         for (i in measurables.indices) {
             val measurable = measurables[i]
-            val isReply = measurable.layoutId == DESKTOP_REPLY_BANNER_LAYOUT_ID
-            isReplyFlags[i] = isReply
+            val isDisplacedBanner = measurable.layoutId == DESKTOP_REPLY_BANNER_LAYOUT_ID ||
+                measurable.layoutId == DESKTOP_EDIT_RESEND_BANNER_LAYOUT_ID
             val placeable = measurable.measure(childConstraints)
             placeables.add(placeable)
             if (placeable.width > maxWidth) maxWidth = placeable.width
@@ -2268,7 +2270,7 @@ private fun DesktopComposerCoreColumnLayout(
                 if (visibleCount > 0) totalHeight += spacingPx
                 totalHeight += placeable.height
                 visibleCount += 1
-                if (!isReply) {
+                if (!isDisplacedBanner) {
                     if (baseVisibleCount > 0) baseHeight += spacingPx
                     baseHeight += placeable.height
                     baseVisibleCount += 1
@@ -2730,6 +2732,7 @@ private fun ComposerAboveOverlayHost(
     transitionController: MessageEnterTransitionController?,
     inputBarDropletController: DropletAnchorBarController,
     replyDisplacement: ComposerPanelDisplacementHandle? = null,
+    editResendDisplacement: ComposerPanelDisplacementHandle? = null,
     onJumpToReply: (String) -> Unit,
     onCancelEditAndResend: () -> Unit,
     onRequestFocus: () -> Unit,
@@ -2754,6 +2757,21 @@ private fun ComposerAboveOverlayHost(
     DisposableEffect(roomId, replyDisplacement) {
         onDispose {
             replyDisplacement?.clearAttachment()
+        }
+    }
+    val editResendDropletState = rememberDropletAdhesionState(
+        targetOpen = editAndResendTarget != null,
+        resetKey = roomId,
+        config = DropletAdhesionConfig.InputBarOverlay,
+    )
+    SideEffect {
+        if (editResendDisplacement != null && editResendDisplacement.state !== editResendDropletState) {
+            editResendDisplacement.state = editResendDropletState
+        }
+    }
+    DisposableEffect(roomId, editResendDisplacement) {
+        onDispose {
+            editResendDisplacement?.clearAttachment()
         }
     }
     val uploadProgressForRoom by remember(store, roomId) {
@@ -2835,7 +2853,16 @@ private fun ComposerAboveOverlayHost(
         anchorBarController = inputBarDropletController,
         includeButtonCap = false,
         panelCornerRadius = 20.dp,
-        modifier = Modifier.fillMaxWidth(),
+        externalState = editResendDropletState,
+        onMeasuredHeightPx = { heightPx ->
+            editResendDisplacement?.updateMeasuredHeight(
+                measuredHeightDp = with(density) { heightPx.toDp() },
+                inColumnSpacingDp = 6.dp,
+            )
+        },
+        modifier = Modifier
+            .fillMaxWidth()
+            .layoutId(DESKTOP_EDIT_RESEND_BANNER_LAYOUT_ID),
     ) { target ->
         val previewText = remember(target.id, target.content, target.files, target.code, textOptions) {
             MessageTextPostProcessor.processPlainPreviewText(

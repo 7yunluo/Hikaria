@@ -21,6 +21,7 @@ import im.yunluo7.hikaria.ui.animation.MessageSendTransitionSpec
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionOverlay
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
 import im.yunluo7.hikaria.ui.animation.messageDissolveCapture
+import im.yunluo7.hikaria.ui.animation.messageDissolveReplacementReveal
 import im.yunluo7.hikaria.ui.menu.MessageFocusController
 import im.yunluo7.hikaria.ui.menu.rememberMessageFocusController
 import androidx.compose.ui.zIndex
@@ -754,7 +755,7 @@ fun WindowScope.ChatPane(
     DisposableEffect(room.roomId, dissolveController, messageFocusController) {
         val roomDissolveJob = SupervisorJob(scope.coroutineContext[Job])
         val roomDissolveScope = CoroutineScope(scope.coroutineContext + roomDissolveJob)
-        val unregister = store.registerMessageRemovalInterceptor(room.roomId) { targetRoomId, targetIds, commit ->
+        val unregister = store.registerMessageRemovalInterceptor(room.roomId) { targetRoomId, targetIds, replacementMessage, commit ->
             val matched = store.messagesFor(targetRoomId).filter { msg ->
                 targetIds.any { id -> MessageIdMatcher.isDuplicateMessageId(msg.id, id) }
             }
@@ -776,6 +777,7 @@ fun WindowScope.ChatPane(
                 menuAnchorState.value = null
                 messageFocusController.endFocus()
             }
+            val replacementRevealKey = replacementMessage?.let { store.stableMessageKey(it).ifBlank { it.id } }
             roomDissolveScope.launch {
                 dissolveController.dissolveAndCommit(
                     stableKeys = pendingKeys,
@@ -791,6 +793,7 @@ fun WindowScope.ChatPane(
                             }
                         }
                     },
+                    replacementRevealKey = replacementRevealKey,
                     onCommitDelete = commit,
                 )
             }
@@ -1339,22 +1342,32 @@ fun WindowScope.ChatPane(
     }
     val attachDisplacement = remember(room.roomId) { ComposerPanelDisplacementHandle() }
     val replyDisplacement = remember(room.roomId) { ComposerPanelDisplacementHandle() }
+    val editResendDisplacement = remember(room.roomId) { ComposerPanelDisplacementHandle() }
     val stickerSnapshot = stickerDisplacement.captureCompositionSnapshot()
     val attachSnapshot = attachDisplacement.captureCompositionSnapshot()
     val replySnapshot = replyDisplacement.captureCompositionSnapshot()
+    val editResendSnapshot = editResendDisplacement.captureCompositionSnapshot()
     val composerBaseBottomDp = bottomOverlayHeightDp.coerceAtLeast(bottomSafeInsetDp + 56.dp)
-    val composerWithReplySettledDp = composerBaseBottomDp + replySnapshot.settledBottomDp
-    val settledListBottomPaddingDp = composerWithReplySettledDp +
+    val composerWithBannersSettledDp = composerBaseBottomDp +
+        replySnapshot.settledBottomDp +
+        editResendSnapshot.settledBottomDp
+    val settledListBottomPaddingDp = composerWithBannersSettledDp +
         stickerSnapshot.settledBottomDp +
         attachSnapshot.settledBottomDp
 
-    fun androidx.compose.ui.unit.Density.computeReplyPanelTranslationPx(): Float =
-        ComposerListDisplacement.computeSliceTranslationPx(
+    fun androidx.compose.ui.unit.Density.computeComposerBannersTranslationPx(): Float =
+        ComposerListDisplacement.computeTotalTranslationPx(
             ComposerPanelDisplacementSlice(
                 heightPx = replySnapshot.effectiveHeightDp.toPx(),
                 progress = replyDisplacement.progress,
                 isInLayout = replySnapshot.isInLayout,
                 isSettledOpen = replySnapshot.isSettledOpen,
+            ),
+            ComposerPanelDisplacementSlice(
+                heightPx = editResendSnapshot.effectiveHeightDp.toPx(),
+                progress = editResendDisplacement.progress,
+                isInLayout = editResendSnapshot.isInLayout,
+                isSettledOpen = editResendSnapshot.isSettledOpen,
             ),
         )
 
@@ -1377,6 +1390,12 @@ fun WindowScope.ChatPane(
                 progress = replyDisplacement.progress,
                 isInLayout = replySnapshot.isInLayout,
                 isSettledOpen = replySnapshot.isSettledOpen,
+            ),
+            ComposerPanelDisplacementSlice(
+                heightPx = editResendSnapshot.effectiveHeightDp.toPx(),
+                progress = editResendDisplacement.progress,
+                isInLayout = editResendSnapshot.isInLayout,
+                isSettledOpen = editResendSnapshot.isSettledOpen,
             ),
         )
 
@@ -1403,6 +1422,7 @@ fun WindowScope.ChatPane(
         stickerDisplacement,
         attachDisplacement,
         replyDisplacement,
+        editResendDisplacement,
         messageFocusController,
     ) {
         if (rootSinglePassBackdrop != null || chatContentBackdrop != null) {
@@ -1438,6 +1458,7 @@ fun WindowScope.ChatPane(
                         stickerDisplacement.isAnimating ||
                         attachDisplacement.isAnimating ||
                         replyDisplacement.isAnimating ||
+                        editResendDisplacement.isAnimating ||
                         messageFocusController.isAnimating
                 },
             )
@@ -1702,6 +1723,10 @@ fun WindowScope.ChatPane(
                             modifier = Modifier
                                 .zIndex(if (isFocusedRow) 10f else 0f)
                                 .messageDissolveCapture(
+                                    stableKey = meta.stableKey,
+                                    controller = dissolveController,
+                                )
+                                .messageDissolveReplacementReveal(
                                     stableKey = meta.stableKey,
                                     controller = dissolveController,
                                 )
@@ -2000,9 +2025,9 @@ fun WindowScope.ChatPane(
                         .align(Alignment.BottomStart)
                         .zIndex(2f)
                         .graphicsLayer {
-                            translationY = computeReplyPanelTranslationPx()
+                            translationY = computeComposerBannersTranslationPx()
                         }
-                        .padding(start = 10.dp, end = 10.dp, bottom = composerWithReplySettledDp + 6.dp),
+                        .padding(start = 10.dp, end = 10.dp, bottom = composerWithBannersSettledDp + 6.dp),
                 )
 
                 // 顶部透明标题栏（仅由常驻顶栏驱动 topOverlayHeightDp，避免搜索条水滴展开/收回时
@@ -2250,6 +2275,7 @@ fun WindowScope.ChatPane(
                             stickerDropletState = stickerDropletState,
                             attachDisplacement = attachDisplacement,
                             replyDisplacement = replyDisplacement,
+                            editResendDisplacement = editResendDisplacement,
                             insertFaceRequestState = insertFaceRequestState,
                             backspaceSeqState = backspaceSeqState,
                             replaceDraftRequestState = replaceDraftRequestState,
@@ -3660,6 +3686,7 @@ private fun ChatBottomOverlayHost(
     stickerDropletState: DropletAdhesionState? = null,
     attachDisplacement: ComposerPanelDisplacementHandle? = null,
     replyDisplacement: ComposerPanelDisplacementHandle? = null,
+    editResendDisplacement: ComposerPanelDisplacementHandle? = null,
     insertFaceRequestState: MutableState<Pair<Long, String>?>,
     backspaceSeqState: MutableIntState,
     replaceDraftRequestState: MutableState<Pair<Long, String>?>,
@@ -3852,6 +3879,7 @@ private fun ChatBottomOverlayHost(
             stickerDropletState = stickerDropletState,
             attachDisplacement = attachDisplacement,
             replyDisplacement = replyDisplacement,
+            editResendDisplacement = editResendDisplacement,
             externalInsertRequest = insertFaceRequestState.value,
             onConsumeExternalInsert = onConsumeExternalInsert,
             externalBackspaceRequest = backspaceSeqState.intValue.toLong(),
