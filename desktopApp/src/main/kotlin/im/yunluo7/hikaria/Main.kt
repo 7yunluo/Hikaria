@@ -135,6 +135,7 @@ import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.platform.DesktopVoicePlayer
 import im.yunluo7.hikaria.platform.LinuxSkikoFrameLimiterGuard
 import im.yunluo7.hikaria.platform.LinuxStatusNotifierTray
+import im.yunluo7.hikaria.platform.SkikoMonotonicFrameTimeGuard
 import im.yunluo7.hikaria.platform.TrayAction
 import im.yunluo7.hikaria.platform.TrayIconRenderer
 import im.yunluo7.hikaria.platform.TrayMenuNode
@@ -685,6 +686,7 @@ fun main() {
     MacOsAppLifecycle.configurePreLaunchSystemProperties()
     WindowsSkikoRenderGuard.configurePreLaunchSystemProperties(DesktopPaths.default().globalPrefsFile)
     LinuxSkikoFrameLimiterGuard.install()
+    SkikoMonotonicFrameTimeGuard.install()
     DesktopTouchBridge.install()
     DesktopInputFocusBridge.install()
     thread(isDaemon = true, name = "hikaria-restarter-preload") {
@@ -1466,6 +1468,7 @@ fun main() {
             DisposableEffect(window) {
                 awtWindowRef = window
                 LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
+                SkikoMonotonicFrameTimeGuard.patchWindowHierarchy(window)
                 DesktopTouchBridge.attachToWindow(window)
                 DesktopInputFocusBridge.attachToWindow(window)
                 WindowsWindowIntegration.installMaximizeWorkAreaHook(window)
@@ -1519,6 +1522,7 @@ fun main() {
                 wireWindowsResizeHooks()
                 SwingUtilities.invokeLater {
                     LinuxSkikoFrameLimiterGuard.patchWindowHierarchy(window)
+                    SkikoMonotonicFrameTimeGuard.patchWindowHierarchy(window)
                     DesktopTouchBridge.attachToWindow(window)
                     DesktopInputFocusBridge.attachToWindow(window)
                     wireWindowsResizeHooks()
