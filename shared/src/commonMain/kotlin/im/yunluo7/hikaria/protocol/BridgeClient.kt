@@ -119,7 +119,11 @@ interface BridgeCallbacks {
     fun onAddMessage(roomId: Long, message: Message)
     fun onSetMessages(roomId: Long, messages: List<Message>)
     fun onDeleteMessage(messageId: String)
-    fun onRemoveMessages(roomId: Long, messageIds: List<String>) = Unit
+    fun onRemoveMessages(
+        roomId: Long,
+        messageIds: List<String>,
+        replacementMessage: Message? = null,
+    ) = Unit
     fun onRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject)
     fun onRenewMessageUrl(messageId: String, url: String)
     fun onSyncRead(roomId: Long)
@@ -633,6 +637,7 @@ class BridgeClient(
         s.on("removeMessages") { args ->
             if (socket !== s || sessionGeneration.get() != gen) return@on
             val obj = args.firstOrNull() as? JSONObject ?: return@on
+            val snapBaseUrl = baseUrl
             dispatchInbound(s, gen) {
                 val roomId = obj.optLong("roomId", 0L)
                 val arr = obj.optJSONArray("messageIds") ?: return@dispatchInbound
@@ -645,8 +650,11 @@ class BridgeClient(
                         }
                     }
                 }
+                val replacementMessage = obj.optJSONObject("replacementMessage")?.let {
+                    sanitizeIncoming(listOf(BridgeJsonMapper.parseMessage(it, roomId, selfUin, snapBaseUrl))).firstOrNull()
+                }
                 if (ids.isNotEmpty()) {
-                    callbacks.onRemoveMessages(roomId, ids)
+                    callbacks.onRemoveMessages(roomId, ids, replacementMessage)
                 }
             }
         }

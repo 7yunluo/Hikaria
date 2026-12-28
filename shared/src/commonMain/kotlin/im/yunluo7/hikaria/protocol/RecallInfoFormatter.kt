@@ -183,4 +183,67 @@ object RecallInfoFormatter {
         }
         return sanitizePreservedBody(message).isNotBlank()
     }
+
+    fun canReEditOriginalMessage(message: Message, selfUin: Long = 0L): Boolean {
+        if (message.system) return false
+        val isOwnMessage = message.isSelf || (selfUin > 0L && message.senderId == selfUin)
+        if (!isOwnMessage) return false
+        return sanitizePreservedBody(message).isNotBlank()
+    }
+
+    fun buildSelfRecallNoticeMessage(
+        roomId: Long,
+        original: Message,
+        selfUin: Long = 0L,
+    ): Message {
+        val isOwn = original.isSelf || (selfUin > 0L && original.senderId == selfUin)
+        val targetName = original.username.trim()
+            .ifBlank { original.senderId.takeIf { it > 0L }?.toString().orEmpty() }
+        val noticeText = if (isOwn || targetName.isBlank()) {
+            "你撤回了一条消息"
+        } else {
+            "你撤回了 $targetName 的一条消息"
+        }
+        val digest = java.security.MessageDigest.getInstance("SHA-1")
+            .digest("$roomId:${original.id}".toByteArray(Charsets.UTF_8))
+        val hex = buildString(16) {
+            for (i in 0 until 8) {
+                val b = digest[i].toInt() and 0xFF
+                append("0123456789abcdef"[b ushr 4])
+                append("0123456789abcdef"[b and 0x0F])
+            }
+        }
+        return Message(
+            id = "recall-$roomId-$hex",
+            roomId = roomId,
+            senderId = selfUin,
+            username = "",
+            content = noticeText,
+            timestamp = original.timestamp,
+            date = original.date,
+            time = original.time,
+            isSelf = false,
+            system = true,
+            deleted = false,
+        )
+    }
+
+    fun isRecalledBySelf(
+        message: Message,
+        recallInfo: String? = message.recallInfo,
+        selfUin: Long = 0L,
+    ): Boolean {
+        if (message.system) return false
+        val parsed = parse(recallInfo) ?: return false
+        if (parsed.rawPlainText != null) {
+            return parsed.rawPlainText == "你撤回了一条消息" ||
+                parsed.rawPlainText.startsWith("你撤回了")
+        }
+        val operatorQq = parsed.operatorQq
+        if (operatorQq.isNullOrBlank()) return false
+        if (selfUin > 0L) {
+            return operatorQq == selfUin.toString()
+        }
+        return message.isSelf && message.senderId > 0L && operatorQq == message.senderId.toString()
+    }
 }

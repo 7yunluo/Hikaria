@@ -208,7 +208,7 @@ class AppStoreTest {
         assertTrue(store.messagesFor(roomId).last().reactions.isEmpty())
 
         store.recallMessage(roomId, sent.id)
-        assertTrue(store.messagesFor(roomId).last().deleted)
+        assertTrue(store.messagesFor(roomId).none { it.id == sent.id })
     }
 
     @Test
@@ -723,16 +723,46 @@ class AppStoreTest {
         store.setAntiRecallEnabled(true)
         assertTrue(store.prefsState.antiRecallEnabled)
 
+        val roomId = -98241021L
+        val selfUin = 296112343L
+        val ownServerMsg = Message(
+            id = "own-srv-anti",
+            roomId = roomId,
+            senderId = selfUin,
+            username = "7yunluo",
+            content = "需要自动删除的自撤回消息",
+            timestamp = "15:00",
+            time = 1_800_000_000_000L,
+            isSelf = true,
+        )
+        store.applySetMessages(roomId, store.messagesFor(roomId) + ownServerMsg)
+        store.recallMessage(roomId, ownServerMsg.id)
+        assertTrue(store.messagesFor(roomId).none { it.id == ownServerMsg.id })
+        val ownNotice = store.messagesFor(roomId).single { it.system && it.id.startsWith("recall-") }
+        assertEquals("你撤回了一条消息", ownNotice.content)
+        assertFalse(ownNotice.deleted)
+        assertEquals("需要自动删除的自撤回消息", store.reEditableRecalledMessageFor(ownNotice.id)?.content)
+
+        val peerMsg = store.messagesFor(roomId).first { !it.isSelf && !it.system }
+        store.applyDeleteMessage(peerMsg.id)
+        val recalledPeer = store.messagesFor(roomId).first { it.id == peerMsg.id }
+        assertTrue(recalledPeer.deleted)
+        assertEquals(peerMsg.content, recalledPeer.content)
+
+        val secondPeerMsg = store.messagesFor(roomId).first { !it.isSelf && !it.system && !it.deleted }
+        store.applyRenewMessage(
+            roomId,
+            secondPeerMsg.id,
+            JSONObject()
+                .put("deleted", true)
+                .put("recallInfo", """{"time":1795771441354,"operator_id":"对方(${secondPeerMsg.senderId})"}"""),
+        )
+        val recalledSecondPeer = store.messagesFor(roomId).first { it.id == secondPeerMsg.id }
+        assertTrue(recalledSecondPeer.deleted)
+        assertEquals(secondPeerMsg.content, recalledSecondPeer.content)
+
         store.setAntiRecallEnabled(false)
         assertFalse(store.prefsState.antiRecallEnabled)
-
-        val roomId = -98241021L
-        assertTrue(store.sendMessage(roomId, "需要保留的原消息"))
-        val sent = store.messagesFor(roomId).last()
-        store.recallMessage(roomId, sent.id)
-        val recalled = store.messagesFor(roomId).last()
-        assertTrue(recalled.deleted)
-        assertEquals("需要保留的原消息", recalled.content)
     }
 
     @Test
@@ -1858,6 +1888,277 @@ class AppStoreTest {
 
         store.applyRemoveMessages(roomId, listOf(keepMsg.id))
         assertTrue(store.messagesFor(roomId).none { it.id == keepMsg.id })
+    }
+
+    @Test
+    fun onRemoveMessagesUsesRegisteredInterceptorAndDefersRemovalUntilCommit() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        store.openRoom(roomId)
+        val initialMsgs = store.messagesFor(roomId)
+        val target = initialMsgs.last()
+        val expectedPrevContent = initialMsgs[initialMsgs.lastIndex - 1].content
+
+        var interceptedIds: List<String>? = null
+        var pendingCommit: (() -> Unit)? = null
+        val unregister = store.registerMessageRemovalInterceptor(roomId) { _, ids, onCommit ->
+            interceptedIds = ids
+            pendingCommit = onCommit
+            true
+        }
+
+        store.requestAnimatedRemoveMessages(roomId, listOf(target.id)) {
+            store.applyRemoveMessages(roomId, listOf(target.id))
+        }
+        assertEquals(listOf(target.id), interceptedIds)
+        assertTrue(store.messagesFor(roomId).any { it.id == target.id })
+
+        pendingCommit!!.invoke()
+        assertTrue(store.messagesFor(roomId).none { it.id == target.id })
+        assertEquals(expectedPrevContent, store.rooms.first { it.roomId == roomId }.lastMessage.content)
+
+        // Replacement notice stays deferred until commit, then replaces atomically with in-memory re-edit
+        val ownLatest = Message(
+            id = "own-replace-1",
+            roomId = roomId,
+            senderId = 296112343L,
+            username = "7yunluo",
+            content = "将被灰条替换",
+            timestamp = "15:05",
+            time = 1_800_000_005_000L,
+            isSelf = true,
+        )
+        val replacement = Message(
+            id = "recall-$roomId-abcdef0123456789",
+            roomId = roomId,
+            senderId = 296112343L,
+            username = "",
+            content = "你撤回了一条消息",
+            timestamp = "15:05",
+            time = 1_800_000_005_000L,
+            system = true,
+        )
+        store.applySetMessages(roomId, store.messagesFor(roomId) + ownLatest)
+        store.requestAnimatedRemoveMessages(roomId, listOf(ownLatest.id)) {
+            store.applyRemoveMessages(roomId, listOf(ownLatest.id), replacement)
+        }
+        assertTrue(store.messagesFor(roomId).any { it.id == ownLatest.id })
+        assertTrue(store.messagesFor(roomId).none { it.id == replacement.id })
+        pendingCommit!!.invoke()
+        assertTrue(store.messagesFor(roomId).none { it.id == ownLatest.id })
+        assertTrue(store.messagesFor(roomId).any { it.id == replacement.id && it.system && !it.deleted })
+        assertEquals("你撤回了一条消息", store.rooms.first { it.roomId == roomId }.lastMessage.content)
+        assertEquals("将被灰条替换", store.reEditableRecalledMessageFor(replacement.id)?.content)
+
+        // Manually deleting the recall pill prunes its in-memory re-edit target
+        store.applyRemoveMessages(roomId, listOf(replacement.id))
+        assertNull(store.reEditableRecalledMessageFor(replacement.id))
+
+        // When interceptor returns false, removal commits immediately
+        val secondTarget = store.messagesFor(roomId).last()
+        unregister()
+        var decliningCalls = 0
+        val unregisterDeclining = store.registerMessageRemovalInterceptor(roomId) { _, _, _ ->
+            decliningCalls++
+            false
+        }
+        store.requestAnimatedRemoveMessages(roomId, listOf(secondTarget.id)) {
+            store.applyRemoveMessages(roomId, listOf(secondTarget.id))
+        }
+        assertEquals(1, decliningCalls)
+        assertTrue(store.messagesFor(roomId).none { it.id == secondTarget.id })
+
+        // After unregistering, removal commits immediately
+        unregisterDeclining()
+        val thirdTarget = store.messagesFor(roomId).last()
+        store.requestAnimatedRemoveMessages(roomId, listOf(thirdTarget.id)) {
+            store.applyRemoveMessages(roomId, listOf(thirdTarget.id))
+        }
+        assertTrue(store.messagesFor(roomId).none { it.id == thirdTarget.id })
+    }
+
+    @Test
+    fun connectedSelfRecallWaitsForBridgeAndOldBridgeFallbackAutoRemovesWithoutDeletedFlash() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        val selfUin = 296112343L
+        val ownMsg1 = Message(
+            id = "self-srv-1",
+            roomId = roomId,
+            senderId = selfUin,
+            username = "7yunluo",
+            content = "发错了1",
+            timestamp = "15:10",
+            time = 1_800_000_010_000L,
+            isSelf = true,
+        )
+        val ownMsg2 = Message(
+            id = "self-srv-2",
+            roomId = roomId,
+            senderId = selfUin,
+            username = "7yunluo",
+            content = "",
+            timestamp = "15:11",
+            time = 1_800_000_011_000L,
+            isSelf = true,
+            files = listOf(MessageFile(type = "image/png", url = "https://example.com/p.png")),
+        )
+        store.applySetMessages(roomId, store.messagesFor(roomId) + listOf(ownMsg1, ownMsg2))
+        store.bridgeConnectedOverrideForTest = true
+
+        val commits = mutableListOf<() -> Unit>()
+        val observedDeletedFlags = mutableListOf<Boolean>()
+        val unregister = store.registerMessageRemovalInterceptor(roomId) { _, ids, onCommit ->
+            ids.forEach { id ->
+                store.messagesFor(roomId).firstOrNull { it.id == id }?.let {
+                    observedDeletedFlags.add(it.deleted)
+                }
+            }
+            commits.add(onCommit)
+            true
+        }
+
+        // Connected self-recall waits for Bridge confirmation
+        store.recallMessage(roomId, ownMsg1.id)
+        val stillPresent1 = store.messagesFor(roomId).firstOrNull { it.id == ownMsg1.id }
+        assertNotNull(stillPresent1)
+        assertFalse(stillPresent1!!.deleted)
+
+        // Old-Bridge fallback via deleteMessage intercepts without flashing deleted=true
+        store.applyDeleteMessage(ownMsg1.id)
+        assertEquals(1, commits.size)
+        assertEquals(listOf(false), observedDeletedFlags)
+        val beforeCommit1 = store.messagesFor(roomId).first { it.id == ownMsg1.id }
+        assertFalse(beforeCommit1.deleted)
+        commits.removeAt(0).invoke()
+        assertTrue(store.messagesFor(roomId).none { it.id == ownMsg1.id })
+        val notice1 = store.messagesFor(roomId).first { it.system && it.id.startsWith("recall-") && it.time == ownMsg1.time }
+        assertEquals("你撤回了一条消息", notice1.content)
+        assertEquals("发错了1", store.reEditableRecalledMessageFor(notice1.id)?.content)
+
+        // Old-Bridge fallback via renewMessage for image-only own message replaces with clean pill & no re-edit
+        store.applyRenewMessage(
+            roomId,
+            ownMsg2.id,
+            JSONObject()
+                .put("deleted", true)
+                .put("recallInfo", """{"time":1795771441354,"operator_id":"我自己($selfUin)"}"""),
+        )
+        assertEquals(1, commits.size)
+        assertEquals(listOf(false, false), observedDeletedFlags)
+        val beforeCommit2 = store.messagesFor(roomId).first { it.id == ownMsg2.id }
+        assertFalse(beforeCommit2.deleted)
+        commits.removeAt(0).invoke()
+        assertTrue(store.messagesFor(roomId).none { it.id == ownMsg2.id })
+        val notice2 = store.messagesFor(roomId).first { it.system && it.id.startsWith("recall-") && it.time == ownMsg2.time }
+        assertEquals("你撤回了一条消息", notice2.content)
+        assertTrue(notice2.files.isEmpty())
+        assertNull(store.reEditableRecalledMessageFor(notice2.id))
+
+        unregister()
+        store.bridgeConnectedOverrideForTest = null
+    }
+
+    @Test
+    fun adminRecallingOwnMessagePreservesRecordWhileSelfRecallingOthersAutoRemoves() {
+        val store = createSeededStore()
+        val roomId = -98241021L
+        val selfUin = 296112343L
+        val ownMsg = Message(
+            id = "own-admin-recalled",
+            roomId = roomId,
+            senderId = selfUin,
+            username = "7yunluo",
+            content = "被管理员撤回的自发消息",
+            timestamp = "15:20",
+            time = 1_800_000_020_000L,
+            isSelf = true,
+        )
+        val peerMsg1 = Message(
+            id = "peer-self-recalled-1",
+            roomId = roomId,
+            senderId = 104857601L,
+            username = "林澈",
+            content = "我撤回的他人消息1",
+            timestamp = "15:21",
+            time = 1_800_000_021_000L,
+            isSelf = false,
+        )
+        val peerMsg2 = Message(
+            id = "peer-self-recalled-2",
+            roomId = roomId,
+            senderId = 104857601L,
+            username = "林澈",
+            content = "我撤回的他人消息2",
+            timestamp = "15:22",
+            time = 1_800_000_022_000L,
+            isSelf = false,
+        )
+        val peerMsg3 = Message(
+            id = "peer-self-recalled-3",
+            roomId = roomId,
+            senderId = 104857601L,
+            username = "林澈",
+            content = "我撤回的他人消息3",
+            timestamp = "15:23",
+            time = 1_800_000_023_000L,
+            isSelf = false,
+        )
+        store.applySetMessages(roomId, store.messagesFor(roomId) + listOf(ownMsg, peerMsg1, peerMsg2, peerMsg3))
+
+        // Admin recalling user's own message STILL preserves recall record
+        val adminRecallInfo = """{"time":1795771441354,"operator_id":"管理员(999999)"}"""
+        store.applyRenewMessage(
+            roomId,
+            ownMsg.id,
+            JSONObject().put("deleted", true).put("recallInfo", adminRecallInfo),
+        )
+        val afterAdminRecall = store.messagesFor(roomId).first { it.id == ownMsg.id }
+        assertTrue(afterAdminRecall.deleted)
+        assertEquals(adminRecallInfo, afterAdminRecall.recallInfo)
+        assertEquals("被管理员撤回的自发消息", afterAdminRecall.content)
+
+        // Self recalling another member's message via cross-device renewMessage auto-removes without deleted flash
+        val commits = mutableListOf<() -> Unit>()
+        val unregister = store.registerMessageRemovalInterceptor(roomId) { _, _, onCommit ->
+            commits.add(onCommit)
+            true
+        }
+        val selfRecallInfo = """{"time":1795771441354,"operator_id":"我自己($selfUin)"}"""
+        store.applyRenewMessage(
+            roomId,
+            peerMsg1.id,
+            JSONObject().put("deleted", true).put("recallInfo", selfRecallInfo),
+        )
+        assertEquals(1, commits.size)
+        assertFalse(store.messagesFor(roomId).first { it.id == peerMsg1.id }.deleted)
+        commits.removeAt(0).invoke()
+        assertTrue(store.messagesFor(roomId).none { it.id == peerMsg1.id })
+        val peerNotice1 = store.messagesFor(roomId).first { it.system && it.time == peerMsg1.time }
+        assertEquals("你撤回了 林澈 的一条消息", peerNotice1.content)
+        assertNull(store.reEditableRecalledMessageFor(peerNotice1.id))
+
+        // Connected self-recall of another member's message + Old-Bridge deleteMessage
+        store.bridgeConnectedOverrideForTest = true
+        store.recallMessage(roomId, peerMsg2.id)
+        assertFalse(store.messagesFor(roomId).first { it.id == peerMsg2.id }.deleted)
+        store.applyDeleteMessage(peerMsg2.id)
+        assertEquals(1, commits.size)
+        assertFalse(store.messagesFor(roomId).first { it.id == peerMsg2.id }.deleted)
+        commits.removeAt(0).invoke()
+        assertTrue(store.messagesFor(roomId).none { it.id == peerMsg2.id })
+        val peerNotice2 = store.messagesFor(roomId).first { it.system && it.time == peerMsg2.time }
+        assertEquals("你撤回了 林澈 的一条消息", peerNotice2.content)
+        assertNull(store.reEditableRecalledMessageFor(peerNotice2.id))
+        store.bridgeConnectedOverrideForTest = null
+        unregister()
+
+        // Offline recall of another member's message removes and leaves clean gray notice
+        store.recallMessage(roomId, peerMsg3.id)
+        assertTrue(store.messagesFor(roomId).none { it.id == peerMsg3.id })
+        val peerNotice3 = store.messagesFor(roomId).first { it.system && it.time == peerMsg3.time }
+        assertEquals("你撤回了 林澈 的一条消息", peerNotice3.content)
+        assertNull(store.reEditableRecalledMessageFor(peerNotice3.id))
     }
 
     @Test

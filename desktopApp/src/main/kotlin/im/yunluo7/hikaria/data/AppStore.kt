@@ -115,6 +115,7 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
 import im.yunluo7.hikaria.protocol.OutgoingVideoAction
 import im.yunluo7.hikaria.protocol.RoomPreviewReconciler
@@ -844,6 +845,208 @@ class AppStore(
     private val pendingSessionToken = UUID.randomUUID().toString().replace("-", "").take(12)
     private val nextMessageSeq = AtomicInteger(1000)
     private val stableMessageKeyAliases = LinkedHashMap<String, String>()
+    private val roomMessageRemovalInterceptors =
+        LinkedHashMap<Long, MutableList<(Long, List<String>, () -> Unit) -> Boolean>>()
+    private val pendingSelfRecalls = LinkedHashMap<Pair<Long, String>, Long>()
+    private val recentSelfAutoRemoveRemote = LinkedHashMap<Pair<Long, String>, Long>()
+    private val selfRecallTrackTtlMs = 20_000L
+    private val selfRecallTrackMax = 128
+    private val reEditableRecalledMax = 64
+
+    var reEditableRecalledByNoticeId by mutableStateOf<Map<String, Message>>(emptyMap())
+        private set
+
+    fun reEditableRecalledMessageFor(noticeId: String): Message? =
+        reEditableRecalledByNoticeId[noticeId]
+
+    private fun recordReEditableRecalledMessage(noticeId: String, original: Message) {
+        if (noticeId.isBlank()) return
+        if (!RecallInfoFormatter.canReEditOriginalMessage(original, currentSelfUin())) return
+        val next = LinkedHashMap<String, Message>(reEditableRecalledByNoticeId)
+        next.remove(noticeId)
+        next[noticeId] = original.copy(deleted = false, reactions = emptyList())
+        while (next.size > reEditableRecalledMax) {
+            val oldest = next.keys.firstOrNull() ?: break
+            next.remove(oldest)
+        }
+        reEditableRecalledByNoticeId = next
+    }
+
+    private fun pruneReEditableRecalledMessages(removedIds: Collection<String>) {
+        if (reEditableRecalledByNoticeId.isEmpty() || removedIds.isEmpty()) return
+        val removedSet = removedIds.toSet()
+        if (reEditableRecalledByNoticeId.keys.any { it in removedSet }) {
+            reEditableRecalledByNoticeId = reEditableRecalledByNoticeId - removedSet
+        }
+    }
+
+    fun registerMessageRemovalInterceptor(
+        roomId: Long,
+        interceptor: (targetRoomId: Long, messageIds: List<String>, onCommit: () -> Unit) -> Boolean,
+    ): () -> Unit {
+        val list = roomMessageRemovalInterceptors.getOrPut(roomId) { mutableListOf() }
+        list.add(interceptor)
+        var removed = false
+        return {
+            if (!removed) {
+                removed = true
+                roomMessageRemovalInterceptors[roomId]?.let { current ->
+                    current.remove(interceptor)
+                    if (current.isEmpty()) {
+                        roomMessageRemovalInterceptors.remove(roomId)
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun requestAnimatedRemoveMessages(
+        roomId: Long,
+        messageIds: List<String>,
+        onCommit: () -> Unit,
+    ) {
+        var committed = false
+        val commitOnce: () -> Unit = {
+            if (!committed) {
+                committed = true
+                onCommit()
+            }
+        }
+        val normalizedIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (normalizedIds.isEmpty()) {
+            commitOnce()
+            return
+        }
+        val candidateRooms = if (roomId != 0L) {
+            listOf(roomId)
+        } else {
+            roomMessageRemovalInterceptors.keys.filter { rid ->
+                messagesByRoom[rid].orEmpty().any { msg ->
+                    normalizedIds.any { id -> MessageIdMatcher.isDuplicateMessageId(msg.id, id) }
+                }
+            }
+        }
+        for (rid in candidateRooms) {
+            val interceptors = roomMessageRemovalInterceptors[rid]?.asReversed()?.toList().orEmpty()
+            for (interceptor in interceptors) {
+                if (interceptor(rid, normalizedIds, commitOnce)) {
+                    return
+                }
+            }
+        }
+        commitOnce()
+    }
+
+    private fun currentSelfUin(): Long = selfAccount?.uin ?: 0L
+
+    private fun pruneSelfRecallMap(map: LinkedHashMap<Pair<Long, String>, Long>, now: Long) {
+        val iter = map.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (now - entry.value >= selfRecallTrackTtlMs) {
+                iter.remove()
+            }
+        }
+        while (map.size > selfRecallTrackMax) {
+            val firstKey = map.keys.firstOrNull() ?: break
+            map.remove(firstKey)
+        }
+    }
+
+    private fun recordPendingSelfRecall(roomId: Long, messageId: String) {
+        val trimmed = messageId.trim()
+        if (trimmed.isEmpty()) return
+        val now = System.currentTimeMillis()
+        pruneSelfRecallMap(pendingSelfRecalls, now)
+        pendingSelfRecalls.remove(roomId to trimmed)
+        pendingSelfRecalls[roomId to trimmed] = now
+        pruneSelfRecallMap(pendingSelfRecalls, now)
+    }
+
+    private fun matchesPendingSelfRecall(roomId: Long, messageId: String): Boolean {
+        val trimmed = messageId.trim()
+        if (trimmed.isEmpty()) return false
+        pruneSelfRecallMap(pendingSelfRecalls, System.currentTimeMillis())
+        return pendingSelfRecalls.keys.any { (entryRoomId, entryMsgId) ->
+            entryRoomId == roomId && MessageIdMatcher.isDuplicateMessageId(entryMsgId, trimmed)
+        }
+    }
+
+    private fun clearPendingSelfRecall(roomId: Long, messageIds: List<String>) {
+        val normalized = messageIds.map { it.trim() }.filter { it.isNotEmpty() }
+        if (normalized.isEmpty()) return
+        val iter = pendingSelfRecalls.entries.iterator()
+        while (iter.hasNext()) {
+            val (entryRoomId, entryMsgId) = iter.next().key
+            if ((roomId == 0L || entryRoomId == roomId) &&
+                normalized.any { id -> MessageIdMatcher.isDuplicateMessageId(entryMsgId, id) }
+            ) {
+                iter.remove()
+            }
+        }
+    }
+
+    private fun recordAndFilterRecentSelfAutoRemoveRemote(roomId: Long, messageIds: List<String>): List<String> {
+        val now = System.currentTimeMillis()
+        pruneSelfRecallMap(recentSelfAutoRemoveRemote, now)
+        val fresh = ArrayList<String>(messageIds.size)
+        for (raw in messageIds) {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) continue
+            val alreadyRecent = recentSelfAutoRemoveRemote.keys.any { (entryRoomId, entryMsgId) ->
+                entryRoomId == roomId && MessageIdMatcher.isDuplicateMessageId(entryMsgId, trimmed)
+            }
+            if (!alreadyRecent) {
+                fresh.add(trimmed)
+                recentSelfAutoRemoveRemote[roomId to trimmed] = now
+            }
+        }
+        pruneSelfRecallMap(recentSelfAutoRemoveRemote, now)
+        return fresh
+    }
+
+    private fun isSelfAutoRemoveCandidateOnDelete(roomId: Long, message: Message, selfUin: Long): Boolean {
+        if (message.system) return false
+        if (matchesPendingSelfRecall(roomId, message.id)) return true
+        val isOwn = message.isSelf || (selfUin > 0L && message.senderId == selfUin)
+        return isOwn && roomId > 0L
+    }
+
+    private fun findFirstMatchingMessageInRoom(roomId: Long, messageIds: List<String>): Message? {
+        fun matchesAny(candidateId: String): Boolean =
+            candidateId.isNotBlank() && messageIds.any { MessageIdMatcher.isDuplicateMessageId(candidateId, it) }
+        messagesByRoom[roomId]?.firstOrNull { matchesAny(it.id) }?.let { return it }
+        deferredIncomingByRoom[roomId]?.firstOrNull { matchesAny(it.id) }?.let { return it }
+        liveTailCacheByRoom[roomId]?.firstOrNull { matchesAny(it.id) }?.let { return it }
+        return null
+    }
+
+    private fun autoRemoveSelfRecalledMessages(
+        roomId: Long,
+        messageIds: List<String>,
+        requestRemoteDelete: Boolean,
+    ) {
+        val normalizedIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (normalizedIds.isEmpty()) return
+        val original = findFirstMatchingMessageInRoom(roomId, normalizedIds)
+        val replacement = original?.let {
+            RecallInfoFormatter.buildSelfRecallNoticeMessage(roomId, it, currentSelfUin())
+        }
+        val freshRemoteIds = if (requestRemoteDelete) {
+            recordAndFilterRecentSelfAutoRemoveRemote(roomId, normalizedIds)
+        } else {
+            emptyList()
+        }
+        requestAnimatedRemoveMessages(roomId, normalizedIds) {
+            clearPendingSelfRecall(roomId, normalizedIds)
+            applyRemoveMessages(roomId, normalizedIds, replacement)
+        }
+        if (freshRemoteIds.isNotEmpty() && isEndpointSocketConnected()) {
+            ioScope.launch {
+                bridgeClient.removeMessages(roomId, freshRemoteIds)
+            }
+        }
+    }
 
     private fun isBridgeReadyForOutgoing(): Boolean = bridgeConnectedOverrideForTest ?: bridgeClient.isConnected
 
@@ -1473,52 +1676,18 @@ class AppStore(
                 }
 
                 override fun onDeleteMessage(messageId: String) = onMain {
-                    val touchedMessages = mutableListOf<Pair<Long, Message>>()
-                    var nextMap: LinkedHashMap<Long, List<Message>>? = null
-                    for ((rid, list) in messagesByRoom) {
-                        var matchIdx = -1
-                        for (i in list.indices) {
-                            val msg = list[i]
-                            if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId) && (!msg.deleted || msg.reactions.isNotEmpty())) {
-                                matchIdx = i
-                                break
-                            }
-                        }
-                        if (matchIdx < 0) continue
-                        val updatedList = ArrayList(list)
-                        var updatedMsg: Message? = null
-                        for (i in matchIdx until updatedList.size) {
-                            val msg = updatedList[i]
-                            if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId) && (!msg.deleted || msg.reactions.isNotEmpty())) {
-                                val recalled = msg.copy(
-                                    deleted = true,
-                                    reactions = emptyList(),
-                                )
-                                updatedList[i] = recalled
-                                updatedMsg = recalled
-                            }
-                        }
-                        if (updatedMsg != null) {
-                            val map = nextMap ?: LinkedHashMap(messagesByRoom).also { nextMap = it }
-                            map[rid] = updatedList
-                            touchedMessages.add(rid to updatedMsg)
-                        }
-                    }
-                    if (nextMap != null) {
-                        messagesByRoom = nextMap!!
-                    }
-                    applyDeletedToBufferedMessages(deferredIncomingByRoom, messageId)
-                    applyDeletedToCachedTail(liveTailCacheByRoom, messageId)
-                    removeDeferredMentionById(messageId)
-                    touchedMessages.forEach { (rid, msg) ->
-                        bumpReactionMessageEpoch(rid, messageId)
-                        persistRoomMessages(rid, listOf(msg))
-                    }
-                    notificationHook?.onRecalledMessage(messageId)
+                    applyDeleteMessage(messageId)
                 }
 
-                override fun onRemoveMessages(roomId: Long, messageIds: List<String>) = onMain {
-                    applyRemoveMessages(roomId, messageIds)
+                override fun onRemoveMessages(
+                    roomId: Long,
+                    messageIds: List<String>,
+                    replacementMessage: Message?,
+                ) = onMain {
+                    requestAnimatedRemoveMessages(roomId, messageIds) {
+                        clearPendingSelfRecall(roomId, messageIds)
+                        applyRemoveMessages(roomId, messageIds, replacementMessage)
+                    }
                 }
 
                 override fun onRenewMessage(roomId: Long, messageId: String, partialObj: JSONObject) = onMain {
@@ -3421,11 +3590,81 @@ class AppStore(
         }
     }
 
+    internal fun applyDeleteMessage(messageId: String) {
+        if (messageId.isBlank()) return
+        val selfUin = currentSelfUin()
+        val autoRemoveByRoom = LinkedHashMap<Long, MutableSet<String>>()
+        val touchedMessages = mutableListOf<Pair<Long, Message>>()
+        var nextMap: LinkedHashMap<Long, List<Message>>? = null
+        for ((rid, list) in messagesByRoom) {
+            var updatedList: ArrayList<Message>? = null
+            var updatedMsg: Message? = null
+            for (i in list.indices) {
+                val msg = list[i]
+                if (!MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) continue
+                if (isSelfAutoRemoveCandidateOnDelete(rid, msg, selfUin)) {
+                    autoRemoveByRoom.getOrPut(rid) { LinkedHashSet() }.add(msg.id)
+                } else if (!msg.deleted || msg.reactions.isNotEmpty()) {
+                    val recalled = msg.copy(
+                        deleted = true,
+                        reactions = emptyList(),
+                    )
+                    val mutableList = updatedList ?: ArrayList(list).also { updatedList = it }
+                    mutableList[i] = recalled
+                    updatedMsg = recalled
+                }
+            }
+            val finalList = updatedList
+            val finalMsg = updatedMsg
+            if (finalList != null && finalMsg != null) {
+                val map = nextMap ?: LinkedHashMap(messagesByRoom).also { nextMap = it }
+                map[rid] = finalList
+                touchedMessages.add(rid to finalMsg)
+            }
+        }
+        deferredIncomingByRoom.forEach { (rid, buf) ->
+            buf.forEach { msg ->
+                if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId) &&
+                    isSelfAutoRemoveCandidateOnDelete(rid, msg, selfUin)
+                ) {
+                    autoRemoveByRoom.getOrPut(rid) { LinkedHashSet() }.add(msg.id)
+                }
+            }
+        }
+        liveTailCacheByRoom.forEach { (rid, tail) ->
+            tail.forEach { msg ->
+                if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId) &&
+                    isSelfAutoRemoveCandidateOnDelete(rid, msg, selfUin)
+                ) {
+                    autoRemoveByRoom.getOrPut(rid) { LinkedHashSet() }.add(msg.id)
+                }
+            }
+        }
+        nextMap?.let { messagesByRoom = it }
+        applyDeletedToBufferedMessages(deferredIncomingByRoom, messageId, autoRemoveByRoom.keys)
+        applyDeletedToCachedTail(liveTailCacheByRoom, messageId, autoRemoveByRoom.keys)
+        if (autoRemoveByRoom.isEmpty()) {
+            removeDeferredMentionById(messageId)
+        }
+        touchedMessages.forEach { (rid, msg) ->
+            bumpReactionMessageEpoch(rid, messageId)
+            persistRoomMessages(rid, listOf(msg))
+        }
+        if (touchedMessages.isNotEmpty() || autoRemoveByRoom.isEmpty()) {
+            notificationHook?.onRecalledMessage(messageId)
+        }
+        autoRemoveByRoom.forEach { (rid, ids) ->
+            autoRemoveSelfRecalledMessages(rid, ids.toList(), requestRemoteDelete = true)
+        }
+    }
+
     private fun applyDeletedToBufferedMessages(
         buffers: MutableMap<Long, MutableList<Message>>,
         messageId: String,
+        excludedRoomIds: Set<Long> = emptySet(),
     ) {
-        buffers.values.forEach { buf ->
+        buffers.forEach { (rid, buf) ->
+            if (rid in excludedRoomIds) return@forEach
             for (i in buf.indices) {
                 val msg = buf[i]
                 if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
@@ -3441,8 +3680,10 @@ class AppStore(
     private fun applyDeletedToCachedTail(
         cache: MutableMap<Long, List<Message>>,
         messageId: String,
+        excludedRoomIds: Set<Long> = emptySet(),
     ) {
         for ((rid, list) in cache.entries.toList()) {
+            if (rid in excludedRoomIds) continue
             var changed = false
             val updated = list.map { msg ->
                 if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
@@ -4307,8 +4548,48 @@ class AppStore(
             bumpReactionMessageEpoch(roomId, messageId)
         }
         val baseUrl = bridgeClient.currentBaseUrl
-        var newlyRecalled = false
+        val selfUin = currentSelfUin()
+        fun isSelfRecallRenew(msg: Message, merged: Message): Boolean {
+            if (!merged.deleted || msg.system) return false
+            val parsedRecall = RecallInfoFormatter.parse(merged.recallInfo)
+            val isExplicitSelfRecall = RecallInfoFormatter.isRecalledBySelf(msg, merged.recallInfo, selfUin)
+            val hasExplicitOtherOperator = parsedRecall != null &&
+                parsedRecall.rawPlainText == null &&
+                !parsedRecall.operatorQq.isNullOrBlank() &&
+                !isExplicitSelfRecall
+            return isExplicitSelfRecall || (!hasExplicitOtherOperator && matchesPendingSelfRecall(roomId, msg.id))
+        }
+        val autoRemoveIds = LinkedHashSet<String>()
         val current = messagesByRoom[roomId]
+        current?.forEach { msg ->
+            if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
+                val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
+                if (isSelfRecallRenew(msg, merged)) {
+                    autoRemoveIds.add(msg.id)
+                }
+            }
+        }
+        deferredIncomingByRoom[roomId]?.forEach { msg ->
+            if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
+                val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
+                if (isSelfRecallRenew(msg, merged)) {
+                    autoRemoveIds.add(msg.id)
+                }
+            }
+        }
+        liveTailCacheByRoom[roomId]?.forEach { msg ->
+            if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
+                val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
+                if (isSelfRecallRenew(msg, merged)) {
+                    autoRemoveIds.add(msg.id)
+                }
+            }
+        }
+        if (autoRemoveIds.isNotEmpty()) {
+            autoRemoveSelfRecalledMessages(roomId, autoRemoveIds.toList(), requestRemoteDelete = true)
+            return
+        }
+        var newlyRecalled = false
         if (current != null) {
             var changed = false
             var updatedMsg: Message? = null
@@ -9428,27 +9709,26 @@ class AppStore(
     }
 
     fun recallMessage(roomId: Long, messageId: String) {
-        if (bridgeClient.isConnected) {
-            bridgeClient.deleteMessage(roomId, messageId)
-        }
-        val list = messagesByRoom[roomId] ?: return
-        var changed = false
-        var updatedMsg: Message? = null
-        val updated = list.map { msg ->
-            if (msg.id == messageId && msg.isSelf && !msg.deleted) {
-                changed = true
-                msg.copy(
-                    deleted = true,
-                    recallInfo = msg.recallInfo ?: "你撤回了一条消息",
-                    reactions = emptyList(),
-                ).also { updatedMsg = it }
-            } else {
-                msg
+        val trimmedId = messageId.trim()
+        if (trimmedId.isEmpty()) return
+        if (trimmedId.startsWith("pending-")) {
+            requestAnimatedRemoveMessages(roomId, listOf(trimmedId)) {
+                deletePendingMessage(roomId, trimmedId)
             }
+            return
         }
-        if (changed && updatedMsg != null) {
-            messagesByRoom = messagesByRoom + (roomId to updated)
-            persistRoomMessages(roomId, listOf(updatedMsg!!))
+        val target = messagesByRoom[roomId]?.firstOrNull { MessageIdMatcher.isDuplicateMessageId(it.id, trimmedId) }
+        if (isEndpointSocketConnected()) {
+            if (target == null || (!target.deleted && !target.system)) {
+                recordPendingSelfRecall(roomId, target?.id ?: trimmedId)
+            }
+            bridgeClient.deleteMessage(roomId, trimmedId)
+            return
+        }
+        if (target == null || target.deleted || target.system) return
+        val notice = RecallInfoFormatter.buildSelfRecallNoticeMessage(roomId, target, currentSelfUin())
+        requestAnimatedRemoveMessages(roomId, listOf(target.id)) {
+            applyRemoveMessages(roomId, listOf(target.id), notice)
         }
     }
 
@@ -9471,7 +9751,11 @@ class AppStore(
         }
     }
 
-    internal fun applyRemoveMessages(roomId: Long, messageIds: List<String>) {
+    internal fun applyRemoveMessages(
+        roomId: Long,
+        messageIds: List<String>,
+        replacementMessage: Message? = null,
+    ) {
         val targetIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (targetIds.isEmpty()) return
 
@@ -9484,18 +9768,29 @@ class AppStore(
             (messagesByRoom.keys + deferredIncomingByRoom.keys + liveTailCacheByRoom.keys).distinct()
         }
 
+        if (replacementMessage != null) {
+            for (rid in candidateRoomIds) {
+                val original = findFirstMatchingMessageInRoom(rid, targetIds)
+                if (original != null) {
+                    recordReEditableRecalledMessage(replacementMessage.id, original)
+                    break
+                }
+            }
+        }
+
         val removedByRoom = LinkedHashMap<Long, MutableSet<String>>()
         val nextMap = LinkedHashMap<Long, List<Message>>(messagesByRoom)
         var anyMapChanged = false
         var updatedRoomsList = rooms
         var roomsChanged = false
+        var replacementTargetRoomId = if (roomId != 0L) roomId else 0L
 
         for (rid in candidateRoomIds) {
             val currentList = nextMap[rid]
+            val removedIdsInRoom = removedByRoom.getOrPut(rid) { LinkedHashSet() }
             if (currentList != null) {
                 val prevLast = currentList.lastOrNull()
                 val kept = ArrayList<Message>(currentList.size)
-                val removedIdsInRoom = removedByRoom.getOrPut(rid) { LinkedHashSet() }
                 for (msg in currentList) {
                     if (matchesAny(msg.id)) {
                         removedIdsInRoom.add(msg.id)
@@ -9503,14 +9798,28 @@ class AppStore(
                         kept.add(msg)
                     }
                 }
-                if (removedIdsInRoom.isNotEmpty()) {
+                val isReplacementRoom = replacementMessage != null &&
+                    ((roomId != 0L && rid == roomId) || (roomId == 0L && removedIdsInRoom.isNotEmpty()))
+                val shouldInsertReplacement = isReplacementRoom &&
+                    replacementMessage != null &&
+                    (removedIdsInRoom.isNotEmpty() ||
+                        (!windowStateFor(rid).hasMoreNewer && kept.none { it.id == replacementMessage.id }))
+                if (removedIdsInRoom.isNotEmpty() || shouldInsertReplacement) {
+                    if (isReplacementRoom && replacementTargetRoomId == 0L) {
+                        replacementTargetRoomId = rid
+                    }
+                    val finalKept = if (shouldInsertReplacement && replacementMessage != null) {
+                        MessageWindowReducer.sortAndDedupe(kept + replacementMessage)
+                    } else {
+                        kept
+                    }
                     anyMapChanged = true
-                    nextMap[rid] = kept
+                    nextMap[rid] = finalKept
                     if (prevLast != null && prevLast.id in removedIdsInRoom && !windowStateFor(rid).hasMoreNewer) {
                         val roomIdx = updatedRoomsList.indexOfFirst { it.roomId == rid }
                         if (roomIdx >= 0) {
                             val currentRoom = updatedRoomsList[roomIdx]
-                            val nextLast = kept.lastOrNull()
+                            val nextLast = finalKept.lastOrNull()
                             val nextSummary = buildLastMessageFromMessage(nextLast)
                             updatedRoomsList = updatedRoomsList.toMutableList().apply {
                                 set(roomIdx, currentRoom.copy(lastMessage = nextSummary))
@@ -9520,33 +9829,65 @@ class AppStore(
                     }
                 }
             }
+            val hadRemovedInMain = removedIdsInRoom.isNotEmpty()
             deferredIncomingByRoom[rid]?.let { buf ->
                 val beforeSize = buf.size
-                val removedSet = removedByRoom.getOrPut(rid) { LinkedHashSet() }
                 buf.removeAll { msg ->
                     val hit = matchesAny(msg.id)
-                    if (hit) removedSet.add(msg.id)
+                    if (hit) removedIdsInRoom.add(msg.id)
                     hit
                 }
-                if (buf.size != beforeSize && buf.isEmpty()) {
+                val removedInBuf = buf.size != beforeSize
+                val isReplacementRoom = replacementMessage != null &&
+                    ((roomId != 0L && rid == roomId) || (roomId == 0L && removedIdsInRoom.isNotEmpty()))
+                if (removedInBuf && isReplacementRoom && !hadRemovedInMain &&
+                    replacementMessage != null && buf.none { it.id == replacementMessage.id }
+                ) {
+                    buf.add(replacementMessage)
+                    if (replacementTargetRoomId == 0L) replacementTargetRoomId = rid
+                }
+                if (buf.isEmpty()) {
                     deferredIncomingByRoom.remove(rid)
                 }
             }
             liveTailCacheByRoom[rid]?.let { tail ->
-                val removedSet = removedByRoom.getOrPut(rid) { LinkedHashSet() }
                 val filtered = tail.filterNot { msg ->
                     val hit = matchesAny(msg.id)
-                    if (hit) removedSet.add(msg.id)
+                    if (hit) removedIdsInRoom.add(msg.id)
                     hit
                 }
                 if (filtered.size != tail.size) {
-                    liveTailCacheByRoom[rid] = filtered
+                    val isReplacementRoom = replacementMessage != null &&
+                        ((roomId != 0L && rid == roomId) || (roomId == 0L && removedIdsInRoom.isNotEmpty()))
+                    liveTailCacheByRoom[rid] = if (isReplacementRoom && replacementMessage != null) {
+                        if (replacementTargetRoomId == 0L) replacementTargetRoomId = rid
+                        MessageWindowReducer.sortAndDedupe(filtered + replacementMessage)
+                    } else {
+                        filtered
+                    }
                 }
             }
         }
 
         if (anyMapChanged) {
             messagesByRoom = nextMap
+        }
+        val allRemovedIds = LinkedHashSet<String>(targetIds)
+        removedByRoom.values.forEach { allRemovedIds.addAll(it) }
+        pruneReEditableRecalledMessages(allRemovedIds)
+        synchronized(pendingPersistMessagesLock) {
+            for (rid in candidateRoomIds) {
+                val roomBuf = pendingPersistMessages[rid] ?: continue
+                val idsForRoom = (removedByRoom[rid].orEmpty() + targetIds).distinct()
+                val iter = roomBuf.entries.iterator()
+                while (iter.hasNext()) {
+                    val key = iter.next().key
+                    if (idsForRoom.any { id -> MessageIdMatcher.isDuplicateMessageId(key, id) }) {
+                        iter.remove()
+                    }
+                }
+                if (roomBuf.isEmpty()) pendingPersistMessages.remove(rid)
+            }
         }
         targetIds.forEach { targetId ->
             removeDeferredMentionById(targetId, if (roomId != 0L) roomId else null)
@@ -9566,12 +9907,18 @@ class AppStore(
                 if (idsForRoom.isNotEmpty()) deletionMap[rid] = idsForRoom
             }
             if (deletionMap.isNotEmpty()) {
+                val persistReplacementRoomId = replacementTargetRoomId
                 ioScope.launch(kvWriteDispatcher) {
                     flushPendingRoomMessagesToDb()
                     for ((rid, ids) in deletionMap) {
                         cache.deleteRoomMessages(rid, ids)
                     }
+                    if (replacementMessage != null && persistReplacementRoomId != 0L) {
+                        persistRoomMessages(persistReplacementRoomId, listOf(replacementMessage))
+                    }
                 }
+            } else if (replacementMessage != null && replacementTargetRoomId != 0L) {
+                persistRoomMessages(replacementTargetRoomId, listOf(replacementMessage))
             }
         }
     }

@@ -404,9 +404,20 @@ class MessageDissolveController {
         private set
 
     private val itemHosts = HashMap<String, DissolveItemHost>()
+    private val dissolvingKeys = HashSet<String>()
 
     val hasActiveBatches: Boolean
         get() = activeBatches.isNotEmpty()
+
+    fun isDissolving(stableKey: String): Boolean =
+        stableKey.isNotBlank() && dissolvingKeys.contains(stableKey)
+
+    fun hasVisibleHost(stableKey: String): Boolean {
+        val host = itemHosts[stableKey] ?: return false
+        val bounds = relativeBoundsOf(host.coords) ?: return false
+        val rootHeight = containerCoords?.size?.height?.toFloat() ?: 0f
+        return !(rootHeight > 0f && (bounds.bottom <= listTopY || bounds.top >= rootHeight))
+    }
 
     fun updateContainerCoords(coords: LayoutCoordinates) {
         containerCoords = coords
@@ -463,11 +474,12 @@ class MessageDissolveController {
     }
 
     /**
-     * 先按需截帧生成粒子批次，再同步回调 [onCommitDelete] 移除消息，保证视觉无缝衔接。
+     * 先按需等待前置动画并截帧生成粒子批次，再同步回调 [onCommitDelete] 移除消息，保证视觉无缝衔接。
      */
     suspend fun dissolveAndCommit(
         stableKeys: List<String>,
         density: Float,
+        beforeCapture: (suspend () -> Unit)? = null,
         onCommitDelete: () -> Unit,
     ) {
         val uniqueKeys = stableKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -476,24 +488,27 @@ class MessageDissolveController {
             return
         }
 
-        val root = containerCoords
-        val rootHeight = root?.size?.height?.toFloat() ?: 0f
-        val visibleHosts = uniqueKeys.mapNotNull { key ->
-            val host = itemHosts[key] ?: return@mapNotNull null
-            val bounds = relativeBoundsOf(host.coords) ?: return@mapNotNull null
-            if (rootHeight > 0f && (bounds.bottom <= listTopY || bounds.top >= rootHeight)) {
-                return@mapNotNull null
-            }
-            Triple(key, host, bounds)
-        }
-
-        if (visibleHosts.isEmpty()) {
-            onCommitDelete()
-            return
-        }
-
-        visibleHosts.forEach { (key, _, _) -> capturingKeys[key] = true }
+        dissolvingKeys.addAll(uniqueKeys)
         try {
+            beforeCapture?.invoke()
+
+            val root = containerCoords
+            val rootHeight = root?.size?.height?.toFloat() ?: 0f
+            val visibleHosts = uniqueKeys.mapNotNull { key ->
+                val host = itemHosts[key] ?: return@mapNotNull null
+                val bounds = relativeBoundsOf(host.coords) ?: return@mapNotNull null
+                if (rootHeight > 0f && (bounds.bottom <= listTopY || bounds.top >= rootHeight)) {
+                    return@mapNotNull null
+                }
+                Triple(key, host, bounds)
+            }
+
+            if (visibleHosts.isEmpty()) {
+                return
+            }
+
+            visibleHosts.forEach { (key, _, _) -> capturingKeys[key] = true }
+
             // 等待三帧以确保惰性挂载的 GraphicsLayer 完成组合与重绘录制
             withFrameNanos { }
             withFrameNanos { }
@@ -537,7 +552,10 @@ class MessageDissolveController {
                 activeBatches.addAll(newBatches)
             }
         } finally {
-            visibleHosts.forEach { (key, _, _) -> capturingKeys.remove(key) }
+            uniqueKeys.forEach { key ->
+                capturingKeys.remove(key)
+                dissolvingKeys.remove(key)
+            }
             onCommitDelete()
         }
     }

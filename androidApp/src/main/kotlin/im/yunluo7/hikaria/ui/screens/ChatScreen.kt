@@ -343,8 +343,10 @@ import im.yunluo7.hikaria.ui.theme.LocalCacheRevisionProvider
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -1294,6 +1296,57 @@ fun ChatScreen(
     val detachedAnchorTracker = remember(room.roomId) { DetachedViewportAnchorTracker() }
     val transitionController = remember(room.roomId) { MessageEnterTransitionController() }
     val dissolveController = remember(room.roomId) { MessageDissolveController() }
+    val densityState = rememberUpdatedState(density.density)
+    DisposableEffect(room.roomId, dissolveController, messageFocusController) {
+        val roomDissolveJob = SupervisorJob(scope.coroutineContext[Job])
+        val roomDissolveScope = CoroutineScope(scope.coroutineContext + roomDissolveJob)
+        val unregister = store.registerMessageRemovalInterceptor(room.roomId) { targetRoomId, targetIds, commit ->
+            val matched = store.messagesFor(targetRoomId).filter { msg ->
+                targetIds.any { id -> MessageIdMatcher.isDuplicateMessageId(msg.id, id) }
+            }
+            if (matched.isEmpty()) {
+                return@registerMessageRemovalInterceptor false
+            }
+            val matchedKeys = matched.map { store.stableMessageKey(it) }.filter { it.isNotBlank() }.distinct()
+            val pendingKeys = matchedKeys.filterNot { dissolveController.isDissolving(it) }
+            if (pendingKeys.isEmpty()) {
+                return@registerMessageRemovalInterceptor matched.size >= targetIds.size
+            }
+            if (pendingKeys.none { dissolveController.hasVisibleHost(it) }) {
+                return@registerMessageRemovalInterceptor false
+            }
+            val openMenuMsgId = menuAnchorState.value?.message?.id
+            if (!openMenuMsgId.isNullOrBlank() &&
+                targetIds.any { id -> MessageIdMatcher.isDuplicateMessageId(openMenuMsgId, id) }
+            ) {
+                menuAnchorState.value = null
+                messageFocusController.endFocus()
+            }
+            roomDissolveScope.launch {
+                dissolveController.dissolveAndCommit(
+                    stableKeys = pendingKeys,
+                    density = densityState.value,
+                    beforeCapture = {
+                        if (menuAnchorState.value == null &&
+                            (messageFocusController.isActive || messageFocusController.progress > 0.01f)
+                        ) {
+                            withTimeoutOrNull(280L) {
+                                snapshotFlow {
+                                    !messageFocusController.isActive || messageFocusController.progress < 0.01f
+                                }.first { it }
+                            }
+                        }
+                    },
+                    onCommitDelete = commit,
+                )
+            }
+            true
+        }
+        onDispose {
+            unregister()
+            roomDissolveJob.cancel()
+        }
+    }
     DisposableEffect(room.roomId) {
         onDispose { transitionController.clearAll() }
     }
@@ -2404,12 +2457,13 @@ fun ChatScreen(
                 store.repeatMessage(room.roomId, msg)
             },
             onReEditRecalled = { msg ->
-                val sanitized = RecallInfoFormatter.sanitizePreservedBody(msg)
+                val sourceMsg = if (msg.system) store.reEditableRecalledMessageFor(msg.id) ?: msg else msg
+                val sanitized = RecallInfoFormatter.sanitizePreservedBody(sourceMsg)
                 val (editableText, mentions) = MessageFormatter.extractEditableTextAndMentions(sanitized)
                 if (editableText.isNotBlank()) {
                     pendingMentions = mentions
                     store.updateDraft(room.roomId, editableText)
-                    val targetReply = msg.replyTo
+                    val targetReply = sourceMsg.replyTo
                     if (targetReply != null) {
                         val replyTarget = allMessagesState.value.firstOrNull { it.id == targetReply.messageId }
                             ?: Message(
@@ -3188,6 +3242,7 @@ fun ChatScreen(
                                     showSelfAvatar = showSelfAvatarInChat && msg.isSelf,
                                     showSelfAvatarImage = showSelfAvatarInChat && msg.isSelf && !grouping.sameSenderAsNext,
                                     antiRecallEnabled = antiRecallEnabled,
+                                    reEditableOriginal = if (msg.system) store.reEditableRecalledMessageFor(msg.id) else null,
                                     selfUin = selfAccount?.uin ?: 0L,
                                     selfNick = selfAccount?.nick.orEmpty(),
                                     isHighlighted = isHighlighted,
@@ -5309,12 +5364,13 @@ fun ChatScreen(
                             pendingDeleteMessages = null
                             multiSelectMode = false
                             selectedMessageIds.clear()
+                            val targetRoomId = room.roomId
                             val ids = targets.map { it.id }.filter { it.isNotBlank() }.distinct()
                             val keys = targets.map { store.stableMessageKey(it) }.filter { it.isNotBlank() }.distinct()
                             val densityPx = density.density
                             scope.launch {
                                 dissolveController.dissolveAndCommit(keys, densityPx) {
-                                    store.removeMessages(room.roomId, ids)
+                                    store.removeMessages(targetRoomId, ids)
                                 }
                             }
                         },
@@ -6612,12 +6668,9 @@ private fun ChatContextMenusHost(
             }
         },
         onRecall = { msg ->
-            if (msg.id.startsWith("pending-")) {
-                store.deletePendingMessage(roomId, msg.id)
-            } else {
-                store.recallMessage(roomId, msg.id)
-            }
             menuAnchorState.value = null
+            focusController?.endFocus()
+            store.recallMessage(roomId, msg.id)
         },
         onDelete = { msg ->
             onRequestDelete(msg)
@@ -6806,6 +6859,7 @@ private fun ChatMessageListRow(
     showSelfAvatar: Boolean,
     showSelfAvatarImage: Boolean,
     antiRecallEnabled: Boolean = false,
+    reEditableOriginal: Message? = null,
     selfUin: Long,
     selfNick: String,
     isHighlighted: Boolean,
@@ -6848,6 +6902,7 @@ private fun ChatMessageListRow(
         showSelfAvatar = showSelfAvatar,
         showSelfAvatarImage = showSelfAvatarImage,
         antiRecallEnabled = antiRecallEnabled,
+        reEditableOriginal = reEditableOriginal,
         selfUin = selfUin,
         selfNick = selfNick,
         isHighlighted = isHighlighted,
@@ -6913,6 +6968,7 @@ internal fun MessageRow(
     showSelfAvatar: Boolean = false,
     showSelfAvatarImage: Boolean = false,
     antiRecallEnabled: Boolean = false,
+    reEditableOriginal: Message? = null,
     selfUin: Long = 0L,
     selfNick: String = "",
     isHighlighted: Boolean,
@@ -6970,14 +7026,17 @@ internal fun MessageRow(
     val showAsRecalledBubble = shouldRenderAsRecalledBubble(message, antiRecallEnabled)
     val canReEditRecalled = remember(
         message.id,
+        message.system,
         message.deleted,
         message.isSelf,
         message.senderId,
         message.content,
         message.recallInfo,
         selfUin,
+        reEditableOriginal,
     ) {
-        message.deleted && RecallInfoFormatter.canReEditRecalledMessage(message, selfUin)
+        reEditableOriginal != null ||
+            (message.deleted && RecallInfoFormatter.canReEditRecalledMessage(message, selfUin))
     }
 
     if (message.system || (message.deleted && !showAsRecalledBubble)) {

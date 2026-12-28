@@ -4,7 +4,12 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.ui.animation.DissolveParticleBatch
+import im.yunluo7.hikaria.ui.animation.MessageDissolveController
 import im.yunluo7.hikaria.ui.animation.MessageDissolveSpec
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -94,5 +99,47 @@ class MessageDissolveTransitionTest {
         assertTrue(batch.isFinished)
         assertEquals(0, batch.aliveParticleCount)
         assertTrue(batch.simTime <= MessageDissolveSpec.LONGEVITY + MessageDissolveSpec.DEAD_EXTRA_TIME + 0.2f)
+    }
+
+    @Test
+    fun `controller reports unregistered host invisible and tracks dissolvingKeys through completion and cancel`() = runBlocking {
+        val controller = MessageDissolveController()
+        assertFalse(controller.hasVisibleHost("missing-key"))
+        assertFalse(controller.isDissolving("missing-key"))
+
+        var wasDissolvingDuringBeforeCapture = false
+        var committed = 0
+        controller.dissolveAndCommit(
+            stableKeys = listOf("msg-1"),
+            density = 1f,
+            beforeCapture = {
+                wasDissolvingDuringBeforeCapture = controller.isDissolving("msg-1")
+            },
+            onCommitDelete = { committed++ },
+        )
+        assertTrue(wasDissolvingDuringBeforeCapture)
+        assertFalse(controller.isDissolving("msg-1"))
+        assertEquals(1, committed)
+
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        var cancelledCommit = 0
+        val job = launch {
+            controller.dissolveAndCommit(
+                stableKeys = listOf("msg-2"),
+                density = 1f,
+                beforeCapture = {
+                    started.complete(Unit)
+                    gate.await()
+                },
+                onCommitDelete = { cancelledCommit++ },
+            )
+        }
+        started.await()
+        assertTrue(controller.isDissolving("msg-2"))
+        job.cancel(CancellationException("room disposed"))
+        job.join()
+        assertFalse(controller.isDissolving("msg-2"))
+        assertEquals(1, cancelledCommit)
     }
 }

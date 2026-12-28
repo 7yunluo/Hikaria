@@ -192,9 +192,16 @@ class AndroidDataPerfTest {
         assertEquals(240, afterSticker.files.first().width)
 
         store.recallMessage(roomId, "msg-150")
-        val afterRecall = store.messagesFor(roomId)[149]
-        assertTrue(afterRecall.deleted)
-        assertTrue(afterRecall.reactions.isEmpty())
+        assertEquals(300, store.messagesFor(roomId).size)
+        val recallNotice = store.messagesFor(roomId)[149]
+        assertTrue(recallNotice.id.startsWith("recall-"))
+        assertTrue(recallNotice.system)
+        assertFalse(recallNotice.deleted)
+        assertEquals("你撤回了一条消息", recallNotice.content)
+        assertTrue(recallNotice.files.isEmpty())
+        assertTrue(recallNotice.reactions.isEmpty())
+        assertTrue(store.messagesFor(roomId).none { it.id == "msg-150" })
+        assertEquals("msg-150", store.reEditableRecalledMessageFor(recallNotice.id)?.id)
 
         // Removing latest message updates room preview to previous message
         store.applyRemoveMessages(roomId, listOf("msg-300"))
@@ -483,8 +490,10 @@ class AndroidDataPerfTest {
         assertFalse(afterMutations["msg-1"]!!.deleted)
         assertEquals(listOf("❤️"), afterMutations["msg-2"]!!.reactions.map { it.emoji })
         assertFalse(afterMutations["msg-2"]!!.deleted)
-        assertTrue(afterMutations["msg-3"]!!.deleted)
-        assertTrue(afterMutations["msg-3"]!!.reactions.isEmpty())
+        assertNull(afterMutations["msg-3"])
+        val recallNotice3 = store.messagesFor(roomId).single { it.system && it.id.startsWith("recall-") }
+        assertEquals("你撤回了一条消息", recallNotice3.content)
+        assertEquals("msg-3", store.reEditableRecalledMessageFor(recallNotice3.id)?.id)
         assertEquals(listOf("🔥"), afterMutations["msg-4"]!!.reactions.map { it.emoji })
         assertFalse(afterMutations["msg-4"]!!.deleted)
 
@@ -512,7 +521,7 @@ class AndroidDataPerfTest {
         )
         store.handleIncomingMessage(roomId, m5EarlierThanPending)
         assertEquals(
-            listOf("msg-1", "msg-2", "msg-3", "msg-4", "msg-5", "pending-9999"),
+            listOf("msg-1", "msg-2", recallNotice3.id, "msg-4", "msg-5", "pending-9999"),
             store.messagesFor(roomId).map { it.id },
         )
         store.applyDeleteMessage("msg-5")

@@ -970,17 +970,29 @@ fun DesktopMessageRow(
     val selfNick = effectiveRowPrefs.selfNick
     val antiRecallEnabled = effectiveRowPrefs.antiRecallEnabled
     val showAsRecalledBubble = shouldRenderAsRecalledBubble(message, antiRecallEnabled)
-    val canReEditRecalled = remember(
+    val reEditableOriginal = if (message.system) {
+        store.reEditableRecalledMessageFor(message.id)
+    } else {
+        null
+    }
+    val reEditableTarget = remember(
         message.id,
+        message.system,
         message.deleted,
         message.isSelf,
         message.senderId,
         message.content,
         message.recallInfo,
         selfUin,
+        reEditableOriginal,
     ) {
-        message.deleted && RecallInfoFormatter.canReEditRecalledMessage(message, selfUin)
+        when {
+            reEditableOriginal != null -> reEditableOriginal
+            message.deleted && RecallInfoFormatter.canReEditRecalledMessage(message, selfUin) -> message
+            else -> null
+        }
     }
+    val canReEditRecalled = reEditableTarget != null
 
     if (message.system || (message.deleted && !showAsRecalledBubble)) {
         val pillCoordsRef = remember(message.id) { arrayOfNulls<LayoutCoordinates>(1) }
@@ -1046,7 +1058,7 @@ fun DesktopMessageRow(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable { onReEditRecalled(message) }
+                            .clickable { reEditableTarget?.let(onReEditRecalled) }
                             .padding(horizontal = 2.dp),
                     )
                 }
@@ -1686,7 +1698,7 @@ fun DesktopMessageRow(
                                 .clip(CircleShape)
                                 .background(liuli.brand.copy(alpha = if (liuli.isDark) 0.18f else 0.12f))
                                 .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable { onReEditRecalled(message) }
+                                .clickable { reEditableTarget?.let(onReEditRecalled) }
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         ) {
                             Text(

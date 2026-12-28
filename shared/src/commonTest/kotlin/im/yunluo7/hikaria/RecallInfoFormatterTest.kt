@@ -208,4 +208,142 @@ class RecallInfoFormatterTest {
         val activeOwnMessage = selfText.copy(deleted = false)
         assertFalse(RecallInfoFormatter.canReEditRecalledMessage(activeOwnMessage, selfUin = 762300446L))
     }
+
+    @Test
+    fun detectsAnyMessageRecalledBySelfAccurately() {
+        val selfUin = 762300446L
+        val ownMsg = fakeMessage(
+            senderId = selfUin,
+            username = "我",
+            content = "发错啦",
+            isSelf = true,
+            deleted = false,
+        )
+
+        // JSON name(qq)
+        assertTrue(
+            RecallInfoFormatter.isRecalledBySelf(
+                ownMsg,
+                recallInfo = """{"time":1795771441354,"operator_id":"我自己(762300446)"}""",
+                selfUin = selfUin,
+            ),
+        )
+        // JSON pure qq
+        assertTrue(
+            RecallInfoFormatter.isRecalledBySelf(
+                ownMsg,
+                recallInfo = """{"time":1795771441354,"operator_id":"762300446"}""",
+                selfUin = selfUin,
+            ),
+        )
+        // Plain text
+        assertTrue(
+            RecallInfoFormatter.isRecalledBySelf(
+                ownMsg,
+                recallInfo = "你撤回了一条消息",
+                selfUin = selfUin,
+            ),
+        )
+        // Admin recalling own message -> false
+        assertFalse(
+            RecallInfoFormatter.isRecalledBySelf(
+                ownMsg,
+                recallInfo = """{"time":1795771441354,"operator_id":"管理员(999999)"}""",
+                selfUin = selfUin,
+            ),
+        )
+        // Self admin recalling another member's message -> true
+        val peerMsg = fakeMessage(
+            senderId = 123456L,
+            username = "成员",
+            content = "别人发的消息",
+            isSelf = false,
+            deleted = false,
+        )
+        assertTrue(
+            RecallInfoFormatter.isRecalledBySelf(
+                peerMsg,
+                recallInfo = """{"time":1795771441354,"operator_id":"我自己(762300446)"}""",
+                selfUin = selfUin,
+            ),
+        )
+        assertTrue(
+            RecallInfoFormatter.isRecalledBySelf(
+                peerMsg,
+                recallInfo = "你撤回了 成员 的一条消息",
+                selfUin = selfUin,
+            ),
+        )
+        // Peer recalling peer's message -> false
+        assertFalse(
+            RecallInfoFormatter.isRecalledBySelf(
+                peerMsg,
+                recallInfo = """{"time":1795771441354,"operator_id":"成员(123456)"}""",
+                selfUin = selfUin,
+            ),
+        )
+        // Null/empty recallInfo -> false
+        assertFalse(RecallInfoFormatter.isRecalledBySelf(ownMsg, recallInfo = null, selfUin = selfUin))
+        assertFalse(RecallInfoFormatter.isRecalledBySelf(ownMsg, recallInfo = "", selfUin = selfUin))
+        // System message -> false
+        assertFalse(
+            RecallInfoFormatter.isRecalledBySelf(
+                ownMsg.copy(system = true),
+                recallInfo = "你撤回了一条消息",
+                selfUin = selfUin,
+            ),
+        )
+    }
+
+    @Test
+    fun checksReEditOriginalMessageAndBuildsCleanSelfRecallNotice() {
+        val selfUin = 762300446L
+        val ownText = fakeMessage(
+            senderId = selfUin,
+            username = "我",
+            content = "撤回前原文",
+            isSelf = true,
+            deleted = false,
+        )
+        val ownImageOnly = fakeMessage(
+            senderId = selfUin,
+            username = "我",
+            content = "",
+            isSelf = true,
+            deleted = false,
+            files = listOf(MessageFile(type = "image/png", url = "https://example.com/a.png")),
+        )
+        val peerText = fakeMessage(
+            senderId = 123456L,
+            username = "成员",
+            content = "他人消息",
+            isSelf = false,
+            deleted = false,
+        )
+
+        assertTrue(RecallInfoFormatter.canReEditOriginalMessage(ownText, selfUin))
+        assertFalse(RecallInfoFormatter.canReEditOriginalMessage(ownImageOnly, selfUin))
+        assertFalse(RecallInfoFormatter.canReEditOriginalMessage(peerText, selfUin))
+        assertFalse(RecallInfoFormatter.canReEditOriginalMessage(ownText.copy(system = true), selfUin))
+
+        val ownNotice = RecallInfoFormatter.buildSelfRecallNoticeMessage(-1001L, ownText.copy(code = "{\"k\":1}"), selfUin)
+        assertTrue(ownNotice.id.startsWith("recall--1001-"))
+        assertTrue(ownNotice.system)
+        assertFalse(ownNotice.deleted)
+        assertEquals("你撤回了一条消息", ownNotice.content)
+        assertEquals(ownText.time, ownNotice.time)
+        assertTrue(ownNotice.files.isEmpty())
+        assertNull(ownNotice.code)
+        assertNull(ownNotice.replyTo)
+
+        val peerNotice = RecallInfoFormatter.buildSelfRecallNoticeMessage(-1001L, peerText, selfUin)
+        assertTrue(peerNotice.id.startsWith("recall--1001-"))
+        assertTrue(peerNotice.system)
+        assertFalse(peerNotice.deleted)
+        assertEquals("你撤回了 成员 的一条消息", peerNotice.content)
+        assertEquals(peerText.time, peerNotice.time)
+        assertTrue(peerNotice.files.isEmpty())
+        assertNull(peerNotice.code)
+        assertNull(peerNotice.replyTo)
+    }
 }

@@ -184,14 +184,18 @@ import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -746,6 +750,57 @@ fun WindowScope.ChatPane(
     }
     val transitionController = remember(room.roomId) { MessageEnterTransitionController() }
     val dissolveController = remember(room.roomId) { MessageDissolveController() }
+    val densityState = rememberUpdatedState(density.density)
+    DisposableEffect(room.roomId, dissolveController, messageFocusController) {
+        val roomDissolveJob = SupervisorJob(scope.coroutineContext[Job])
+        val roomDissolveScope = CoroutineScope(scope.coroutineContext + roomDissolveJob)
+        val unregister = store.registerMessageRemovalInterceptor(room.roomId) { targetRoomId, targetIds, commit ->
+            val matched = store.messagesFor(targetRoomId).filter { msg ->
+                targetIds.any { id -> MessageIdMatcher.isDuplicateMessageId(msg.id, id) }
+            }
+            if (matched.isEmpty()) {
+                return@registerMessageRemovalInterceptor false
+            }
+            val matchedKeys = matched.map { store.stableMessageKey(it) }.filter { it.isNotBlank() }.distinct()
+            val pendingKeys = matchedKeys.filterNot { dissolveController.isDissolving(it) }
+            if (pendingKeys.isEmpty()) {
+                return@registerMessageRemovalInterceptor matched.size >= targetIds.size
+            }
+            if (pendingKeys.none { dissolveController.hasVisibleHost(it) }) {
+                return@registerMessageRemovalInterceptor false
+            }
+            val openMenuMsgId = menuAnchorState.value?.message?.id
+            if (!openMenuMsgId.isNullOrBlank() &&
+                targetIds.any { id -> MessageIdMatcher.isDuplicateMessageId(openMenuMsgId, id) }
+            ) {
+                menuAnchorState.value = null
+                messageFocusController.endFocus()
+            }
+            roomDissolveScope.launch {
+                dissolveController.dissolveAndCommit(
+                    stableKeys = pendingKeys,
+                    density = densityState.value,
+                    beforeCapture = {
+                        if (menuAnchorState.value == null &&
+                            (messageFocusController.isActive || messageFocusController.progress > 0.01f)
+                        ) {
+                            withTimeoutOrNull(280L) {
+                                snapshotFlow {
+                                    !messageFocusController.isActive || messageFocusController.progress < 0.01f
+                                }.first { it }
+                            }
+                        }
+                    },
+                    onCommitDelete = commit,
+                )
+            }
+            true
+        }
+        onDispose {
+            unregister()
+            roomDissolveJob.cancel()
+        }
+    }
     DisposableEffect(room.roomId) {
         onDispose { transitionController.clearAll() }
     }
@@ -4159,6 +4214,7 @@ private fun ChatMessageContextMenuHost(
         },
         onRecall = { msg ->
             menuAnchorState.value = null
+            focusController?.endFocus()
             val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
             store.recallMessage(targetRoomId, msg.id)
         },
@@ -4180,8 +4236,9 @@ private fun ChatMessageContextMenuHost(
         },
         onDeletePending = { msg ->
             menuAnchorState.value = null
+            focusController?.endFocus()
             val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
-            store.deletePendingMessage(targetRoomId, msg.id)
+            store.recallMessage(targetRoomId, msg.id)
         },
         onCancelPending = { msg ->
             menuAnchorState.value = null
@@ -4331,11 +4388,12 @@ private fun ChatRoomDialogsHost(
                         pendingDeleteMessagesState.value = null
                         selectionModeState.value = false
                         selectedIdsState.value = emptySet()
+                        val targetRoomId = room.roomId
                         val ids = targets.map { it.id }.filter { it.isNotBlank() }.distinct()
                         val keys = targets.map { store.stableMessageKey(it) }.filter { it.isNotBlank() }.distinct()
                         scope.launch {
                             dissolveController.dissolveAndCommit(keys, densityPx) {
-                                store.removeMessages(room.roomId, ids)
+                                store.removeMessages(targetRoomId, ids)
                             }
                         }
                     },
