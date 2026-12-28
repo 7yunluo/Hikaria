@@ -1212,6 +1212,7 @@ class GithubActionsUpdateClient(
 
 class GithubActionsUpdateController(
     private val client: GithubActionsUpdateClient = GithubActionsUpdateClient(),
+    private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     var isChecking: Boolean by mutableStateOf(false)
         private set
@@ -1222,7 +1223,33 @@ class GithubActionsUpdateController(
     var downloadState: UpdateDownloadState by mutableStateOf(UpdateDownloadState.Idle)
         private set
 
+    val hasAvailableUpdate: Boolean
+        get() = lastResult?.status == UpdateCheckStatus.UPDATE_AVAILABLE
+
     private var activeDownloadJob: Job? = null
+
+    @Volatile
+    private var lastCompletedCheckAtMs: Long = 0L
+
+    @Volatile
+    private var lastAutoFailureAtMs: Long = 0L
+
+    fun shouldRunAutoCheck(
+        nowMillis: Long = clock(),
+        minIntervalMs: Long = DEFAULT_AUTO_CHECK_INTERVAL_MS,
+        retryIntervalMs: Long = DEFAULT_AUTO_CHECK_RETRY_INTERVAL_MS,
+    ): Boolean {
+        if (isChecking) return false
+        if (lastCompletedCheckAtMs > 0L) {
+            val elapsed = nowMillis - lastCompletedCheckAtMs
+            if (elapsed in 0L until minIntervalMs) return false
+        }
+        if (lastAutoFailureAtMs > 0L) {
+            val elapsed = nowMillis - lastAutoFailureAtMs
+            if (elapsed in 0L until retryIntervalMs) return false
+        }
+        return true
+    }
 
     suspend fun check(currentBuild: CurrentAppBuild): UpdateCheckResult {
         if (isChecking) {
@@ -1237,6 +1264,13 @@ class GithubActionsUpdateController(
         return try {
             val result = client.checkForUpdates(currentBuild)
             lastResult = result
+            val now = clock()
+            if (result.status == UpdateCheckStatus.ERROR) {
+                lastAutoFailureAtMs = now
+            } else {
+                lastCompletedCheckAtMs = now
+                lastAutoFailureAtMs = 0L
+            }
             val nextSha = result.latestRun?.headSha
             if (activeDownloadJob?.isActive != true && previousSha != null && nextSha != previousSha) {
                 downloadState = UpdateDownloadState.Idle
@@ -1245,6 +1279,41 @@ class GithubActionsUpdateController(
         } finally {
             isChecking = false
         }
+    }
+
+    suspend fun checkIfDue(
+        currentBuild: CurrentAppBuild,
+        minIntervalMs: Long = DEFAULT_AUTO_CHECK_INTERVAL_MS,
+        retryIntervalMs: Long = DEFAULT_AUTO_CHECK_RETRY_INTERVAL_MS,
+    ): UpdateCheckResult? {
+        if (!shouldRunAutoCheck(clock(), minIntervalMs, retryIntervalMs)) return null
+        val previousSha = lastResult?.latestRun?.headSha
+        isChecking = true
+        return try {
+            val result = client.checkForUpdates(currentBuild)
+            val now = clock()
+            if (result.status == UpdateCheckStatus.ERROR) {
+                lastAutoFailureAtMs = now
+            } else {
+                lastResult = result
+                lastCompletedCheckAtMs = now
+                lastAutoFailureAtMs = 0L
+                val nextSha = result.latestRun?.headSha
+                if (activeDownloadJob?.isActive != true && previousSha != null && nextSha != previousSha) {
+                    downloadState = UpdateDownloadState.Idle
+                }
+            }
+            result
+        } finally {
+            isChecking = false
+        }
+    }
+
+    companion object {
+        const val DEFAULT_AUTO_CHECK_INITIAL_DELAY_MS: Long = 3_000L
+        const val DEFAULT_AUTO_CHECK_INTERVAL_MS: Long = 6L * 60L * 60L * 1000L
+        const val DEFAULT_AUTO_CHECK_RETRY_INTERVAL_MS: Long = 15L * 60L * 1000L
+        const val DEFAULT_AUTO_CHECK_POLL_TICK_MS: Long = 15L * 60L * 1000L
     }
 
     fun startDownload(

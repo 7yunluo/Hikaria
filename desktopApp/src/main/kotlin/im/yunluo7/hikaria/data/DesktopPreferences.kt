@@ -134,6 +134,7 @@ data class AppPreferencesState(
     val customMessageSummary: String = "",
     val windowsRenderBackend: WindowsRenderBackend = WindowsRenderBackend.AUTO,
     val quoteEnabled: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
 ) {
     val effectiveComposerPlaceholder: String
         get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
@@ -294,6 +295,7 @@ class DesktopPreferences(
                     obj.optString(KEY_WINDOWS_RENDER_BACKEND, WindowsRenderBackend.AUTO.id),
                 ),
                 quoteEnabled = obj.optBoolean(KEY_QUOTE_ENABLED, false),
+                autoCheckUpdates = obj.optBoolean(KEY_AUTO_CHECK_UPDATES, true),
             )
         }.getOrElse { AppPreferencesState() }
     }
@@ -453,6 +455,7 @@ class DesktopPreferences(
         put(KEY_CUSTOM_MESSAGE_SUMMARY, BridgeJsonMapper.sanitizeCustomMessageSummary(state.customMessageSummary))
         put(KEY_WINDOWS_RENDER_BACKEND, state.windowsRenderBackend.id)
         put(KEY_QUOTE_ENABLED, state.quoteEnabled)
+        put(KEY_AUTO_CHECK_UPDATES, state.autoCheckUpdates)
     }
 
     private fun normalizeVoiceSpeed(speed: Float): Float = when {
@@ -618,5 +621,6 @@ class DesktopPreferences(
         private const val KEY_CUSTOM_MESSAGE_SUMMARY = "custom_message_summary"
         private const val KEY_WINDOWS_RENDER_BACKEND = WindowsSkikoRenderGuard.PREF_KEY_WINDOWS_RENDER_BACKEND
         private const val KEY_QUOTE_ENABLED = "quote_enabled"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
     }
 }

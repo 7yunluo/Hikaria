@@ -92,6 +92,7 @@ data class AppPreferencesState(
     val customMessageSummary: String = "",
     val useHikariaMainTitle: Boolean = false,
     val quoteEnabled: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
 ) {
     val effectiveComposerPlaceholder: String =
         composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
@@ -203,6 +204,7 @@ class AppPreferences(
         ),
         useHikariaMainTitle = globalPrefs.getBoolean(KEY_USE_HIKARIA_MAIN_TITLE, false),
         quoteEnabled = globalPrefs.getBoolean(KEY_QUOTE_ENABLED, false),
+        autoCheckUpdates = globalPrefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
     ).also { loaded ->
         synchronized(saveLock) {
             lastSavedState = loaded
@@ -255,6 +257,7 @@ class AppPreferences(
         if (prev == null || prev.dimChatWallpaperInDarkMode != state.dimChatWallpaperInDarkMode) gEdit().putBoolean(KEY_DIM_CHAT_WALLPAPER_IN_DARK_MODE, state.dimChatWallpaperInDarkMode)
         if (prev == null || prev.useHikariaMainTitle != state.useHikariaMainTitle) gEdit().putBoolean(KEY_USE_HIKARIA_MAIN_TITLE, state.useHikariaMainTitle)
         if (prev == null || prev.quoteEnabled != state.quoteEnabled) gEdit().putBoolean(KEY_QUOTE_ENABLED, state.quoteEnabled)
+        if (prev == null || prev.autoCheckUpdates != state.autoCheckUpdates) gEdit().putBoolean(KEY_AUTO_CHECK_UPDATES, state.autoCheckUpdates)
 
         val samePrefsFile = accountPrefs === globalPrefs
         var accountEditor: SharedPreferences.Editor? = if (samePrefsFile) globalEditor else null
@@ -461,5 +464,6 @@ class AppPreferences(
         private const val KEY_CUSTOM_MESSAGE_SUMMARY = "custom_message_summary"
         private const val KEY_USE_HIKARIA_MAIN_TITLE = "use_hikaria_main_title"
         private const val KEY_QUOTE_ENABLED = "quote_enabled"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
     }
 }

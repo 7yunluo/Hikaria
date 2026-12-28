@@ -72,10 +72,12 @@ import im.yunluo7.hikaria.model.QqOnlineStatus
 import im.yunluo7.hikaria.service.BridgeForegroundService
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
+import im.yunluo7.hikaria.ui.components.GlassSwitchPreference
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.SectionGroup
 import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.TitleCollapse
+import im.yunluo7.hikaria.ui.components.UPDATE_ALERT_BADGE_COLOR
 import im.yunluo7.hikaria.ui.components.ValueText
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
@@ -548,7 +550,7 @@ fun SettingsScreen(
                                 updateResult?.status == UpdateCheckStatus.UPDATE_AVAILABLE -> {
                                     UpdateStatusPill(
                                         text = "有新构建",
-                                        color = MiuixTheme.colorScheme.primary,
+                                        color = UPDATE_ALERT_BADGE_COLOR,
                                     )
                                 }
                                 updateResult?.status == UpdateCheckStatus.UP_TO_DATE ||
@@ -580,6 +582,14 @@ fun SettingsScreen(
                             triggerUpdateCheck(true)
                         }
                     },
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "自动检查更新",
+                    summary = "启动及前台运行期间定期静默检查新构建，有更新时在设置图标显示提示",
+                    startAction = { SettingIcon(MiuixIcons.Refresh) },
+                    checked = prefs.autoCheckUpdates,
+                    onCheckedChange = store::setAutoCheckUpdates,
                 )
                 GroupDivider()
                 ArrowPreference(
@@ -713,7 +723,7 @@ private fun SettingsCategoryBadge(
     }
 }
 
-private val androidUpdateController = GithubActionsUpdateController()
+internal val androidUpdateController = GithubActionsUpdateController()
 private val androidUpdateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 internal fun currentAndroidAppBuild(): CurrentAppBuild = CurrentAppBuild(

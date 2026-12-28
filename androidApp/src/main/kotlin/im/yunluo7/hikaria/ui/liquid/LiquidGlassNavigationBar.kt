@@ -47,6 +47,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
@@ -109,6 +110,8 @@ import androidx.compose.ui.util.lerp
 import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_BLUR_DP
 import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_TINT_ALPHA_DARK
 import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_TINT_ALPHA_LIGHT
+import im.yunluo7.hikaria.ui.components.UPDATE_ALERT_BADGE_COLOR
+import im.yunluo7.hikaria.ui.components.drawUpdateAlertBubble
 import im.yunluo7.hikaria.ui.components.glassFrostedRimBrush
 import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import kotlinx.coroutines.launch
@@ -285,6 +288,20 @@ internal fun rememberGravityRotatedHighlight(
     }
 }
 
+@Immutable
+internal sealed interface NavTabBadge {
+    data class Count(
+        val text: String,
+        val containerColor: Color,
+        val contentColor: Color,
+    ) : NavTabBadge
+
+    data class AlertExclamation(
+        val containerColor: Color = UPDATE_ALERT_BADGE_COLOR,
+        val contentColor: Color = Color.White,
+    ) : NavTabBadge
+}
+
 internal fun formatNavUnreadBadge(count: Int): String? = when {
     count <= 0 -> null
     count > 99 -> "99+"
@@ -309,6 +326,7 @@ internal fun LiquidGlassNavigationBar(
     badgeCount: (Int) -> Int = { 0 },
     badgeContainerColor: Color = MiuixTheme.colorScheme.primary,
     badgeContentColor: Color = MiuixTheme.colorScheme.onPrimary,
+    badgeSpec: (Int) -> NavTabBadge? = { null },
 ) {
     val layoutDirection = LocalLayoutDirection.current
     val navBarBottomPadding = bottomInsetOverride
@@ -357,6 +375,7 @@ internal fun LiquidGlassNavigationBar(
                     badgeCount = badgeCount(index),
                     badgeContainerColor = badgeContainerColor,
                     badgeContentColor = badgeContentColor,
+                    badgeSpec = badgeSpec(index),
                 )
             }
 
@@ -561,6 +580,7 @@ internal fun LiquidGlassNavigationBar(
                     badgeCount = badgeCount(index),
                     badgeContainerColor = badgeContainerColor,
                     badgeContentColor = badgeContentColor,
+                    badgeSpec = badgeSpec(index),
                 )
             }
         }
@@ -833,25 +853,33 @@ private fun TabItemContent(
     badgeCount: Int = 0,
     badgeContainerColor: Color = MiuixTheme.colorScheme.primary,
     badgeContentColor: Color = MiuixTheme.colorScheme.onPrimary,
+    badgeSpec: NavTabBadge? = null,
 ) {
-    val badgeText = formatNavUnreadBadge(badgeCount)
-    var lastNonEmptyText by remember { mutableStateOf(badgeText ?: "") }
-    if (badgeText != null && lastNonEmptyText != badgeText) {
-        lastNonEmptyText = badgeText
+    val resolvedBadge = badgeSpec ?: formatNavUnreadBadge(badgeCount)?.let {
+        NavTabBadge.Count(
+            text = it,
+            containerColor = badgeContainerColor,
+            contentColor = badgeContentColor,
+        )
+    }
+    var lastNonEmptyBadge by remember { mutableStateOf(resolvedBadge) }
+    if (resolvedBadge != null && lastNonEmptyBadge != resolvedBadge) {
+        lastNonEmptyBadge = resolvedBadge
     }
 
     val badgeScale by animateFloatAsState(
-        targetValue = if (badgeText != null) 1f else 0f,
+        targetValue = if (resolvedBadge != null) 1f else 0f,
         animationSpec = tween(durationMillis = 380, easing = TabBadgeEasing),
         label = "tabBadgeScale",
     )
 
+    val activeBadge = resolvedBadge ?: lastNonEmptyBadge
     val appFontFamily = LocalAppFontFamily.current
     val badgeTextStyle = remember(appFontFamily) {
         TabBadgeTextStyle.copy(fontFamily = appFontFamily)
     }
     val textMeasurer = rememberTextMeasurer()
-    val displayText = badgeText ?: lastNonEmptyText
+    val displayText = (activeBadge as? NavTabBadge.Count)?.text.orEmpty()
     val textLayout = remember(displayText, textMeasurer, badgeTextStyle) {
         if (displayText.isNotEmpty()) {
             textMeasurer.measure(text = displayText, style = badgeTextStyle, maxLines = 1)
@@ -888,37 +916,61 @@ private fun TabItemContent(
             }
             .drawWithContent {
                 drawContent()
-                if (badgeScale > 0.001f && textLayout != null) {
+                if (badgeScale > 0.001f && activeBadge != null) {
                     val gapPx = 1.33.dp.toPx()
                     val heightPx = 16.dp.toPx()
                     val rInnerPx = 8.dp.toPx()
                     val rOuterPx = rInnerPx + gapPx
-                    val widthPx = animatedWidthPx.coerceAtLeast(heightPx)
                     val cx = size.width / 2f + (if (vertical) 9.5.dp else 10.5.dp).toPx()
                     val cy = size.height / 2f - (if (vertical) 12.5.dp else 13.5.dp).toPx()
+                    val badgeCenter = Offset(cx, cy)
 
-                    scale(scale = badgeScale, pivot = Offset(cx, cy)) {
-                        drawRoundRect(
-                            color = Color.Black,
-                            topLeft = Offset(cx - widthPx / 2f - gapPx, cy - heightPx / 2f - gapPx),
-                            size = Size(widthPx + gapPx * 2f, heightPx + gapPx * 2f),
-                            cornerRadius = CornerRadius(rOuterPx, rOuterPx),
-                            blendMode = BlendMode.Clear,
-                        )
-                        drawRoundRect(
-                            color = badgeContainerColor,
-                            topLeft = Offset(cx - widthPx / 2f, cy - heightPx / 2f),
-                            size = Size(widthPx, heightPx),
-                            cornerRadius = CornerRadius(rInnerPx, rInnerPx),
-                        )
-                        drawText(
-                            textLayoutResult = textLayout,
-                            color = badgeContentColor,
-                            topLeft = Offset(
-                                x = cx - textLayout.size.width / 2f,
-                                y = cy - textLayout.size.height / 2f,
-                            ),
-                        )
+                    when (activeBadge) {
+                        is NavTabBadge.Count -> {
+                            if (textLayout != null) {
+                                val widthPx = animatedWidthPx.coerceAtLeast(heightPx)
+                                scale(scale = badgeScale, pivot = badgeCenter) {
+                                    drawRoundRect(
+                                        color = Color.Black,
+                                        topLeft = Offset(cx - widthPx / 2f - gapPx, cy - heightPx / 2f - gapPx),
+                                        size = Size(widthPx + gapPx * 2f, heightPx + gapPx * 2f),
+                                        cornerRadius = CornerRadius(rOuterPx, rOuterPx),
+                                        blendMode = BlendMode.Clear,
+                                    )
+                                    drawRoundRect(
+                                        color = activeBadge.containerColor,
+                                        topLeft = Offset(cx - widthPx / 2f, cy - heightPx / 2f),
+                                        size = Size(widthPx, heightPx),
+                                        cornerRadius = CornerRadius(rInnerPx, rInnerPx),
+                                    )
+                                    drawText(
+                                        textLayoutResult = textLayout,
+                                        color = activeBadge.contentColor,
+                                        topLeft = Offset(
+                                            x = cx - textLayout.size.width / 2f,
+                                            y = cy - textLayout.size.height / 2f,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        is NavTabBadge.AlertExclamation -> {
+                            scale(scale = badgeScale, pivot = badgeCenter) {
+                                drawCircle(
+                                    color = Color.Black,
+                                    radius = rOuterPx,
+                                    center = badgeCenter,
+                                    blendMode = BlendMode.Clear,
+                                )
+                                drawUpdateAlertBubble(
+                                    center = badgeCenter,
+                                    radiusPx = rInnerPx,
+                                    containerColor = activeBadge.containerColor,
+                                    contentColor = activeBadge.contentColor,
+                                )
+                            }
+                        }
                     }
                 }
             },

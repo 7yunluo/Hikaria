@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.ui.components
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.background
@@ -36,7 +37,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
@@ -49,6 +56,7 @@ import androidx.compose.ui.zIndex
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.platform.desktopUpdateController
 import im.yunluo7.hikaria.ui.dialogs.buildAccountContextMenuItems
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
@@ -82,6 +90,7 @@ fun LeftNavPinnedIsland(
     onOpenAddAccount: () -> Unit = {},
     onOpenManageAccounts: () -> Unit = {},
     onFilterSelected: () -> Unit = {},
+    hasAvailableUpdateProvider: () -> Boolean = { desktopUpdateController.hasAvailableUpdate },
     modifier: Modifier = Modifier,
 ) {
     GlassPanel(
@@ -102,6 +111,7 @@ fun LeftNavPinnedIsland(
             onOpenAddAccount = onOpenAddAccount,
             onOpenManageAccounts = onOpenManageAccounts,
             onFilterSelected = onFilterSelected,
+            hasAvailableUpdateProvider = hasAvailableUpdateProvider,
         )
     }
 }
@@ -121,6 +131,7 @@ fun BoxScope.LeftNavAutoHideOverlay(
     onOpenAddAccount: () -> Unit = {},
     onOpenManageAccounts: () -> Unit = {},
     onFilterSelected: () -> Unit = {},
+    hasAvailableUpdateProvider: () -> Boolean = { desktopUpdateController.hasAvailableUpdate },
 ) {
     if (mode != LeftNavMode.AUTO_HIDE) return
 
@@ -146,6 +157,9 @@ fun BoxScope.LeftNavAutoHideOverlay(
     }
     val hasUnread by remember(store) {
         derivedStateOf { store.totalUnreadCount() > 0 }
+    }
+    val hasAvailableUpdate by remember(hasAvailableUpdateProvider) {
+        derivedStateOf { hasAvailableUpdateProvider() }
     }
     val liuli = LocalLiuliPalette.current
 
@@ -186,6 +200,15 @@ fun BoxScope.LeftNavAutoHideOverlay(
                             .clip(LeftNavHandleBarShape)
                             .background(liuli.onGlass.copy(alpha = 0.55f)),
                     )
+                    if (hasAvailableUpdate) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(UPDATE_ALERT_BADGE_COLOR),
+                        )
+                    }
                 }
             }
         }
@@ -222,6 +245,7 @@ fun BoxScope.LeftNavAutoHideOverlay(
                     onOpenAddAccount = onOpenAddAccount,
                     onOpenManageAccounts = onOpenManageAccounts,
                     onFilterSelected = onFilterSelected,
+                    hasAvailableUpdateProvider = hasAvailableUpdateProvider,
                 )
             }
         }
@@ -241,6 +265,7 @@ private fun LeftNavColumnContent(
     onOpenAddAccount: () -> Unit,
     onOpenManageAccounts: () -> Unit,
     onFilterSelected: () -> Unit = {},
+    hasAvailableUpdateProvider: () -> Boolean = { desktopUpdateController.hasAvailableUpdate },
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
@@ -250,6 +275,9 @@ private fun LeftNavColumnContent(
     val totalUnread by remember(store) { derivedStateOf { store.totalUnreadCount() } }
     val selectedFilter by remember(store) { derivedStateOf { store.selectedFilter } }
     val reqCount by remember(store) { derivedStateOf { store.systemRequests.size } }
+    val hasAvailableUpdate by remember(hasAvailableUpdateProvider) {
+        derivedStateOf { hasAvailableUpdateProvider() }
+    }
     val chatGroups = store.chatGroups
 
     Column(
@@ -372,6 +400,7 @@ private fun LeftNavColumnContent(
             IconNavAction(
                 icon = MiuixIcons.Settings,
                 label = "设置",
+                showUpdateAlert = hasAvailableUpdate,
                 onClick = onOpenSettings,
             )
         }
@@ -435,10 +464,16 @@ private fun IconNavAction(
     icon: ImageVector,
     label: String,
     badgeCount: Int = 0,
+    showUpdateAlert: Boolean = false,
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
     var hovered by remember { mutableStateOf(false) }
+    val alertScale by animateFloatAsState(
+        targetValue = if (showUpdateAlert) 1f else 0f,
+        animationSpec = tween(durationMillis = 240),
+        label = "settingsUpdateAlertScale",
+    )
     Box(
         modifier = Modifier
             .size(42.dp)
@@ -449,13 +484,49 @@ private fun IconNavAction(
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (hovered) liuli.brand else liuli.onGlassSecondary,
-            modifier = Modifier.size(20.dp),
-        )
-        if (badgeCount > 0) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    compositingStrategy = if (alertScale > 0.001f) {
+                        CompositingStrategy.Offscreen
+                    } else {
+                        CompositingStrategy.Auto
+                    }
+                }
+                .drawWithContent {
+                    drawContent()
+                    if (alertScale > 0.001f) {
+                        val radiusPx = 7.5.dp.toPx()
+                        val gapPx = 1.33.dp.toPx()
+                        val alertCenter = Offset(
+                            x = size.width / 2f + 8.5.dp.toPx(),
+                            y = size.height / 2f - 8.5.dp.toPx(),
+                        )
+                        scale(scale = alertScale, pivot = alertCenter) {
+                            drawCircle(
+                                color = Color.Black,
+                                radius = radiusPx + gapPx,
+                                center = alertCenter,
+                                blendMode = BlendMode.Clear,
+                            )
+                            drawUpdateAlertBubble(
+                                center = alertCenter,
+                                radiusPx = radiusPx,
+                            )
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = if (showUpdateAlert) "$label（有可用更新）" else label,
+                tint = if (hovered) liuli.brand else liuli.onGlassSecondary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        if (!showUpdateAlert && badgeCount > 0) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)

@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -117,6 +118,8 @@ import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.QuoteIcon
+import im.yunluo7.hikaria.ui.components.UPDATE_ALERT_BADGE_COLOR
+import im.yunluo7.hikaria.ui.components.UpdateAlertBadge
 import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
@@ -323,6 +326,9 @@ fun SettingsDialog(
                     }
                 }
 
+                val hasAvailableUpdate by remember {
+                    derivedStateOf { desktopUpdateController.hasAvailableUpdate }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -357,6 +363,9 @@ fun SettingsDialog(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (category == SettingsCategory.ABOUT && hasAvailableUpdate) {
+                                UpdateAlertBadge(size = 16.dp)
+                            }
                         }
                     }
                 }
@@ -405,7 +414,7 @@ fun SettingsDialog(
                     SettingsCategory.NOTIFICATIONS -> NotificationSettingsTab(store)
                     SettingsCategory.FEATURES -> FeatureSettingsTab(store)
                     SettingsCategory.STORAGE -> StorageSettingsTab(store, paths)
-                    SettingsCategory.ABOUT -> AboutSettingsTab(paths)
+                    SettingsCategory.ABOUT -> AboutSettingsTab(store, paths)
                 }
                 }
                 DesktopVerticalScrollbarOverlay(scrollState = contentScrollState)
@@ -3310,7 +3319,10 @@ private fun StorageSettingsTab(
 }
 
 @Composable
-private fun AboutSettingsTab(paths: DesktopPaths?) {
+private fun AboutSettingsTab(
+    store: AppStore,
+    paths: DesktopPaths?,
+) {
     val liuli = LocalLiuliPalette.current
     val currentBuild = remember { currentDesktopAppBuild() }
     val updatesDir = remember(paths?.cacheDir) {
@@ -3361,6 +3373,14 @@ private fun AboutSettingsTab(paths: DesktopPaths?) {
     }
 
     SettingsSectionGroup("应用更新", hint = currentBuild.platform.workflowFile) {
+        SettingsSwitchRow(
+            title = "自动检查更新",
+            summary = "启动及窗口可见期间定期静默检查新构建，有更新时在设置图标显示提示",
+            icon = MiuixIcons.Refresh,
+            checked = store.prefsState.autoCheckUpdates,
+            onCheckedChange = store::setAutoCheckUpdates,
+        )
+        SettingsGroupDivider()
         DesktopUpdateCheckPanel(updatesDir = updatesDir)
     }
 
@@ -3448,7 +3468,7 @@ internal fun DesktopUpdateCheckPanel(
                         when (updateResult.status) {
                             UpdateCheckStatus.UPDATE_AVAILABLE -> DesktopEndpointPillTag(
                                 text = "有新构建",
-                                color = liuli.brand,
+                                color = UPDATE_ALERT_BADGE_COLOR,
                             )
                             UpdateCheckStatus.UP_TO_DATE, UpdateCheckStatus.CURRENT_IS_NEWER -> DesktopEndpointPillTag(
                                 text = "已是最新",

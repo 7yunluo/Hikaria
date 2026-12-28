@@ -93,6 +93,7 @@ import im.yunluo7.hikaria.data.ChatWallpaper
 import im.yunluo7.hikaria.data.DesktopAccountRegistryStore
 import im.yunluo7.hikaria.data.DesktopPreferences
 import im.yunluo7.hikaria.data.GithubActionsUpdateClient
+import im.yunluo7.hikaria.data.GithubActionsUpdateController
 import im.yunluo7.hikaria.data.MAX_RIGHT_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MAX_ROOMS_PANE_WIDTH_DP
 import im.yunluo7.hikaria.data.MAX_UI_SCALE
@@ -143,6 +144,7 @@ import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
 import im.yunluo7.hikaria.platform.WindowsWindowIntegration
 import im.yunluo7.hikaria.platform.computeEffectiveWindowMinimumSizeDp
 import im.yunluo7.hikaria.platform.currentDesktopAppBuild
+import im.yunluo7.hikaria.platform.desktopUpdateController
 import im.yunluo7.hikaria.ui.chat.ChatPane
 import im.yunluo7.hikaria.ui.chat.ComposerTextInsertRequest
 import im.yunluo7.hikaria.ui.chat.DesktopDragAndDropController
@@ -1015,6 +1017,19 @@ fun main() {
         if (pending != null && pending.first == store.accountId && pending.second != 0L) {
             pendingNotificationRoom = null
             store.openRoom(pending.second)
+        }
+    }
+
+    val autoCheckUpdates by remember(store) {
+        derivedStateOf { store.prefsState.autoCheckUpdates }
+    }
+    LaunchedEffect(autoCheckUpdates, isWindowVisible) {
+        if (!autoCheckUpdates || !isWindowVisible) return@LaunchedEffect
+        val currentBuild = currentDesktopAppBuild()
+        delay(GithubActionsUpdateController.DEFAULT_AUTO_CHECK_INITIAL_DELAY_MS)
+        while (true) {
+            desktopUpdateController.checkIfDue(currentBuild)
+            delay(GithubActionsUpdateController.DEFAULT_AUTO_CHECK_POLL_TICK_MS)
         }
     }
 

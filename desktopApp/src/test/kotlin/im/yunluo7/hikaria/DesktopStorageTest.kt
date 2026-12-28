@@ -92,6 +92,7 @@ class DesktopStorageTest {
         assertEquals("", initial.customMessageSummary)
         assertNull(initial.effectiveCustomMessageSummary)
         assertFalse(initial.quoteEnabled)
+        assertTrue(initial.autoCheckUpdates)
         assertEquals(VideoPlaybackMode.INTERNAL, initial.videoPlaybackMode)
 
         // Out-of-range values are clamped on save & load
@@ -119,6 +120,7 @@ class DesktopStorageTest {
                 customMessageSummaryEnabled = true,
                 customMessageSummary = "  [外显]\n${"x".repeat(80)}  ",
                 quoteEnabled = true,
+                autoCheckUpdates = false,
             ),
         )
         val loaded = prefs.load()
@@ -148,6 +150,7 @@ class DesktopStorageTest {
         assertEquals(60, loaded.customMessageSummary.length)
         assertEquals(loaded.customMessageSummary.trim(), loaded.effectiveCustomMessageSummary)
         assertTrue(loaded.quoteEnabled)
+        assertFalse(loaded.autoCheckUpdates)
 
         // Legacy JSON without follow_system_ui_scale infers default vs custom scale
         prefsFile.writeText("""{"ui_scale": 1.0}""")

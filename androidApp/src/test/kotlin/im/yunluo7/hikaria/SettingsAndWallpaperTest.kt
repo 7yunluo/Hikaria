@@ -215,6 +215,13 @@ class SettingsAndWallpaperTest {
         assertEquals(store.prefsState.customMessageSummary.trim(), store.prefsState.effectiveCustomMessageSummary)
         store.setCustomMessageSummaryEnabled(false)
         assertNull(store.prefsState.effectiveCustomMessageSummary)
+
+        assertTrue(AppPreferencesState().autoCheckUpdates)
+        assertTrue(store.prefsState.autoCheckUpdates)
+        store.setAutoCheckUpdates(false)
+        assertFalse(store.prefsState.autoCheckUpdates)
+        store.setAutoCheckUpdates(true)
+        assertTrue(store.prefsState.autoCheckUpdates)
     }
 
     @Test

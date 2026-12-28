@@ -87,6 +87,7 @@ import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.R
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.AppTab
+import im.yunluo7.hikaria.data.GithubActionsUpdateController
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.data.DEFAULT_TWO_PANE_LEFT_RATIO
 import im.yunluo7.hikaria.model.BridgeSessionState
@@ -113,12 +114,15 @@ import im.yunluo7.hikaria.ui.components.rememberSwipeBackState
 import im.yunluo7.hikaria.ui.components.swipeBackGesture
 import im.yunluo7.hikaria.ui.liquid.LiquidGlassNavigationBar
 import im.yunluo7.hikaria.ui.liquid.NAVIGATION_BAR_THICKNESS
+import im.yunluo7.hikaria.ui.liquid.NavTabBadge
+import im.yunluo7.hikaria.ui.liquid.formatNavUnreadBadge
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import im.yunluo7.hikaria.voice.AndroidVoiceCallHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.NavigationItem
 import top.yukonga.miuix.kmp.basic.Scaffold
@@ -1371,6 +1375,21 @@ private fun MainScreenSideEffects(
             Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
     }
+    val autoCheckUpdates by remember(store) {
+        derivedStateOf { store.prefsState.autoCheckUpdates }
+    }
+    val isAppForeground by remember(store) {
+        derivedStateOf { store.appForegroundState }
+    }
+    LaunchedEffect(autoCheckUpdates, isAppForeground) {
+        if (!autoCheckUpdates || !isAppForeground) return@LaunchedEffect
+        val currentBuild = currentAndroidAppBuild()
+        delay(GithubActionsUpdateController.DEFAULT_AUTO_CHECK_INITIAL_DELAY_MS)
+        while (true) {
+            androidUpdateController.checkIfDue(currentBuild)
+            delay(GithubActionsUpdateController.DEFAULT_AUTO_CHECK_POLL_TICK_MS)
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1430,6 +1449,9 @@ private fun MainNavBarHost(
     val notifyUnreadSessions by remember(store) {
         derivedStateOf { store.notifyUnreadSessionCount() }
     }
+    val hasAvailableUpdate by remember {
+        derivedStateOf { androidUpdateController.hasAvailableUpdate }
+    }
     val chatColors = LocalChatColors.current
     val onItemClick = remember(store, tabs) {
         { idx: Int ->
@@ -1449,6 +1471,19 @@ private fun MainNavBarHost(
         badgeCount = { index -> if (index == 0) notifyUnreadSessions else 0 },
         badgeContainerColor = chatColors.unreadBadge,
         badgeContentColor = chatColors.onUnreadBadge,
+        badgeSpec = { index ->
+            when (tabs.getOrNull(index)) {
+                AppTab.ROOMS -> formatNavUnreadBadge(notifyUnreadSessions)?.let {
+                    NavTabBadge.Count(
+                        text = it,
+                        containerColor = chatColors.unreadBadge,
+                        contentColor = chatColors.onUnreadBadge,
+                    )
+                }
+                AppTab.SETTINGS -> if (hasAvailableUpdate) NavTabBadge.AlertExclamation() else null
+                else -> null
+            }
+        },
     )
 }
 

@@ -8,6 +8,7 @@ import im.yunluo7.hikaria.data.DirectDownloadAsset
 import im.yunluo7.hikaria.data.GithubActionsArtifact
 import im.yunluo7.hikaria.data.GithubActionsRunInfo
 import im.yunluo7.hikaria.data.GithubActionsUpdateClient
+import im.yunluo7.hikaria.data.GithubActionsUpdateController
 import im.yunluo7.hikaria.data.UpdateCheckStatus
 import im.yunluo7.hikaria.data.UpdateDownloadProgress
 import im.yunluo7.hikaria.data.UpdateDownloadState
@@ -752,4 +753,160 @@ class GithubActionsUpdateClientTest {
         updatedEpochSeconds = commitEpochSeconds + 300L,
         htmlUrl = "https://github.com/7yunluo/Hikaria/actions/runs/$runId",
     )
+
+    @Test
+    fun updateControllerAutoCheckThrottlesPreservesStateOnErrorAndMatchesUpdateAvailability() = runBlocking {
+        var nowMs = 1_000_000L
+        var requestCount = 0
+        var mode = "update"
+        val validSha = "a".repeat(64)
+
+        val mockClient = OkHttpClient.Builder()
+            .addInterceptor(
+                Interceptor { chain ->
+                    val url = chain.request().url.toString()
+                    if (url.endsWith("/releases/download/nightly/build-meta-android.json")) {
+                        requestCount += 1
+                    }
+                    when {
+                        mode == "error" -> Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(503)
+                            .message("Service Unavailable")
+                            .body("""{"message":"error"}""".toResponseBody("application/json".toMediaType()))
+                            .build()
+                        url.endsWith("/releases/download/nightly/build-meta-android.json") -> {
+                            val (sha, runId, runNumber, commitEpoch) = when (mode) {
+                                "update" -> listOf("2222222222222222222222222222222222222222", 200L, 12, 1_800_000_200L)
+                                "older" -> listOf("0000000000000000000000000000000000000000", 100L, 8, 1_799_999_000L)
+                                else -> listOf("1111111111111111111111111111111111111111", 150L, 10, 1_800_000_000L)
+                            }
+                            Response.Builder()
+                                .request(chain.request())
+                                .protocol(Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(
+                                    """
+                                    {
+                                      "schemaVersion": 1,
+                                      "platform": "android",
+                                      "arch": "universal",
+                                      "versionName": "1.0.0",
+                                      "commitSha": "$sha",
+                                      "commitEpochSeconds": $commitEpoch,
+                                      "commitTitle": "build $mode",
+                                      "commitAuthor": "7Yunluo",
+                                      "runId": $runId,
+                                      "runNumber": $runNumber,
+                                      "workflowFile": "build-android.yml",
+                                      "workflowName": "Build Android APK",
+                                      "branch": "main",
+                                      "updatedEpochSeconds": $commitEpoch,
+                                      "htmlUrl": "https://github.com/7yunluo/Hikaria/actions/runs/$runId",
+                                      "assets": [
+                                        {
+                                          "name": "Hikaria-nightly-android-universal.apk",
+                                          "sizeBytes": 100,
+                                          "sha256": "$validSha",
+                                          "downloadUrl": "https://github.com/7yunluo/Hikaria/releases/download/nightly/Hikaria-nightly-android-universal.apk"
+                                        }
+                                      ]
+                                    }
+                                    """.trimIndent().toResponseBody("application/json".toMediaType()),
+                                )
+                                .build()
+                        }
+                        else -> Response.Builder()
+                            .request(chain.request())
+                            .protocol(Protocol.HTTP_1_1)
+                            .code(404)
+                            .message("Not Found")
+                            .body("{}".toResponseBody("application/json".toMediaType()))
+                            .build()
+                    }
+                },
+            )
+            .build()
+
+        val currentBuild = CurrentAppBuild(
+            versionName = "1.0.0",
+            platform = UpdatePlatform.ANDROID,
+            commitSha = "1111111111111111111111111111111111111111",
+            commitEpochSeconds = 1_800_000_000L,
+            githubRunId = 150L,
+            githubRunNumber = 10,
+            githubWorkflowFile = "build-android.yml",
+        )
+        val unknownBuild = CurrentAppBuild(
+            versionName = "1.0.0",
+            platform = UpdatePlatform.ANDROID,
+        )
+
+        // 1) Initial error leaves lastResult null, throttles retry for 15 minutes, then succeeds
+        mode = "error"
+        val errorFirstController = GithubActionsUpdateController(
+            client = GithubActionsUpdateClient(client = mockClient),
+            clock = { nowMs },
+        )
+        assertFalse(errorFirstController.hasAvailableUpdate)
+        val firstFail = errorFirstController.checkIfDue(currentBuild)
+        assertEquals(UpdateCheckStatus.ERROR, firstFail?.status)
+        assertNull(errorFirstController.lastResult)
+        assertFalse(errorFirstController.hasAvailableUpdate)
+        val countAfterFail = requestCount
+
+        nowMs += GithubActionsUpdateController.DEFAULT_AUTO_CHECK_RETRY_INTERVAL_MS - 1L
+        assertNull(errorFirstController.checkIfDue(currentBuild))
+        assertEquals(countAfterFail, requestCount)
+
+        nowMs += 1L
+        mode = "update"
+        val recovered = errorFirstController.checkIfDue(currentBuild)
+        assertEquals(UpdateCheckStatus.UPDATE_AVAILABLE, recovered?.status)
+        assertTrue(errorFirstController.hasAvailableUpdate)
+
+        // 2) Throttles for 6 hours after success, preserves UPDATE_AVAILABLE on transient error, clears on UP_TO_DATE
+        val countAfterUpdate = requestCount
+        nowMs += GithubActionsUpdateController.DEFAULT_AUTO_CHECK_INTERVAL_MS - 1L
+        assertNull(errorFirstController.checkIfDue(currentBuild))
+        assertEquals(countAfterUpdate, requestCount)
+
+        nowMs += 1L
+        mode = "error"
+        val transientError = errorFirstController.checkIfDue(currentBuild)
+        assertEquals(UpdateCheckStatus.ERROR, transientError?.status)
+        assertEquals(UpdateCheckStatus.UPDATE_AVAILABLE, errorFirstController.lastResult?.status)
+        assertTrue(errorFirstController.hasAvailableUpdate)
+
+        val countAfterTransient = requestCount
+        nowMs += GithubActionsUpdateController.DEFAULT_AUTO_CHECK_RETRY_INTERVAL_MS - 1L
+        assertNull(errorFirstController.checkIfDue(currentBuild))
+        assertEquals(countAfterTransient, requestCount)
+
+        nowMs += 1L
+        mode = "same"
+        val upToDate = errorFirstController.checkIfDue(currentBuild)
+        assertEquals(UpdateCheckStatus.UP_TO_DATE, upToDate?.status)
+        assertFalse(errorFirstController.hasAvailableUpdate)
+
+        // 3) UNKNOWN_CURRENT_BUILD and CURRENT_IS_NEWER keep hasAvailableUpdate false
+        mode = "update"
+        val statusController = GithubActionsUpdateController(
+            client = GithubActionsUpdateClient(client = mockClient),
+            clock = { nowMs },
+        )
+        val unknownRes = statusController.check(unknownBuild)
+        assertEquals(UpdateCheckStatus.UNKNOWN_CURRENT_BUILD, unknownRes.status)
+        assertFalse(statusController.hasAvailableUpdate)
+        // Manual check() reset the 6-hour interval
+        assertNull(statusController.checkIfDue(unknownBuild))
+
+        nowMs += GithubActionsUpdateController.DEFAULT_AUTO_CHECK_INTERVAL_MS
+        mode = "older"
+        val newerRes = statusController.checkIfDue(currentBuild)
+        assertEquals(UpdateCheckStatus.CURRENT_IS_NEWER, newerRes?.status)
+        assertFalse(statusController.hasAvailableUpdate)
+    }
 }
