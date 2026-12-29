@@ -427,4 +427,277 @@ class MediaCacheKeyTest {
             poisoned,
         )
     }
+
+    @Test
+    fun selectPoisonedAliasKeysPreservesPromotedOutgoingVideoAndSameMessageAliases() {
+        fun ownedPath(category: MediaCacheCategory, cacheKey: String, name: String?, mime: String, url: String): String =
+            "${category.dirName}/${MediaCacheKey.buildLocalFileName(cacheKey, name, mime, url)}"
+
+        val pendingVidKey = "pending_vid:pending-1001"
+        val pendingPosterKey = MediaCacheKey.videoPosterKeyFor(pendingVidKey)
+        val pendingVideoPath = ownedPath(MediaCacheCategory.VIDEOS, pendingVidKey, "clip.mp4", "video/mp4", "")
+        val pendingPosterPath = ownedPath(MediaCacheCategory.VIDEOS, pendingPosterKey, "poster.jpg", "image/jpeg", "")
+        val realVideoKey = "msg:-1001:srv-501:ord_0_src_aaa"
+        val realVideoRotatedKey = "msg:-1001:srv-501:ord_0_src_bbb"
+        val realPosterKey = MediaCacheKey.videoPosterKeyFor(realVideoKey)
+
+        val entries = listOf(
+            MediaCacheEntry(
+                cacheKey = pendingVidKey,
+                roomId = -1001L,
+                messageId = "pending-1001",
+                category = MediaCacheCategory.VIDEOS,
+                localPath = pendingVideoPath,
+                fileName = "clip.mp4",
+                mimeType = "video/mp4",
+                sourceUrl = "",
+                sizeBytes = 4096L,
+                createdAt = 100L,
+                lastAccessedAt = 100L,
+            ),
+            MediaCacheEntry(
+                cacheKey = pendingPosterKey,
+                roomId = -1001L,
+                messageId = "pending-1001",
+                category = MediaCacheCategory.VIDEOS,
+                localPath = pendingPosterPath,
+                fileName = "poster.jpg",
+                mimeType = "image/jpeg",
+                sourceUrl = "",
+                sizeBytes = 512L,
+                createdAt = 101L,
+                lastAccessedAt = 101L,
+            ),
+            MediaCacheEntry(
+                cacheKey = realVideoKey,
+                roomId = -1001L,
+                messageId = "srv-501",
+                category = MediaCacheCategory.VIDEOS,
+                localPath = pendingVideoPath,
+                fileName = "clip.mp4",
+                mimeType = "video/mp4",
+                sourceUrl = "https://multimedia.nt.qq.com.cn/download?appid=1415&rkey=RKEY_1&spec=0",
+                sizeBytes = 4096L,
+                createdAt = 200L,
+                lastAccessedAt = 200L,
+            ),
+            MediaCacheEntry(
+                cacheKey = realVideoRotatedKey,
+                roomId = -1001L,
+                messageId = "srv-501",
+                category = MediaCacheCategory.VIDEOS,
+                localPath = pendingVideoPath,
+                fileName = "clip.mp4",
+                mimeType = "video/mp4",
+                sourceUrl = "https://multimedia.nt.qq.com.cn/download?appid=1415&rkey=RKEY_2&spec=0",
+                sizeBytes = 4096L,
+                createdAt = 300L,
+                lastAccessedAt = 300L,
+            ),
+            MediaCacheEntry(
+                cacheKey = realPosterKey,
+                roomId = -1001L,
+                messageId = "srv-501",
+                category = MediaCacheCategory.VIDEOS,
+                localPath = pendingPosterPath,
+                fileName = "poster.jpg",
+                mimeType = "image/jpeg",
+                sourceUrl = "",
+                sizeBytes = 512L,
+                createdAt = 201L,
+                lastAccessedAt = 201L,
+            ),
+        )
+
+        val poisoned = MediaCacheKey.selectPoisonedAliasKeys(entries).toSet()
+        assertTrue(pendingVidKey in poisoned)
+        assertTrue(pendingPosterKey in poisoned)
+        assertFalse(realVideoKey in poisoned)
+        assertFalse(realVideoRotatedKey in poisoned)
+        assertFalse(realPosterKey in poisoned)
+    }
+
+    @Test
+    fun selectMatchingMessageMediaEntryResolvesUrlFidDriftAndIsolatesOtherMessages() {
+        val videoEntry = MediaCacheEntry(
+            cacheKey = "msg:-1001:srv-700:name_initial",
+            roomId = -1001L,
+            messageId = "srv-700",
+            category = MediaCacheCategory.VIDEOS,
+            localPath = "videos/abcd1234_clip.mp4",
+            fileName = "clip.mp4",
+            mimeType = "video/mp4",
+            sourceUrl = "",
+            sizeBytes = 123_456L,
+            createdAt = 100L,
+            lastAccessedAt = 100L,
+        )
+        val posterEntry = MediaCacheEntry(
+            cacheKey = MediaCacheKey.videoPosterKeyFor(videoEntry.cacheKey),
+            roomId = -1001L,
+            messageId = "srv-700",
+            category = MediaCacheCategory.VIDEOS,
+            localPath = "videos/poster_700.jpg",
+            fileName = "poster.jpg",
+            mimeType = "image/jpeg",
+            sourceUrl = "",
+            sizeBytes = 2048L,
+            createdAt = 101L,
+            lastAccessedAt = 101L,
+        )
+        val otherRoomEntry = videoEntry.copy(
+            cacheKey = "msg:-2002:srv-700:name_other",
+            roomId = -2002L,
+            localPath = "videos/other_room.mp4",
+        )
+        val otherMsgEntry = videoEntry.copy(
+            cacheKey = "msg:-1001:srv-701:name_other",
+            messageId = "srv-701",
+            localPath = "videos/other_msg.mp4",
+        )
+
+        val entries = listOf(videoEntry, posterEntry, otherRoomEntry, otherMsgEntry)
+
+        // Rotated URL + new fid for the same (roomId, messageId) still resolves to videoEntry (not poster or other msg)
+        val queriedFile = MessageFile(
+            type = "video/mp4",
+            url = "https://multimedia.nt.qq.com.cn/download?appid=1415&rkey=NEW_RKEY&spec=0",
+            name = "clip.mp4",
+            fid = "new-server-fid",
+            size = 123_456L,
+        )
+        assertEquals(
+            videoEntry,
+            MediaCacheKey.selectMatchingMessageMediaEntry(entries, -1001L, "srv-700", queriedFile),
+        )
+        assertEquals(
+            posterEntry,
+            MediaCacheKey.selectMatchingMessageVideoPosterEntry(entries, -1001L, "srv-700", queriedFile),
+        )
+
+        // Different message never matches videoEntry
+        assertNull(
+            MediaCacheKey.selectMatchingMessageMediaEntry(entries, -1001L, "srv-999", queriedFile),
+        )
+
+        // Two distinct video files in the same message: disambiguate by name/size, return null when ambiguous
+        val secondVideoSameMsg = videoEntry.copy(
+            cacheKey = "msg:-1001:srv-700:name_second",
+            localPath = "videos/efgh5678_second.mp4",
+            fileName = "second.mp4",
+            sizeBytes = 654_321L,
+        )
+        val multiEntries = listOf(videoEntry, secondVideoSameMsg)
+        assertEquals(
+            secondVideoSameMsg,
+            MediaCacheKey.selectMatchingMessageMediaEntry(
+                multiEntries,
+                -1001L,
+                "srv-700",
+                MessageFile(type = "video/mp4", url = "https://example.com/v2", name = "second.mp4"),
+            ),
+        )
+        assertNull(
+            MediaCacheKey.selectMatchingMessageMediaEntry(
+                multiEntries,
+                -1001L,
+                "srv-700",
+                MessageFile(type = "video/mp4", url = "https://example.com/unknown"),
+            ),
+        )
+    }
+
+    @Test
+    fun selectMatchingMessageMediaEntryGuardsGenericFilesAgainstCrossMatching() {
+        val videoEntry = MediaCacheEntry(
+            cacheKey = "msg:-1001:srv-710:vid",
+            roomId = -1001L,
+            messageId = "srv-710",
+            category = MediaCacheCategory.VIDEOS,
+            localPath = "videos/clip_710.mp4",
+            fileName = "clip.mp4",
+            mimeType = "video/mp4",
+            sourceUrl = "",
+            sizeBytes = 4096L,
+            createdAt = 100L,
+            lastAccessedAt = 100L,
+        )
+        val pdfEntry = MediaCacheEntry(
+            cacheKey = "msg:-1001:srv-711:pdf",
+            roomId = -1001L,
+            messageId = "srv-711",
+            category = MediaCacheCategory.FILES,
+            localPath = "files/a_711.pdf",
+            fileName = "a.pdf",
+            mimeType = "application/pdf",
+            sourceUrl = "",
+            sizeBytes = 4096L,
+            createdAt = 100L,
+            lastAccessedAt = 100L,
+        )
+
+        // Uncached generic file must NOT match a cached video in the same message (even with identical size)
+        assertNull(
+            MediaCacheKey.selectMatchingMessageMediaEntry(
+                entries = listOf(videoEntry),
+                roomId = -1001L,
+                messageId = "srv-710",
+                file = MessageFile(type = "application/pdf", url = "https://example.com/report.pdf", name = "report.pdf", size = 4096L),
+            ),
+        )
+        // Uncached generic file b.zip must NOT match cached a.pdf in the same message (same or different size)
+        assertNull(
+            MediaCacheKey.selectMatchingMessageMediaEntry(
+                entries = listOf(pdfEntry),
+                roomId = -1001L,
+                messageId = "srv-711",
+                file = MessageFile(type = "application/zip", url = "https://example.com/b.zip", name = "b.zip", size = 4096L),
+            ),
+        )
+        assertNull(
+            MediaCacheKey.selectMatchingMessageMediaEntry(
+                entries = listOf(pdfEntry),
+                roomId = -1001L,
+                messageId = "srv-711",
+                file = MessageFile(type = "application/zip", url = "https://example.com/b.zip", name = "b.zip", size = 9999L),
+            ),
+        )
+        // Video echoed with generic octet-stream MIME still matches by video extension (even if renamed) or exact name
+        assertEquals(
+            videoEntry,
+            MediaCacheKey.selectMatchingMessageMediaEntry(
+                entries = listOf(videoEntry),
+                roomId = -1001L,
+                messageId = "srv-710",
+                file = MessageFile(type = "application/octet-stream", url = "", name = "server_renamed.mp4", size = 4096L),
+            ),
+        )
+        val noExtVideoEntry = videoEntry.copy(fileName = "raw_clip_upload")
+        assertEquals(
+            noExtVideoEntry,
+            MediaCacheKey.selectMatchingMessageMediaEntry(
+                entries = listOf(noExtVideoEntry),
+                roomId = -1001L,
+                messageId = "srv-710",
+                file = MessageFile(type = "application/octet-stream", url = "", name = "raw_clip_upload"),
+            ),
+        )
+    }
+
+    @Test
+    fun isPendingCacheKeyAndVideoAttachmentHelpersWork() {
+        assertTrue(MediaCacheKey.isPendingCacheKey("pending_img:p1"))
+        assertTrue(MediaCacheKey.isPendingCacheKey("pending_voice:p1"))
+        assertTrue(MediaCacheKey.isPendingCacheKey("pending_video:p1"))
+        assertTrue(MediaCacheKey.isPendingCacheKey("pending_vid:p1"))
+        assertTrue(MediaCacheKey.isPendingCacheKey("pending_vid:p1:vposter"))
+        assertTrue(MediaCacheKey.isPendingCacheKey("pending_file:p1"))
+        assertFalse(MediaCacheKey.isPendingCacheKey("msg:-1001:m1:fid_abc"))
+
+        assertTrue(MediaCacheKey.isLikelyVideoAttachment("video/mp4", "blob"))
+        assertTrue(MediaCacheKey.isLikelyVideoAttachment("application/octet-stream", "clip.MKV"))
+        assertTrue(MediaCacheKey.isLikelyVideoAttachment("", "movie.mov"))
+        assertFalse(MediaCacheKey.isLikelyVideoAttachment("application/pdf", "report.pdf"))
+        assertFalse(MediaCacheKey.isLikelyVideoAttachment("text/plain", "index.ts"))
+    }
 }

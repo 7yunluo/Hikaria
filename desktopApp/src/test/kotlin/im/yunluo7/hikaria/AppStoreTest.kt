@@ -11,8 +11,13 @@ import im.yunluo7.hikaria.data.ChatDraft
 import im.yunluo7.hikaria.data.DesktopPreferences
 import im.yunluo7.hikaria.data.DraftReplyRef
 import im.yunluo7.hikaria.data.DraftSyncUpdateEvent
+import im.yunluo7.hikaria.data.LocalCacheStore
+import im.yunluo7.hikaria.data.MediaCacheCategory
+import im.yunluo7.hikaria.data.MediaCacheKey
+import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.data.mergeUserProfile
 import im.yunluo7.hikaria.data.shouldShowServerNotice
+import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeSessionState
@@ -3573,6 +3578,250 @@ class AppStoreTest {
             )
         } finally {
             store.close()
+        }
+    }
+
+    @Test
+    fun outgoingLocalVideoHitsCacheImmediatelyAcrossEchoUrlRkeyFidDriftAndRestart() = runBlocking {
+        val tempRoot = Files.createTempDirectory("hikaria_desktop_vid_cache_").toFile()
+        val dbFile = File(tempRoot, "cache.db")
+        val mediaDir = File(tempRoot, "media_cache").apply { mkdirs() }
+        val videoBytes = ByteArray(8192) { ((it * 17 + 5) and 0xFF).toByte() }
+        val sourceVideo = File(tempRoot, "local_trip.mp4").apply { writeBytes(videoBytes) }
+        val roomId = -202699L
+        val realMessageId = "srv-vid-echo-1001"
+        val echoedFileBlankUrl = MessageFile(
+            type = "video/mp4",
+            url = "",
+            name = "local_trip.mp4",
+            size = videoBytes.size.toLong(),
+            order = 0,
+        )
+        val echoedMessage = Message(
+            id = realMessageId,
+            roomId = roomId,
+            senderId = 10001L,
+            username = "Me",
+            content = "",
+            timestamp = "12:00",
+            time = System.currentTimeMillis() + 5_000L,
+            isSelf = true,
+            files = listOf(echoedFileBlankUrl),
+            sendStatus = SendStatus.SENT,
+        )
+
+        try {
+            val db1 = LocalCacheStore(dbFile)
+            val media1 = MediaCacheManager(mediaDir, db1)
+            val store1 = AppStore(
+                injectedCacheStore = db1,
+                injectedMediaCache = media1,
+                mainDispatcher = { it() },
+            )
+            try {
+                store1.seedStateForTest(
+                    rooms = listOf(Room(roomId = roomId, roomName = "视频测试群", utime = 1_000L)),
+                    messagesByRoom = mapOf(roomId to emptyList()),
+                    lastKnownAccount = OnlineAccountInfo(uin = 10001L, nick = "Me"),
+                )
+                store1.bridgeConnectedOverrideForTest = true
+
+                val uploadTriggered = CompletableDeferred<Unit>()
+                store1.videoChunkSender = { targetRoom, _, _, _, _ ->
+                    // Simulate immediate server echo arriving right as upload completes (even before UI loop catches up)
+                    val reconciled = store1.reconcileIncomingMessage(
+                        roomId = targetRoom,
+                        existing = store1.messagesFor(targetRoom),
+                        message = echoedMessage,
+                    )
+                    store1.seedStateForTest(
+                        rooms = store1.rooms,
+                        messagesByRoom = mapOf(targetRoom to reconciled),
+                        lastKnownAccount = OnlineAccountInfo(uin = 10001L, nick = "Me"),
+                    )
+                    uploadTriggered.complete(Unit)
+                    Result.success(Unit)
+                }
+
+                store1.sendVideoFiles(
+                    roomId = roomId,
+                    files = listOf(sourceVideo),
+                    sendOriginal = true,
+                )
+                withTimeout(5_000L) { uploadTriggered.await() }
+
+                // Disconnect bridge so any fallback network download would fail immediately
+                store1.bridgeConnectedOverrideForTest = false
+                val hitAfterEcho = store1.resolveAndCacheVideoFile(
+                    roomId = roomId,
+                    messageId = realMessageId,
+                    file = echoedFileBlankUrl,
+                )
+                assertTrue("Expected immediate local cache hit right after echo", hitAfterEcho.isSuccess)
+                assertTrue(hitAfterEcho.getOrThrow().readBytes().contentEquals(videoBytes))
+
+                // Renewed NT video URL (rkey #1) via applyRenewedUrlToMessage must keep hitting local cache
+                val rotatedUrl1 =
+                    "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=RKEY_V1"
+                store1.applyRenewedUrlToMessage(roomId, realMessageId, rotatedUrl1, fileIndex = 0)
+                val fileAfterRenew = store1.messagesFor(roomId).first { it.id == realMessageId }.files.single()
+                assertEquals(rotatedUrl1, fileAfterRenew.url)
+                val hitAfterRenew = store1.resolveAndCacheVideoFile(roomId, realMessageId, fileAfterRenew)
+                assertTrue("Expected local cache hit after applyRenewedUrlToMessage", hitAfterRenew.isSuccess)
+                assertTrue(hitAfterRenew.getOrThrow().readBytes().contentEquals(videoBytes))
+
+                // Server snapshot refresh (applySetMessages) with rotated rkey #2 + newly assigned fid
+                val fileAfterSetMessages = echoedFileBlankUrl.copy(
+                    url = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=RKEY_V2",
+                    fid = "srv-fid-after-refresh-2",
+                )
+                store1.applySetMessages(roomId, listOf(echoedMessage.copy(files = listOf(fileAfterSetMessages))))
+                val hitAfterSetMessages = store1.resolveAndCacheVideoFile(roomId, realMessageId, fileAfterSetMessages)
+                assertTrue("Expected local cache hit after applySetMessages rkey/fid drift", hitAfterSetMessages.isSuccess)
+                assertTrue(hitAfterSetMessages.getOrThrow().readBytes().contentEquals(videoBytes))
+
+                // Wait for async SQLite persistence before simulating restart
+                val targetKey = MediaCacheKey.forMessageFile(roomId, realMessageId, fileAfterSetMessages)
+                awaitCondition(timeoutMs = 3_000L) { db1.getMediaEntry(targetKey) != null }
+            } finally {
+                store1.close()
+                media1.close()
+                db1.close()
+            }
+
+            // Cold restart with fresh LocalCacheStore + MediaCacheManager + AppStore and yet another rkey rotation
+            val db2 = LocalCacheStore(dbFile)
+            val media2 = MediaCacheManager(mediaDir, db2)
+            val store2 = AppStore(
+                injectedCacheStore = db2,
+                injectedMediaCache = media2,
+                mainDispatcher = { it() },
+            )
+            try {
+                val fileAfterRestart = echoedFileBlankUrl.copy(
+                    url = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=RKEY_V3_RESTART",
+                    fid = "srv-fid-after-restart-3",
+                )
+                val hitAfterRestart = store2.resolveAndCacheVideoFile(roomId, realMessageId, fileAfterRestart)
+                assertTrue("Expected local cache hit after cold restart + rkey/fid drift", hitAfterRestart.isSuccess)
+                assertTrue(hitAfterRestart.getOrThrow().readBytes().contentEquals(videoBytes))
+            } finally {
+                store2.close()
+                media2.close()
+                db2.close()
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun outgoingVideoGenericMimeEchoAndCachedDiskPosterHitWithoutRemoteResolve() = runBlocking {
+        val tempRoot = Files.createTempDirectory("hikaria_desktop_vid_poster_").toFile()
+        val dbFile = File(tempRoot, "cache.db")
+        val mediaDir = File(tempRoot, "media_cache").apply { mkdirs() }
+        val videoBytes = ByteArray(4096) { ((it * 13) and 0xFF).toByte() }
+        val sourceVideo = File(tempRoot, "raw_original.mp4").apply { writeBytes(videoBytes) }
+        val roomId = -202698L
+        val realMessageId = "srv-vid-generic-2002"
+
+        val db = LocalCacheStore(dbFile)
+        val media = MediaCacheManager(mediaDir, db)
+        val store = AppStore(
+            injectedCacheStore = db,
+            injectedMediaCache = media,
+            mainDispatcher = { it() },
+        )
+        try {
+            store.seedStateForTest(
+                rooms = listOf(Room(roomId = roomId, roomName = "原视频群", utime = 1_000L)),
+                messagesByRoom = mapOf(roomId to emptyList()),
+                lastKnownAccount = OnlineAccountInfo(uin = 10001L, nick = "Me"),
+            )
+            store.bridgeConnectedOverrideForTest = true
+
+            // Bridge echoes original video with generic application/octet-stream MIME and blank URL
+            val echoedGenericFile = MessageFile(
+                type = "application/octet-stream",
+                url = "",
+                name = "raw_original.mp4",
+                size = videoBytes.size.toLong(),
+                order = 0,
+            )
+            val echoedMessage = Message(
+                id = realMessageId,
+                roomId = roomId,
+                senderId = 10001L,
+                username = "Me",
+                content = "",
+                timestamp = "12:05",
+                time = System.currentTimeMillis() + 5_000L,
+                isSelf = true,
+                files = listOf(echoedGenericFile),
+                sendStatus = SendStatus.SENT,
+            )
+
+            val uploaded = CompletableDeferred<Unit>()
+            store.videoChunkSender = { targetRoom, _, _, _, _ ->
+                store.reconcileIncomingMessage(targetRoom, store.messagesFor(targetRoom), echoedMessage)
+                uploaded.complete(Unit)
+                Result.success(Unit)
+            }
+            store.sendVideoFiles(roomId = roomId, files = listOf(sourceVideo), sendOriginal = true)
+            withTimeout(5_000L) { uploaded.await() }
+
+            store.bridgeConnectedOverrideForTest = false
+            val hit = store.resolveAndCacheVideoFile(roomId, realMessageId, echoedGenericFile)
+            assertTrue("Expected cache hit even when echoed MIME is application/octet-stream", hit.isSuccess)
+            assertTrue(hit.getOrThrow().readBytes().contentEquals(videoBytes))
+
+            // Verify DesktopVideoPosterManager loads cached :vposter from disk WITHOUT invoking resolveUrl
+            val jpegBytes = java.io.ByteArrayOutputStream().use { out ->
+                val img = java.awt.image.BufferedImage(4, 4, java.awt.image.BufferedImage.TYPE_INT_RGB)
+                javax.imageio.ImageIO.write(img, "jpg", out)
+                out.toByteArray()
+            }
+            val posterVideoFile = MessageFile(
+                type = "video/mp4",
+                url = "",
+                name = "poster_cached.mp4",
+                order = 0,
+            )
+            val posterRoomId = -202697L
+            val posterMsgId = "srv-poster-disk-3003"
+            val initialVideoKey = MediaCacheKey.forMessageFile(posterRoomId, posterMsgId, posterVideoFile)
+            assertNotNull(
+                media.putBytes(
+                    cacheKey = MediaCacheKey.videoPosterKeyFor(initialVideoKey),
+                    roomId = posterRoomId,
+                    messageId = posterMsgId,
+                    category = MediaCacheCategory.VIDEOS,
+                    bytes = jpegBytes,
+                    suggestedName = "poster.jpg",
+                    mimeType = "image/jpeg",
+                ),
+            )
+            var resolveUrlCalled = false
+            val rotatedPosterVideoFile = posterVideoFile.copy(
+                url = "https://multimedia.nt.qq.com.cn/download?appid=1415&rkey=POSTER_ROTATED&spec=0",
+            )
+            val loadedPoster = DesktopVideoPosterManager.loadOrExtractPoster(
+                mediaCache = media,
+                roomId = posterRoomId,
+                messageId = posterMsgId,
+                file = rotatedPosterVideoFile,
+                resolveUrl = {
+                    resolveUrlCalled = true
+                    "https://example.com/should-not-be-called.mp4"
+                },
+            )
+            assertNotNull("Expected DesktopVideoPosterManager to load cached :vposter from disk", loadedPoster)
+            assertFalse("resolveUrl must not be called when disk poster is cached", resolveUrlCalled)
+        } finally {
+            store.close()
+            media.close()
+            db.close()
+            tempRoot.deleteRecursively()
         }
     }
 }

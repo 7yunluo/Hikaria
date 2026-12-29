@@ -33,6 +33,7 @@ import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.model.UserProfile
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.protocol.CloudHistoryFetchMode
+import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.ReactionChoice
 import im.yunluo7.hikaria.ui.components.AvatarRefreshState
 import im.yunluo7.hikaria.ui.liquid.formatNavUnreadBadge
@@ -3302,6 +3303,158 @@ class AppStoreTest {
             )
         } finally {
             store.close()
+        }
+    }
+
+    @Test
+    fun matchIncomingFileForVideoEchoHandlesVideoMimeGenericFallbackAndAmbiguity() {
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            val roomId = -98241021L
+            fun msgWith(vararg files: MessageFile): Message = Message(
+                id = "srv-match-1",
+                roomId = roomId,
+                senderId = 10001L,
+                username = "Me",
+                content = "",
+                timestamp = "12:00",
+                time = 10_000L,
+                isSelf = true,
+                files = files.toList(),
+            )
+
+            // Prefers explicit video/* file
+            val vidFile = MessageFile(type = "video/mp4", url = "", name = "renamed.mp4")
+            val otherFile = MessageFile(type = "application/pdf", url = "", name = "doc.pdf")
+            assertEquals(vidFile, store.matchIncomingFileForVideoEcho(msgWith(otherFile, vidFile), "local.mp4"))
+
+            // Matches generic application/octet-stream echo by exact filename
+            val genericSameName = MessageFile(type = "application/octet-stream", url = "", name = "CLIP_RAW")
+            assertEquals(
+                genericSameName,
+                store.matchIncomingFileForVideoEcho(msgWith(genericSameName), "clip_raw"),
+            )
+
+            // Matches generic application/octet-stream echo with video extension even when server renames it
+            val genericRenamedMp4 = MessageFile(type = "application/octet-stream", url = "", name = "md5_renamed.mp4")
+            assertEquals(
+                genericRenamedMp4,
+                store.matchIncomingFileForVideoEcho(msgWith(otherFile, genericRenamedMp4), "original_name.mp4"),
+            )
+
+            // Rejects ambiguous multi-file non-video message and image-only message
+            val docA = MessageFile(type = "application/pdf", url = "", name = "a.pdf")
+            val docB = MessageFile(type = "application/zip", url = "", name = "b.zip")
+            assertNull(store.matchIncomingFileForVideoEcho(msgWith(docA, docB), "video.mp4"))
+            val imgOnly = MessageFile(type = "image/jpeg", url = "https://example.com/a.jpg", name = "a.jpg")
+            assertNull(store.matchIncomingFileForVideoEcho(msgWith(imgOnly), "video.mp4"))
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun outgoingVideoUsesUnifiedPendingVideoPrefixAndPreservesVisualMetaAcrossEchoAndUrlRenewal() = runBlocking {
+        val tempFile = Files.createTempFile("hikaria_android_vid_echo_", ".mp4").toFile().apply {
+            writeBytes(ByteArray(3072) { ((it * 7) and 0xFF).toByte() })
+        }
+        val store = AppStore(mainDispatcher = { it() })
+        try {
+            val roomId = -98241099L
+            val pendingId = "pending-video-unified-1"
+            val realMsgId = "srv-android-vid-505"
+            val uploadCalled = CompletableDeferred<Unit>()
+            store.seedStateForTest(
+                rooms = listOf(Room(roomId = roomId, roomName = "Android视频群", utime = 1_000L)),
+                messagesByRoom = mapOf(roomId to emptyList()),
+                lastKnownAccount = OnlineAccountInfo(uin = 10001L, nick = "Me"),
+            )
+            store.videoTaskPreparer = { task, _, _ ->
+                Result.success(
+                    PreparedOutgoingVideo(
+                        file = tempFile,
+                        mimeType = "video/mp4",
+                        fileName = task.displayName,
+                        width = 1080,
+                        height = 1920,
+                        durationMs = 6_000L,
+                        posterFile = null,
+                        wasCompressed = true,
+                        cleanupTempFiles = emptyList(),
+                    ),
+                )
+            }
+            store.videoChunkSender = { _, _, _, _, _, _, _, _, _ ->
+                uploadCalled.complete(Unit)
+                Result.success(Unit)
+            }
+
+            store.enqueueAndProcessVideoTasks(
+                roomId = roomId,
+                tasks = listOf(
+                    AppStore.PendingVideoTask(
+                        pendingId = pendingId,
+                        uri = null,
+                        uriString = tempFile.toURI().toString(),
+                        displayName = tempFile.name,
+                        mimeType = "video/mp4",
+                        declaredSize = tempFile.length(),
+                        width = 1080,
+                        height = 1920,
+                        durationMs = 6_000L,
+                    ),
+                ),
+                sendOriginal = false,
+            )
+            withTimeout(5_000L) { uploadCalled.await() }
+
+            // Unified "pending_video:" prefix must be populated (not legacy "pending_vid:")
+            val pendingMeta = MediaVisualMetaCache.get("pending_video:$pendingId", null)
+            assertNotNull("Expected MediaVisualMetaCache populated under unified pending_video: prefix", pendingMeta)
+            assertEquals(1080, pendingMeta!!.width)
+            assertEquals(1920, pendingMeta.height)
+
+            // Reconcile server echo with blank URL & missing dimensions
+            val echoedFile = MessageFile(
+                type = "video/mp4",
+                url = "",
+                name = tempFile.name,
+                size = tempFile.length(),
+                order = 0,
+            )
+            val echoedMsg = Message(
+                id = realMsgId,
+                roomId = roomId,
+                senderId = 10001L,
+                username = "Me",
+                content = "",
+                timestamp = "12:10",
+                time = System.currentTimeMillis() + 5_000L,
+                isSelf = true,
+                files = listOf(echoedFile),
+                sendStatus = SendStatus.SENT,
+            )
+            val reconciled = store.reconcileIncomingMessage(roomId, store.messagesFor(roomId), echoedMsg)
+            store.seedStateForTest(
+                rooms = store.rooms,
+                messagesByRoom = mapOf(roomId to reconciled),
+                lastKnownAccount = OnlineAccountInfo(uin = 10001L, nick = "Me"),
+            )
+            val settled = store.messagesFor(roomId).single { it.id == realMsgId }
+            assertEquals(1080, settled.files.single().width)
+            assertEquals(1920, settled.files.single().height)
+            assertEquals(6, settled.files.single().durationSec)
+
+            // Applying a renewed NT video URL updates the message and bumps cacheRevision
+            val revBefore = store.cacheRevision
+            val renewedUrl =
+                "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=ANDROID_RKEY_1"
+            store.applyRenewedUrlToMessage(roomId, realMsgId, renewedUrl, fileIndex = 0)
+            assertEquals(renewedUrl, store.messagesFor(roomId).single { it.id == realMsgId }.files.single().url)
+            assertTrue(store.cacheRevision > revBefore)
+        } finally {
+            store.close()
+            tempFile.delete()
         }
     }
 }

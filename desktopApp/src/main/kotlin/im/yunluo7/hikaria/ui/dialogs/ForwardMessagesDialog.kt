@@ -443,8 +443,13 @@ fun ForwardMessagesDialog(
                 onRevealVideoInFolder = { msg ->
                     menuAnchor = null
                     val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
-                    val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstVid)
-                    val cached = mediaCache?.getCachedOriginalFile(key, firstVid.url, touchAccess = false)
+                    val cached = mediaCache?.getCachedFileForMessageFile(
+                        roomId = msg.roomId,
+                        messageId = msg.id,
+                        file = firstVid,
+                        resolvedUrl = firstVid.url,
+                        touchAccess = false,
+                    )
                     if (cached != null && cached.exists()) {
                         DesktopPlatform.openDirectoryInFileManager(cached)
                     } else {
@@ -456,8 +461,13 @@ fun ForwardMessagesDialog(
                     if (firstVid == null) {
                         false
                     } else {
-                        val key = MediaCacheKey.forMessageFile(msg.roomId, msg.id, firstVid)
-                        mediaCache?.getCachedOriginalFile(key, firstVid.url, touchAccess = false)?.exists() == true
+                        mediaCache?.getCachedFileForMessageFile(
+                            roomId = msg.roomId,
+                            messageId = msg.id,
+                            file = firstVid,
+                            resolvedUrl = firstVid.url,
+                            touchAccess = false,
+                        )?.exists() == true
                     }
                 },
                 onForward = { msg ->

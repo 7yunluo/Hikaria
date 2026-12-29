@@ -538,7 +538,7 @@ internal fun SenderMessagesSubScreen(
                                             store.resolveFileDownloadUrl(effRoomId, msg.id, file, onResolved)
                                         },
                                         isFileCached = { file ->
-                                            store.mediaCache?.isCached(MediaCacheKey.forMessageFile(effRoomId, msg.id, file)) == true
+                                            store.mediaCache?.peekCachedFileForMessageFile(effRoomId, msg.id, file) != null
                                         },
                                         onToggleVoice = { voiceFile ->
                                             val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(
@@ -647,9 +647,30 @@ internal fun SenderMessagesSubScreen(
                                             if (file.isVideo) {
                                                 val isLocalVideo = file.url.startsWith("file://", ignoreCase = true) ||
                                                     file.url.startsWith("content://", ignoreCase = true)
-                                                val videoCacheKey = MediaCacheKey.forMessageFile(effRoomId, msg.id, file)
-                                                if (isLocalVideo || store.mediaCache?.isCached(videoCacheKey) == true) {
+                                                val hasHttpUrl = file.url.startsWith("http://", ignoreCase = true) ||
+                                                    file.url.startsWith("https://", ignoreCase = true)
+                                                val mediaMgr = store.mediaCache
+                                                if (isLocalVideo || (hasHttpUrl && mediaMgr?.peekCachedFileForMessageFile(effRoomId, msg.id, file) != null)) {
                                                     activeVideo = Triple(msg, file, file.url)
+                                                } else if (mediaMgr != null) {
+                                                    scope.launch {
+                                                        val cachedOnDisk = withContext(Dispatchers.IO) {
+                                                            mediaMgr.getCachedFileForMessageFile(
+                                                                roomId = effRoomId,
+                                                                messageId = msg.id,
+                                                                file = file,
+                                                                resolvedUrl = file.url,
+                                                                touchAccess = false,
+                                                            )
+                                                        }
+                                                        if (cachedOnDisk != null) {
+                                                            activeVideo = Triple(msg, file, file.url)
+                                                        } else {
+                                                            store.resolveFileDownloadUrl(effRoomId, msg.id, file) { resolvedUrl ->
+                                                                activeVideo = Triple(msg, file, resolvedUrl)
+                                                            }
+                                                        }
+                                                    }
                                                 } else {
                                                     store.resolveFileDownloadUrl(effRoomId, msg.id, file) { resolvedUrl ->
                                                         activeVideo = Triple(msg, file, resolvedUrl)

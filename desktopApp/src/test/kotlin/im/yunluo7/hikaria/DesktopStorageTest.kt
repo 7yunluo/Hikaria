@@ -13,6 +13,7 @@ import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_HEIGHT_DP
 import im.yunluo7.hikaria.data.MIN_EMOJI_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheEntry
+import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
 import im.yunluo7.hikaria.data.VideoPlaybackMode
 import im.yunluo7.hikaria.data.sanitizeEmojiPanelHeightDp
@@ -675,6 +676,248 @@ class DesktopStorageTest {
             assertEquals("d2-only", store.findFirstMessageIdInRangeLocal(roomId, day2Start, day2End))
             assertNull(store.findFirstMessageIdInRangeLocal(roomId, day1End + 1L, day2Start - 1L))
         } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun outgoingVideoCacheSurvivesUrlRkeyFidDriftAndRestartPersistence() {
+        val dbFile = File(tempFolder.root, "data/outgoing_video_persist.db")
+        val cacheRoot = File(tempFolder.root, "cache_outgoing_video").apply { mkdirs() }
+        val videoBytes = ByteArray(4096) { ((it * 31) and 0xFF).toByte() }
+        val posterBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4)
+        val sourceVideo = File(tempFolder.root, "local_clip.mp4").apply { writeBytes(videoBytes) }
+        val roomId = -202601L
+        val realMessageId = "srv-video-8848"
+        val pendingVideoKey = "pending_video:pending-local-1"
+        val pendingPosterKey = MediaCacheKey.videoPosterKeyFor(pendingVideoKey)
+
+        // Echo arrives with blank URL and no fid (e.g. original/file upload or pre-resolved NT video)
+        val echoedFile = MessageFile(
+            type = "video/mp4",
+            url = "",
+            name = "local_clip.mp4",
+            size = videoBytes.size.toLong(),
+            order = 0,
+        )
+        val initialRealKey = MediaCacheKey.forMessageFile(roomId, realMessageId, echoedFile)
+        val initialPosterKey = MediaCacheKey.videoPosterKeyFor(initialRealKey)
+
+        val store1 = LocalCacheStore(dbFile)
+        val mgr1 = MediaCacheManager(cacheRootDir = cacheRoot, store = store1)
+        try {
+            val cachedVideo = mgr1.putFile(
+                cacheKey = pendingVideoKey,
+                roomId = roomId,
+                messageId = "pending-local-1",
+                category = MediaCacheCategory.VIDEOS,
+                sourceFile = sourceVideo,
+                suggestedName = "local_clip.mp4",
+                mimeType = "video/mp4",
+            )
+            assertTrue(cachedVideo.exists())
+            assertNotNull(
+                mgr1.putBytes(
+                    cacheKey = pendingPosterKey,
+                    roomId = roomId,
+                    messageId = "pending-local-1",
+                    category = MediaCacheCategory.VIDEOS,
+                    bytes = posterBytes,
+                    suggestedName = "poster.jpg",
+                    mimeType = "image/jpeg",
+                ),
+            )
+
+            // Synchronous in-memory fast-path alias leaves zero race window and removes pending_* keys
+            assertTrue(mgr1.aliasCachedEntryInMemory(pendingVideoKey, initialRealKey, roomId, realMessageId, echoedFile.url))
+            assertTrue(mgr1.aliasCachedEntryInMemory(pendingPosterKey, initialPosterKey, roomId, realMessageId, ""))
+            assertFalse(mgr1.isCached(pendingVideoKey))
+            assertFalse(mgr1.isCached(pendingPosterKey))
+            assertTrue(mgr1.isCached(initialRealKey))
+            assertTrue(mgr1.isCached(initialPosterKey))
+
+            // Later URL resolution / rkey rotation / fid update still hits cached local video & poster
+            val rotatedUrlFile = echoedFile.copy(
+                url = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=ROTATED_1",
+                fid = "server-fid-after-refresh",
+            )
+            val rotatedKey = MediaCacheKey.forMessageFile(roomId, realMessageId, rotatedUrlFile)
+            assertNotEquals(initialRealKey, rotatedKey)
+
+            val resolvedVideo = mgr1.getCachedFileForMessageFile(
+                roomId = roomId,
+                messageId = realMessageId,
+                file = rotatedUrlFile,
+                resolvedUrl = rotatedUrlFile.url,
+                touchAccess = true,
+            )
+            assertNotNull(resolvedVideo)
+            assertTrue(resolvedVideo!!.readBytes().contentEquals(videoBytes))
+            assertTrue(mgr1.isCached(rotatedKey))
+
+            val resolvedPoster = mgr1.getCachedPosterForMessageVideo(
+                roomId = roomId,
+                messageId = realMessageId,
+                file = rotatedUrlFile,
+                touchAccess = true,
+            )
+            assertNotNull(resolvedPoster)
+            assertTrue(resolvedPoster!!.readBytes().contentEquals(posterBytes))
+
+            // Wait briefly for async SQLite upsert before simulating app restart
+            val deadline = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < deadline &&
+                (store1.getMediaEntry(rotatedKey) == null || store1.getMediaEntry(pendingVideoKey) != null)
+            ) {
+                Thread.sleep(15L)
+            }
+            assertNotNull(store1.getMediaEntry(rotatedKey))
+            assertNull(store1.getMediaEntry(pendingVideoKey))
+        } finally {
+            mgr1.close()
+            store1.close()
+        }
+
+        // Reopen fresh LocalCacheStore + MediaCacheManager (simulating cold app restart) with another rkey rotation
+        val store2 = LocalCacheStore(dbFile)
+        val mgr2 = MediaCacheManager(cacheRootDir = cacheRoot, store = store2)
+        try {
+            val restartedFile = MessageFile(
+                type = "video/mp4",
+                url = "https://multimedia.nt.qq.com.cn/download?appid=1415&format=origin&orgfmt=t264&spec=0&rkey=ROTATED_AFTER_RESTART",
+                name = "local_clip.mp4",
+                size = videoBytes.size.toLong(),
+                order = 0,
+            )
+            val hitAfterRestart = mgr2.getCachedFileForMessageFile(
+                roomId = roomId,
+                messageId = realMessageId,
+                file = restartedFile,
+                resolvedUrl = restartedFile.url,
+                touchAccess = true,
+            )
+            assertNotNull(hitAfterRestart)
+            assertTrue(hitAfterRestart!!.readBytes().contentEquals(videoBytes))
+
+            val posterAfterRestart = mgr2.getCachedPosterForMessageVideo(
+                roomId = roomId,
+                messageId = realMessageId,
+                file = restartedFile,
+                touchAccess = false,
+            )
+            assertNotNull(posterAfterRestart)
+            assertTrue(posterAfterRestart!!.readBytes().contentEquals(posterBytes))
+
+            // Legacy Android-style "pending_vid:" prefix is also moved cleanly on alias
+            val legacyPendingKey = "pending_vid:legacy-1"
+            val legacyTargetKey = "msg:$roomId:srv-legacy:ord_0"
+            assertNotNull(
+                mgr2.putBytes(
+                    cacheKey = legacyPendingKey,
+                    roomId = roomId,
+                    messageId = "legacy-1",
+                    category = MediaCacheCategory.VIDEOS,
+                    bytes = byteArrayOf(7, 8, 9),
+                    suggestedName = "legacy.mp4",
+                    mimeType = "video/mp4",
+                ),
+            )
+            assertTrue(mgr2.aliasCachedEntry(legacyPendingKey, legacyTargetKey, roomId, "srv-legacy", ""))
+            assertFalse(mgr2.isCached(legacyPendingKey))
+            assertNotNull(mgr2.getCachedFile(legacyTargetKey, touchAccess = false))
+        } finally {
+            mgr2.close()
+            store2.close()
+        }
+    }
+
+    @Test
+    fun duplicatePrivateMessageIdLookupDoesNotShortCircuitOnUnrelatedExactEntries() {
+        fun encodePrivateMessageId(peerId: Long, seq: Long, random: Long, timeSec: Long, flag: Int = 1): String {
+            val buf = java.nio.ByteBuffer.allocate(17)
+            buf.putInt(peerId.toInt())
+            buf.putInt(seq.toInt())
+            buf.putInt(random.toInt())
+            buf.putInt(timeSec.toInt())
+            buf.put(flag.toByte())
+            return java.util.Base64.getEncoder().encodeToString(buf.array())
+        }
+
+        val dbFile = File(tempFolder.root, "data/dup_id_video.db")
+        val cacheRoot = File(tempFolder.root, "cache_dup_id_video").apply { mkdirs() }
+        val roomId = 104857601L
+        val msgIdA = encodePrivateMessageId(peerId = roomId, seq = 42L, random = 9999L, timeSec = 1_770_000_000L)
+        val msgIdB = encodePrivateMessageId(peerId = roomId, seq = 42L, random = 9999L, timeSec = 1_770_000_002L)
+        assertNotEquals(msgIdA, msgIdB)
+
+        val videoBytes = ByteArray(2048) { (it and 0xFF).toByte() }
+        val posterBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 9, 8, 7)
+        val videoFileA = MessageFile(type = "video/mp4", url = "", name = "dm_clip.mp4", size = videoBytes.size.toLong())
+        val videoFileB = videoFileA.copy(
+            url = "https://multimedia.nt.qq.com.cn/download?appid=1413&rkey=DUP_RKEY&spec=0",
+        )
+        val videoKeyA = MediaCacheKey.forMessageFile(roomId, msgIdA, videoFileA)
+        val posterKeyA = MediaCacheKey.videoPosterKeyFor(videoKeyA)
+
+        val store = LocalCacheStore(dbFile)
+        val mgr = MediaCacheManager(cacheRootDir = cacheRoot, store = store)
+        try {
+            assertNotNull(
+                mgr.putBytes(
+                    cacheKey = videoKeyA,
+                    roomId = roomId,
+                    messageId = msgIdA,
+                    category = MediaCacheCategory.VIDEOS,
+                    bytes = videoBytes,
+                    suggestedName = "dm_clip.mp4",
+                    mimeType = "video/mp4",
+                ),
+            )
+            assertNotNull(
+                mgr.putBytes(
+                    cacheKey = posterKeyA,
+                    roomId = roomId,
+                    messageId = msgIdA,
+                    category = MediaCacheCategory.VIDEOS,
+                    bytes = posterBytes,
+                    suggestedName = "dm_clip_poster.jpg",
+                    mimeType = "image/jpeg",
+                ),
+            )
+            // Put an unrelated non-video entry under msgIdB so messageToCacheKeys[roomId to msgIdB] is non-empty
+            assertNotNull(
+                mgr.putBytes(
+                    cacheKey = "msg:$roomId:$msgIdB:img_0",
+                    roomId = roomId,
+                    messageId = msgIdB,
+                    category = MediaCacheCategory.PHOTOS,
+                    bytes = byteArrayOf(1, 2, 3, 4),
+                    suggestedName = "sidecar.jpg",
+                    mimeType = "image/jpeg",
+                ),
+            )
+
+            // Must NOT short-circuit on msgIdB's exact entries; must fall back to duplicate msgIdA and hit cache
+            val hitVideo = mgr.getCachedFileForMessageFile(
+                roomId = roomId,
+                messageId = msgIdB,
+                file = videoFileB,
+                resolvedUrl = videoFileB.url,
+                touchAccess = true,
+            )
+            assertNotNull(hitVideo)
+            assertTrue(hitVideo!!.readBytes().contentEquals(videoBytes))
+
+            val hitPoster = mgr.getCachedPosterForMessageVideo(
+                roomId = roomId,
+                messageId = msgIdB,
+                file = videoFileB,
+                touchAccess = true,
+            )
+            assertNotNull(hitPoster)
+            assertTrue(hitPoster!!.readBytes().contentEquals(posterBytes))
+        } finally {
+            mgr.close()
             store.close()
         }
     }

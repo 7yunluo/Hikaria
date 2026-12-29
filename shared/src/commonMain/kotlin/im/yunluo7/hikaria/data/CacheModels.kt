@@ -6,6 +6,7 @@ package im.yunluo7.hikaria.data
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
+import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -676,13 +677,58 @@ object MediaCacheKey {
                 continue
             }
 
-            val owner = group.firstOrNull { matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
+            val nonPendingGroup = group.filterNot { isPendingCacheKey(it.cacheKey) }
+            val owner = nonPendingGroup.firstOrNull { matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
+                ?: group.firstOrNull { matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
                 ?: group.minWith(compareBy<MediaCacheEntry>({ it.createdAt }, { it.cacheKey }))
+            if (isPendingCacheKey(owner.cacheKey) && nonPendingGroup.isNotEmpty()) {
+                for (entry in group) {
+                    if (isPendingCacheKey(entry.cacheKey)) {
+                        markPoisoned(entry)
+                    }
+                }
+                val promotedOwner = nonPendingGroup.minWith(compareBy<MediaCacheEntry>({ it.createdAt }, { it.cacheKey }))
+                val promotedIsImage = promotedOwner.category == MediaCacheCategory.PHOTOS ||
+                    promotedOwner.category == MediaCacheCategory.STICKERS
+                for (entry in nonPendingGroup) {
+                    if (entry === promotedOwner) continue
+                    val sameMessage = entry.roomId == promotedOwner.roomId &&
+                        entry.messageId.isNotBlank() &&
+                        (entry.messageId == promotedOwner.messageId ||
+                            MessageIdMatcher.isDuplicateMessageId(entry.messageId, promotedOwner.messageId))
+                    if (sameMessage && entry.category == promotedOwner.category) continue
+                    if (entry.category != promotedOwner.category) {
+                        markPoisoned(entry)
+                    } else if (!promotedIsImage) {
+                        val cleanOwner = promotedOwner.sourceUrl.trim()
+                        val cleanEntry = entry.sourceUrl.trim()
+                        val sameExactUrl = (cleanOwner.isEmpty() && cleanEntry.isEmpty()) ||
+                            (cleanOwner.isNotEmpty() && cleanOwner == cleanEntry)
+                        if (!sameExactUrl) {
+                            markPoisoned(entry)
+                        }
+                    } else if (!isSafeImageAliasPair(promotedOwner.sourceUrl, entry.sourceUrl)) {
+                        markPoisoned(entry)
+                    }
+                }
+                continue
+            }
             val ownerIsImage = owner.category == MediaCacheCategory.PHOTOS ||
                 owner.category == MediaCacheCategory.STICKERS
 
             for (entry in group) {
                 if (entry === owner) continue
+                if (isPendingCacheKey(entry.cacheKey)) {
+                    markPoisoned(entry)
+                    continue
+                }
+                val sameMessage = entry.roomId == owner.roomId &&
+                    entry.messageId.isNotBlank() &&
+                    (entry.messageId == owner.messageId ||
+                        MessageIdMatcher.isDuplicateMessageId(entry.messageId, owner.messageId))
+                if (sameMessage && entry.category == owner.category) {
+                    continue
+                }
                 if (entry.category != owner.category) {
                     markPoisoned(entry)
                     continue
@@ -701,6 +747,149 @@ object MediaCacheKey {
             }
         }
         return poisoned.toList()
+    }
+
+    private val VIDEO_FILE_EXTENSIONS = setOf(
+        "mp4",
+        "m4v",
+        "mov",
+        "mkv",
+        "webm",
+        "3gp",
+        "avi",
+        "flv",
+        "wmv",
+        "mpeg",
+        "mpg",
+        "ogv",
+    )
+
+    fun isLikelyVideoFileName(fileName: String?): Boolean {
+        val ext = fileName?.trim()?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        return ext.isNotEmpty() && ext in VIDEO_FILE_EXTENSIONS
+    }
+
+    fun isLikelyVideoAttachment(mimeType: String?, fileName: String?): Boolean {
+        val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        return cleanMime.startsWith("video/") || isLikelyVideoFileName(fileName)
+    }
+
+    fun isPendingCacheKey(cacheKey: String): Boolean =
+        cacheKey.startsWith("pending_img:") ||
+            cacheKey.startsWith("pending_voice:") ||
+            cacheKey.startsWith("pending_video:") ||
+            cacheKey.startsWith("pending_vid:") ||
+            cacheKey.startsWith("pending_file:")
+
+    fun selectMatchingMessageMediaEntry(
+        entries: Collection<MediaCacheEntry>,
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+    ): MediaCacheEntry? {
+        if (roomId == 0L || messageId.isBlank() || entries.isEmpty() || file.isImage) return null
+        val cleanName = file.name?.trim()?.takeIf { it.isNotEmpty() }
+        val expectedSize = file.size?.takeIf { it > 0L }
+        val fileLooksLikeVideo = file.isVideo || isLikelyVideoFileName(cleanName)
+        val candidates = ArrayList<MediaCacheEntry>(4)
+        for (entry in entries) {
+            if (entry.roomId != roomId) continue
+            if (entry.messageId != messageId &&
+                (entry.messageId.isBlank() || !MessageIdMatcher.isDuplicateMessageId(entry.messageId, messageId))
+            ) {
+                continue
+            }
+            if (entry.sizeBytes <= 0L || entry.localPath.isBlank()) continue
+            if (entry.cacheKey.endsWith(":thumb720") || entry.cacheKey.endsWith(":vposter")) continue
+            val entryCleanName = entry.fileName.trim()
+            val exactNameMatch = cleanName != null && entryCleanName.equals(cleanName, ignoreCase = true)
+            val categoryCompatible = when {
+                file.isVideo -> entry.category == MediaCacheCategory.VIDEOS ||
+                    (entry.category == MediaCacheCategory.FILES &&
+                        (entry.mimeType.startsWith("video/", ignoreCase = true) ||
+                            isLikelyVideoFileName(entryCleanName) ||
+                            exactNameMatch))
+                file.isAudio -> entry.category == MediaCacheCategory.VOICE
+                else -> entry.category == MediaCacheCategory.FILES ||
+                    (entry.category == MediaCacheCategory.VIDEOS &&
+                        (fileLooksLikeVideo ||
+                            exactNameMatch ||
+                            (expectedSize != null && entry.sizeBytes == expectedSize &&
+                                (cleanName == null || entryCleanName.isEmpty()))))
+            }
+            if (categoryCompatible) {
+                candidates.add(entry)
+            }
+        }
+        if (candidates.isEmpty()) return null
+
+        fun pickUnambiguous(list: List<MediaCacheEntry>): MediaCacheEntry? {
+            if (list.isEmpty()) return null
+            val firstPath = list[0].localPath
+            for (i in 1 until list.size) {
+                if (list[i].localPath != firstPath) return null
+            }
+            return list.maxWithOrNull(
+                compareBy<MediaCacheEntry>(
+                    { !isPendingCacheKey(it.cacheKey) },
+                    { it.lastAccessedAt },
+                    { it.createdAt },
+                ),
+            )
+        }
+
+        if (cleanName != null) {
+            val byName = candidates.filter { it.fileName.trim().equals(cleanName, ignoreCase = true) }
+            if (expectedSize != null) {
+                pickUnambiguous(byName.filter { it.sizeBytes == expectedSize })?.let { return it }
+            }
+            pickUnambiguous(byName)?.let { return it }
+        }
+        val nameCompatibleCandidates = if (fileLooksLikeVideo || file.isAudio) {
+            candidates
+        } else {
+            candidates.filter { entry ->
+                val entryName = entry.fileName.trim()
+                cleanName == null || entryName.isEmpty() || entryName.equals(cleanName, ignoreCase = true)
+            }
+        }
+        if (expectedSize != null) {
+            pickUnambiguous(nameCompatibleCandidates.filter { it.sizeBytes == expectedSize })?.let { return it }
+        }
+        return pickUnambiguous(nameCompatibleCandidates)
+    }
+
+    fun selectMatchingMessageVideoPosterEntry(
+        entries: Collection<MediaCacheEntry>,
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+    ): MediaCacheEntry? {
+        if (roomId == 0L || messageId.isBlank() || entries.isEmpty() || !file.isVideo) return null
+        val candidates = ArrayList<MediaCacheEntry>(2)
+        for (entry in entries) {
+            if (entry.roomId != roomId) continue
+            if (entry.messageId != messageId &&
+                (entry.messageId.isBlank() || !MessageIdMatcher.isDuplicateMessageId(entry.messageId, messageId))
+            ) {
+                continue
+            }
+            if (entry.sizeBytes <= 0L || entry.localPath.isBlank()) continue
+            if (!entry.cacheKey.endsWith(":vposter")) continue
+            candidates.add(entry)
+        }
+        if (candidates.isEmpty()) return null
+        val firstPath = candidates[0].localPath
+        for (i in 1 until candidates.size) {
+            if (candidates[i].localPath != firstPath) return null
+        }
+        return candidates.maxWithOrNull(
+            compareBy<MediaCacheEntry>(
+                { !isPendingCacheKey(it.cacheKey) },
+                { it.lastAccessedAt },
+                { it.createdAt },
+            ),
+        )
     }
 
     fun forUrl(url: String): String =

@@ -59,6 +59,8 @@ import io.socket.emitter.Emitter
 import io.socket.engineio.client.EngineIOException
 import io.socket.engineio.client.transports.Polling
 import io.socket.engineio.client.transports.WebSocket
+import io.socket.thread.EventThread
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.currentCoroutineContext
@@ -67,6 +69,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
@@ -75,16 +79,19 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class BridgeSocketEndpoint(
     val origin: String,
@@ -188,10 +195,14 @@ class BridgeClient(
 
     private fun buildUploadHttpClient(noProxy: Boolean): OkHttpClient = baseHttpClient.newBuilder()
         .apply { if (noProxy) proxy(Proxy.NO_PROXY) }
+        .retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(180, TimeUnit.SECONDS)
         .build()
+
+    internal fun uploadRetryOnConnectionFailureForTest(): Boolean =
+        uploadHttpClient.retryOnConnectionFailure || localUploadHttpClient.retryOnConnectionFailure
 
     // Strict-FIFO single-lane dispatcher offloading heavy Socket.IO JSON parsing off Engine.IO's EventThread
     // without allocating dedicated per-instance OS threads or breaking event ordering guarantees.
@@ -291,9 +302,23 @@ class BridgeClient(
     @Volatile
     private var supportsMessageReactionUsers: Boolean = false
 
+    @Volatile
+    private var authenticated: Boolean = false
+
+    private val connectionEpoch = AtomicLong(0L)
+
+    internal var volatileEmitExecutorForTest: ((Runnable) -> Unit)? = null
+    internal var volatileEmitHookForTest: ((Socket, String, Array<out Any?>) -> Unit)? = null
+    internal var socketConnectedOverrideForTest: ((Socket) -> Boolean)? = null
+
+    private fun isSocketConnected(s: Socket): Boolean =
+        socketConnectedOverrideForTest?.invoke(s) ?: s.connected()
+
     val currentBaseUrl: String get() = baseUrl
     val currentSelfUin: Long get() = selfUin
-    val isConnected: Boolean get() = socket?.connected() == true
+    val isConnected: Boolean get() = socket?.let(::isSocketConnected) == true
+    val isAuthenticated: Boolean get() = authenticated && isConnected
+    val currentConnectionEpoch: Long get() = connectionEpoch.get()
     val hasActiveSocket: Boolean get() = socket != null
     val supportsStickerSync: Boolean get() = stickerSync && isConnected
     val supportsDraftSync: Boolean get() = draftSync && isConnected
@@ -301,6 +326,94 @@ class BridgeClient(
     val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
     val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
     val supportsMessageReactionUsersCapability: Boolean get() = supportsMessageReactionUsers && isConnected
+
+    internal fun setSocketAuthStateForTest(targetSocket: Socket?, isAuthed: Boolean) {
+        socket = targetSocket
+        authenticated = isAuthed
+        if (isAuthed) {
+            connectionEpoch.incrementAndGet()
+        }
+    }
+
+    /**
+     * Emits a non-idempotent event ONLY if the socket is still the active authenticated session
+     * on Socket.IO's own [EventThread]. Because [EventThread.exec] executes [Socket.emit]
+     * synchronously when already on EventThread while `s.connected() == true`, the packet can
+     * never silently land in `Socket.sendBuffer` and replay after a future reconnect.
+     */
+    private fun emitVolatileIfAuthenticated(
+        event: String,
+        vararg args: Any?,
+        expectedSocket: Socket? = null,
+        onBeforeEmit: (() -> Unit)? = null,
+        onRejected: (() -> Unit)? = null,
+    ): Boolean {
+        val s = expectedSocket ?: socket ?: return false
+        val gen = sessionGeneration.get()
+        val epoch = connectionEpoch.get()
+        if (socket !== s || !authenticated || !isSocketConnected(s)) return false
+        val executor = volatileEmitExecutorForTest ?: EventThread::exec
+        executor.invoke(
+            Runnable {
+                if (
+                    socket === s &&
+                    sessionGeneration.get() == gen &&
+                    connectionEpoch.get() == epoch &&
+                    authenticated &&
+                    isSocketConnected(s)
+                ) {
+                    onBeforeEmit?.invoke()
+                    val hook = volatileEmitHookForTest
+                    if (hook != null) {
+                        hook.invoke(s, event, args)
+                    } else {
+                        s.emit(event, *args)
+                    }
+                } else {
+                    onRejected?.invoke()
+                }
+            },
+        )
+        return true
+    }
+
+    private suspend fun emitVolatileIfAuthenticatedSuspend(
+        event: String,
+        vararg args: Any?,
+        expectedSocket: Socket? = null,
+        onBeforeEmit: (() -> Unit)? = null,
+    ): Boolean {
+        val s = expectedSocket ?: socket ?: return false
+        val gen = sessionGeneration.get()
+        val epoch = connectionEpoch.get()
+        if (socket !== s || !authenticated || !isSocketConnected(s)) return false
+        val executor = volatileEmitExecutorForTest ?: EventThread::exec
+        return suspendCancellableCoroutine { cont ->
+            executor.invoke(
+                Runnable {
+                    if (!cont.isActive) return@Runnable
+                    if (
+                        socket === s &&
+                        sessionGeneration.get() == gen &&
+                        connectionEpoch.get() == epoch &&
+                        authenticated &&
+                        isSocketConnected(s)
+                    ) {
+                        onBeforeEmit?.invoke()
+                        val hook = volatileEmitHookForTest
+                        if (hook != null) {
+                            hook.invoke(s, event, args)
+                        } else {
+                            s.emit(event, *args)
+                        }
+                        if (cont.isActive) cont.resume(true)
+                    } else {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                },
+            )
+        }
+    }
 
     fun reconnectIfDisconnected() {
         val current = socket ?: return
@@ -382,6 +495,7 @@ class BridgeClient(
         val current = socket
         val listener = reconnectAttemptListener
         sessionGeneration.incrementAndGet()
+        authenticated = false
         socket = null
         reconnectAttemptListener = null
         selfUin = 0L
@@ -412,22 +526,26 @@ class BridgeClient(
 
         s.on(Socket.EVENT_CONNECT) {
             if (socket !== s || sessionGeneration.get() != gen) return@on
+            authenticated = false
             dispatchInbound(s, gen) { callbacks.onSocketConnected() }
         }
 
         s.on(Socket.EVENT_CONNECT_ERROR) { args ->
             if (socket !== s || sessionGeneration.get() != gen) return@on
+            authenticated = false
             val reason = formatConnectError(args.firstOrNull())
             dispatchInbound(s, gen) { callbacks.onConnectionError(reason) }
         }
 
         s.on(Socket.EVENT_DISCONNECT) {
             if (socket !== s || sessionGeneration.get() != gen) return@on
+            authenticated = false
             dispatchInbound(s, gen) { callbacks.onDisconnected() }
         }
 
         s.on("requireAuth") { args ->
             if (socket !== s || sessionGeneration.get() != gen) return@on
+            authenticated = false
             val salt = args.getOrNull(0)?.toString().orEmpty()
             val verObj = args.getOrNull(1) as? JSONObject
             val nextBridgeVersion = verObj?.optString("version", "").orEmpty()
@@ -455,6 +573,8 @@ class BridgeClient(
 
         s.on("authSucceed") { args ->
             if (socket !== s || sessionGeneration.get() != gen) return@on
+            authenticated = true
+            connectionEpoch.incrementAndGet()
             val cap = args.firstOrNull() as? JSONObject
             val nextSearchCursor = cap?.optBoolean("searchCursor", false) == true
             val nextHistoryCursor = cap?.optBoolean("historyCursor", false) == true
@@ -915,8 +1035,9 @@ class BridgeClient(
         beforeId: String? = null,
         afterTime: Long? = null,
         afterId: String? = null,
+        timeoutMs: Long = 20_000L,
     ): Result<List<Message>> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        val s = socket?.takeIf { authenticated && it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val options = JSONObject().apply {
             if (beforeTime != null && !beforeId.isNullOrBlank()) {
                 put(
@@ -936,7 +1057,7 @@ class BridgeClient(
                 )
             }
         }
-        val ackArgs = withTimeoutOrNull(20_000L) {
+        val ackArgs = withTimeoutOrNull(timeoutMs.coerceAtLeast(1_000L)) {
             suspendCancellableCoroutine<Array<Any?>> { cont ->
                 s.emit(
                     "fetchMessages",
@@ -1007,16 +1128,15 @@ class BridgeClient(
         content: String,
         replyTo: Message?,
         atMentions: List<AtMention> = emptyList(),
+        onRejected: (() -> Unit)? = null,
     ): Boolean {
-        val s = socket?.takeIf { it.connected() } ?: return false
         val payload = BridgeJsonMapper.buildSendMessagePayload(
             roomId = roomId,
             content = content,
             replyTo = replyTo,
             atMentions = atMentions,
         )
-        s.emit("sendMessage", payload)
-        return true
+        return emitVolatileIfAuthenticated("sendMessage", payload, onRejected = onRejected)
     }
 
     suspend fun sendImageMessage(
@@ -1030,6 +1150,7 @@ class BridgeClient(
         imageSummary: String? = null,
         original: Boolean = false,
         onFileHashReady: ((String) -> Unit)? = null,
+        onHttpPostStarted: (() -> Unit)? = null,
     ): Result<Unit> = sendMediaViaHttp(
         roomId = roomId,
         bytes = imageBytes,
@@ -1041,6 +1162,7 @@ class BridgeClient(
         imageSummary = imageSummary,
         original = original,
         onFileHashReady = onFileHashReady,
+        onHttpPostStarted = onHttpPostStarted,
         tooLargeMessage = if (sticker) "表情过大，无法发送" else "图片过大，无法发送",
         timeoutMessage = if (sticker) "获取表情上传 Token 超时" else "获取图片上传 Token 超时",
     )
@@ -1051,6 +1173,7 @@ class BridgeClient(
         mimeType: String,
         replyTo: Message?,
         onFileHashReady: ((String) -> Unit)? = null,
+        onHttpPostStarted: (() -> Unit)? = null,
     ): Result<Unit> = sendMediaViaHttp(
         roomId = roomId,
         bytes = audioBytes,
@@ -1062,6 +1185,7 @@ class BridgeClient(
         imageSummary = null,
         original = false,
         onFileHashReady = onFileHashReady,
+        onHttpPostStarted = onHttpPostStarted,
         tooLargeMessage = "语音过大，无法发送",
         timeoutMessage = "获取语音上传 Token 超时",
     )
@@ -1077,10 +1201,11 @@ class BridgeClient(
         imageSummary: String? = null,
         original: Boolean = false,
         onFileHashReady: ((String) -> Unit)? = null,
+        onHttpPostStarted: (() -> Unit)? = null,
         tooLargeMessage: String,
         timeoutMessage: String,
     ): Result<Unit> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        val s = socket?.takeIf { authenticated && it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val token = withTimeoutOrNull(10_000L) {
             suspendCancellableCoroutine<String?> { cont ->
                 s.emit(
@@ -1093,7 +1218,8 @@ class BridgeClient(
         }?.takeIf { it.isNotBlank() } ?: return Result.failure(IllegalStateException(timeoutMessage))
 
         return withContext(Dispatchers.IO) {
-            runCatching {
+            try {
+                currentCoroutineContext().ensureActive()
                 onFileHashReady?.let { callback ->
                     callback(BridgeJsonMapper.sha256LowerHex(bytes))
                 }
@@ -1119,26 +1245,53 @@ class BridgeClient(
                     .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
                     .build()
                 val activeUpload = if (BridgeHealthClient.isLocalAddress(baseUrl)) localUploadHttpClient else uploadHttpClient
-                activeUpload.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        val msg = if (response.code == 413) tooLargeMessage else "HTTP ${response.code}"
+                currentCoroutineContext().ensureActive()
+                val call = activeUpload.newCall(request)
+                onHttpPostStarted?.invoke()
+                val response = suspendCancellableCoroutine<Response> { cont ->
+                    cont.invokeOnCancellation { call.cancel() }
+                    call.enqueue(
+                        object : Callback {
+                            override fun onFailure(call: Call, e: IOException) {
+                                if (cont.isActive) cont.resumeWithException(e)
+                            }
+
+                            override fun onResponse(call: Call, response: Response) {
+                                if (cont.isActive) {
+                                    cont.resume(response)
+                                } else {
+                                    response.close()
+                                }
+                            }
+                        },
+                    )
+                }
+                response.use { res ->
+                    if (!res.isSuccessful) {
+                        val msg = if (res.code == 413) tooLargeMessage else "HTTP ${res.code}"
                         throw IllegalStateException(msg)
                     }
                 }
+                Result.success(Unit)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
             }
         }
     }
 
     private suspend fun waitForSocketConnected(maxWaitMs: Long = 15_000L): Socket? {
-        socket?.takeIf { it.connected() }?.let { return it }
+        socket?.takeIf { authenticated && it.connected() }?.let { return it }
         if (socket == null) return null
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
             val current = socket ?: return null
-            if (current.connected()) return current
+            if (authenticated && current.connected()) return current
             delay(250L)
         }
-        return socket?.takeIf { it.connected() }
+        return socket?.takeIf { authenticated && it.connected() }
     }
 
     private suspend fun requestUploadInit(
@@ -1316,12 +1469,14 @@ class BridgeClient(
         videoHeight: Int? = null,
         videoDurationSec: Int? = null,
         onCacheHit: (() -> Unit)? = null,
+        onSendMessageDispatched: (() -> Unit)? = null,
         onProgress: (Float) -> Unit,
     ): Result<Unit> {
         val totalSize = file.length()
         val fileHash = uploadFileToBridge(fileName, file, onProgress, onCacheHit).getOrElse {
             return Result.failure(it)
         }
+        currentCoroutineContext().ensureActive()
         val activeSocket = waitForSocketConnected(10_000L)
             ?: return Result.failure(IllegalStateException("Bifröst 连接已断开"))
         val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
@@ -1336,7 +1491,15 @@ class BridgeClient(
             videoDurationSec = videoDurationSec,
         )
         onFileHashReady?.invoke(fileHash)
-        activeSocket.emit("sendMessage", payload)
+        val emitted = emitVolatileIfAuthenticatedSuspend(
+            "sendMessage",
+            payload,
+            expectedSocket = activeSocket,
+            onBeforeEmit = onSendMessageDispatched,
+        )
+        if (!emitted) {
+            return Result.failure(IllegalStateException("Bifröst 连接已断开"))
+        }
         return Result.success(Unit)
     }
 
@@ -1357,7 +1520,6 @@ class BridgeClient(
         videoHeight: Int? = null,
         videoDurationSec: Int? = null,
     ): Boolean {
-        val s = socket?.takeIf { it.connected() } ?: return false
         val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
         val payload = BridgeJsonMapper.buildSendMessagePayload(
             roomId = targetRoomId,
@@ -1369,8 +1531,7 @@ class BridgeClient(
             videoHeight = videoHeight,
             videoDurationSec = videoDurationSec,
         )
-        s.emit("sendMessage", payload)
-        return true
+        return emitVolatileIfAuthenticated("sendMessage", payload)
     }
 
     private suspend fun uploadBytesToBridge(
@@ -1379,7 +1540,7 @@ class BridgeClient(
         onProgress: (Float) -> Unit,
         onCacheHit: (() -> Unit)? = null,
     ): Result<String> {
-        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        val s = socket?.takeIf { authenticated && it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         val totalSize = fileBytes.size.toLong()
         val fileHash = withContext(Dispatchers.Default) { BridgeJsonMapper.sha256LowerHex(fileBytes) }
         val chunkSize = 512 * 1024
@@ -1417,7 +1578,8 @@ class BridgeClient(
                     }
                     var uploaded = false
                     for (attempt in 0..2) {
-                        val activeSocket = socket?.takeIf { it.connected() }
+                        currentCoroutineContext().ensureActive()
+                        val activeSocket = socket?.takeIf { authenticated && it.connected() }
                             ?: return Result.failure(IllegalStateException("上传中断：Bifröst 连接已断开"))
                         val ackOk = withTimeoutOrNull(20_000L) {
                             suspendCancellableCoroutine<Boolean> { cont ->
@@ -1464,13 +1626,16 @@ class BridgeClient(
         videoHeight: Int? = null,
         videoDurationSec: Int? = null,
         onCacheHit: (() -> Unit)? = null,
+        onSendMessageDispatched: (() -> Unit)? = null,
         onProgress: (Float) -> Unit,
     ): Result<Unit> {
         val totalSize = fileBytes.size.toLong()
         val fileHash = uploadBytesToBridge(fileName, fileBytes, onProgress, onCacheHit).getOrElse {
             return Result.failure(it)
         }
-        val activeSocket = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 连接已断开"))
+        currentCoroutineContext().ensureActive()
+        val activeSocket = socket?.takeIf { authenticated && it.connected() }
+            ?: return Result.failure(IllegalStateException("Bifröst 连接已断开"))
         val effectiveMime = mimeType.ifBlank { "application/octet-stream" }
         val payload = BridgeJsonMapper.buildSendMessagePayload(
             roomId = roomId,
@@ -1483,7 +1648,15 @@ class BridgeClient(
             videoDurationSec = videoDurationSec,
         )
         onFileHashReady?.invoke(fileHash)
-        activeSocket.emit("sendMessage", payload)
+        val emitted = emitVolatileIfAuthenticatedSuspend(
+            "sendMessage",
+            payload,
+            expectedSocket = activeSocket,
+            onBeforeEmit = onSendMessageDispatched,
+        )
+        if (!emitted) {
+            return Result.failure(IllegalStateException("Bifröst 连接已断开"))
+        }
         return Result.success(Unit)
     }
 
@@ -1787,8 +1960,8 @@ class BridgeClient(
         stickerUrl: String,
         replyTo: Message?,
         imageSummary: String? = null,
+        onRejected: (() -> Unit)? = null,
     ): Boolean {
-        val s = socket?.takeIf { it.connected() } ?: return false
         val inferredMime = QqImageUrlPolicy.inferImageMimeFromUrl(stickerUrl, fallback = "image/png")
         val payload = BridgeJsonMapper.buildSendMessagePayload(
             roomId = roomId,
@@ -1798,8 +1971,7 @@ class BridgeClient(
             sticker = true,
             imageSummary = imageSummary,
         )
-        s.emit("sendMessage", payload)
-        return true
+        return emitVolatileIfAuthenticated("sendMessage", payload, onRejected = onRejected)
     }
 
     fun reportRead(messageId: String) {
@@ -2262,7 +2434,6 @@ class BridgeClient(
         messageType: String? = null,
         imageSummary: String? = null,
     ): Boolean {
-        val s = socket?.takeIf { it.connected() } ?: return false
         val payload = BridgeJsonMapper.buildForwardCopyPayload(
             roomId = targetRoomId,
             content = content,
@@ -2271,8 +2442,7 @@ class BridgeClient(
             messageType = messageType,
             imageSummary = imageSummary,
         )
-        s.emit("sendMessage", payload)
-        return true
+        return emitVolatileIfAuthenticated("sendMessage", payload)
     }
 
     fun sendForwardCopy(
@@ -2295,11 +2465,10 @@ class BridgeClient(
         roomId: Long,
         message: Message,
         imageSummary: String? = null,
+        onRejected: (() -> Unit)? = null,
     ): Boolean {
-        val s = socket?.takeIf { it.connected() } ?: return false
         val payload = BridgeJsonMapper.buildPlusOnePayload(roomId, message, imageSummary = imageSummary)
-        s.emit("sendMessage", payload)
-        return true
+        return emitVolatileIfAuthenticated("sendMessage", payload, onRejected = onRejected)
     }
 
     suspend fun resolveUnreadTargetMessageId(roomId: Long, unreadCount: Int): String? {

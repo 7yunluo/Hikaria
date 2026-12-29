@@ -256,8 +256,22 @@ fun VideoPlayerDialog(
         }
     }
 
+    var loadedMediaIdentity by remember { mutableStateOf<String?>(null) }
+
     // Load cached poster and download video locally if needed
     LaunchedEffect(videoUrl, roomId, messageId, file?.fid, file?.order, file?.url) {
+        val currentIdentity = if (roomId != 0L && messageId.isNotBlank() && file != null) {
+            "$roomId:$messageId:${file.order ?: -1}:${file.name.orEmpty()}"
+        } else {
+            videoUrl
+        }
+        if (loadedMediaIdentity == currentIdentity &&
+            activeUri?.scheme.equals("file", ignoreCase = true) &&
+            localVideoFile?.let { f -> withContext(Dispatchers.IO) { f.exists() && f.length() > 0L } } == true
+        ) {
+            return@LaunchedEffect
+        }
+
         val resolvedLocal = if (videoUrl.startsWith("file://", ignoreCase = true)) {
             withContext(Dispatchers.IO) {
                 Uri.parse(videoUrl).path?.let(::File)?.takeIf { it.exists() }?.let { f -> f to f.length() }
@@ -284,6 +298,50 @@ fun VideoPlayerDialog(
         durationMs = ((file?.durationSec ?: 0) * 1000L).coerceAtLeast(0L)
         videoWidth = file?.width ?: 0
         videoHeight = file?.height ?: 0
+
+        if (!isLocalUri && mediaCache != null && file != null) {
+            val cacheKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+            val cachedWithSize = withContext(Dispatchers.IO) {
+                mediaCache.getCachedFileForMessageFile(
+                    roomId = roomId,
+                    messageId = messageId,
+                    file = file,
+                    resolvedUrl = videoUrl,
+                    touchAccess = true,
+                )?.let { it to it.length() }
+            }
+            if (cachedWithSize != null) {
+                val (cached, cachedSize) = cachedWithSize
+                localVideoFile = cached
+                localVideoSizeBytes = cachedSize
+                activeUri = Uri.fromFile(cached)
+                loadedMediaIdentity = currentIdentity
+                loadingText = null
+                if (posterFile == null) {
+                    val existingPoster = withContext(Dispatchers.IO) {
+                        VideoPosterManager.getCachedPosterIfPresent(roomId, messageId, file, mediaCache)
+                    }
+                    val posterMeta = existingPoster ?: withContext(Dispatchers.IO) {
+                        VideoPosterManager.extractAndCacheFromLocalFile(
+                            file = cached,
+                            videoCacheKey = cacheKey,
+                            roomId = roomId,
+                            messageId = messageId,
+                            mediaCache = mediaCache,
+                            sourceUrl = videoUrl,
+                        )
+                    }
+                    if (posterMeta != null) {
+                        if (posterMeta.posterFile != null) posterFile = posterMeta.posterFile
+                        if (videoWidth <= 0 && posterMeta.width > 0) videoWidth = posterMeta.width
+                        if (videoHeight <= 0 && posterMeta.height > 0) videoHeight = posterMeta.height
+                        if (durationMs <= 0L && posterMeta.durationMs > 0L) durationMs = posterMeta.durationMs
+                    }
+                }
+                return@LaunchedEffect
+            }
+        }
+
         if (file != null && posterFile == null) {
             val posterMeta = VideoPosterManager.ensurePoster(
                 context = context,
@@ -303,24 +361,35 @@ fun VideoPlayerDialog(
 
         if (isLocalUri || mediaCache == null || file == null) {
             activeUri = Uri.parse(videoUrl)
+            loadedMediaIdentity = currentIdentity
             loadingText = if (isLocalUri) null else "正在缓冲视频…"
             return@LaunchedEffect
         }
 
         val cacheKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
-        val cachedWithSize = withContext(Dispatchers.IO) {
-            mediaCache.getCachedFile(cacheKey, touchAccess = true)?.let { it to it.length() }
-        }
-        if (cachedWithSize != null) {
-            val (cached, cachedSize) = cachedWithSize
-            localVideoFile = cached
-            localVideoSizeBytes = cachedSize
-            activeUri = Uri.fromFile(cached)
+        loadingText = "正在缓存视频…"
+        val res = mediaCache.downloadAndCache(
+            cacheKey = cacheKey,
+            roomId = roomId,
+            messageId = messageId,
+            category = MediaCacheCategory.VIDEOS,
+            url = videoUrl,
+            suggestedName = file.name,
+            mimeType = file.type,
+            onProgress = { ratio ->
+                downloadProgress = ratio
+            },
+        )
+        res.onSuccess { downloaded ->
+            localVideoFile = downloaded
+            localVideoSizeBytes = withContext(Dispatchers.IO) { downloaded.length() }
+            activeUri = Uri.fromFile(downloaded)
+            loadedMediaIdentity = currentIdentity
             loadingText = null
             if (posterFile == null) {
                 val extracted = withContext(Dispatchers.IO) {
                     VideoPosterManager.extractAndCacheFromLocalFile(
-                        file = cached,
+                        file = downloaded,
                         videoCacheKey = cacheKey,
                         roomId = roomId,
                         messageId = messageId,
@@ -330,42 +399,9 @@ fun VideoPlayerDialog(
                 }
                 if (extracted?.posterFile != null) posterFile = extracted.posterFile
             }
-        } else {
-            loadingText = "正在缓存视频…"
-            val res = mediaCache.downloadAndCache(
-                cacheKey = cacheKey,
-                roomId = roomId,
-                messageId = messageId,
-                category = MediaCacheCategory.VIDEOS,
-                url = videoUrl,
-                suggestedName = file.name,
-                mimeType = file.type,
-                onProgress = { ratio ->
-                    downloadProgress = ratio
-                },
-            )
-            res.onSuccess { downloaded ->
-                localVideoFile = downloaded
-                localVideoSizeBytes = withContext(Dispatchers.IO) { downloaded.length() }
-                activeUri = Uri.fromFile(downloaded)
-                loadingText = null
-                if (posterFile == null) {
-                    val extracted = withContext(Dispatchers.IO) {
-                        VideoPosterManager.extractAndCacheFromLocalFile(
-                            file = downloaded,
-                            videoCacheKey = cacheKey,
-                            roomId = roomId,
-                            messageId = messageId,
-                            mediaCache = mediaCache,
-                            sourceUrl = videoUrl,
-                        )
-                    }
-                    if (extracted?.posterFile != null) posterFile = extracted.posterFile
-                }
-            }.onFailure {
-                activeUri = Uri.parse(videoUrl)
-                loadingText = "本地缓存失败，尝试在线流式播放…"
-            }
+        }.onFailure {
+            activeUri = Uri.parse(videoUrl)
+            loadingText = "本地缓存失败，尝试在线流式播放…"
         }
     }
 

@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
@@ -26,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -34,7 +36,9 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.coroutineContext
+import org.jetbrains.skia.Bitmap as SkiaBitmap
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.ImageInfo
@@ -46,6 +50,11 @@ import java.io.InputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -76,8 +85,12 @@ data class DesktopVideoPosterResult(
 
 object DesktopVideoEngine {
 
+    internal const val MAX_PLAYBACK_EDGE_PX = 1280
+    internal const val FALLBACK_PLAYBACK_EDGE_PX = 720
+    internal const val MAX_PLAYBACK_DISPLAY_FPS = 60.0
+    internal const val FALLBACK_PLAYBACK_DISPLAY_FPS = 30.0
+    private const val MAX_SANE_SOURCE_FPS = 240.0
     private const val NEGATIVE_RETRY_MS = 30_000L
-    private const val MAX_PLAYBACK_EDGE_PX = 1280
     private val executableCache = ConcurrentHashMap<String, String>()
 
     @Volatile
@@ -398,6 +411,7 @@ object DesktopVideoEngine {
         var hasAudio = false
         var rotation = 0
         var inVideoStreamSection = false
+        var usingAttachedPicFallback = false
 
         for (line in stderrText.lineSequence()) {
             if (durationMs == 0L) {
@@ -411,15 +425,23 @@ object DesktopVideoEngine {
             }
             val vm = videoLineRegex.find(line)
             if (vm != null) {
-                if (rawW == 0 || rawH == 0) {
+                val isAttachedPic = line.contains("(attached pic)", ignoreCase = true)
+                val shouldAccept = (rawW == 0 || rawH == 0) || (usingAttachedPicFallback && !isAttachedPic)
+                if (shouldAccept) {
                     val body = vm.groupValues[1]
                     val dm = dimRegex.find(body)
-                    if (dm != null) {
-                        rawW = dm.groupValues[1].toIntOrNull() ?: 0
-                        rawH = dm.groupValues[2].toIntOrNull() ?: 0
+                    val parsedW = dm?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                    val parsedH = dm?.groupValues?.get(2)?.toIntOrNull() ?: 0
+                    if (parsedW > 0 && parsedH > 0) {
+                        rawW = parsedW
+                        rawH = parsedH
+                        fps = fpsRegex.find(body)?.groupValues?.get(1)?.toDoubleOrNull()
+                        rotation = 0
+                        usingAttachedPicFallback = isAttachedPic
+                        inVideoStreamSection = true
+                    } else {
+                        inVideoStreamSection = false
                     }
-                    fps = fpsRegex.find(body)?.groupValues?.get(1)?.toDoubleOrNull()
-                    inVideoStreamSection = true
                 } else {
                     inVideoStreamSection = false
                 }
@@ -469,15 +491,23 @@ object DesktopVideoEngine {
         val root = JSONObject(jsonText)
         val streams = root.optJSONArray("streams") ?: return null
         var videoStream: JSONObject? = null
+        var attachedPicFallback: JSONObject? = null
         var hasAudio = false
         for (i in 0 until streams.length()) {
             val stream = streams.optJSONObject(i) ?: continue
             when (stream.optString("codec_type").lowercase(Locale.US)) {
-                "video" -> if (videoStream == null) videoStream = stream
+                "video" -> {
+                    val isAttachedPic = stream.optJSONObject("disposition")?.optInt("attached_pic", 0) == 1
+                    if (!isAttachedPic) {
+                        if (videoStream == null) videoStream = stream
+                    } else if (attachedPicFallback == null) {
+                        attachedPicFallback = stream
+                    }
+                }
                 "audio" -> hasAudio = true
             }
         }
-        val vs = videoStream ?: return null
+        val vs = videoStream ?: attachedPicFallback ?: return null
         val rawW = vs.optInt("width", 0)
         val rawH = vs.optInt("height", 0)
         if (rawW <= 0 || rawH <= 0) return null
@@ -493,9 +523,9 @@ object DesktopVideoEngine {
             ?: 0.0
         val durationMs = (durationSec * 1000.0).roundToLong().coerceAtLeast(0L)
         val sizeBytes = format?.optString("size")?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-        val fps = parseFrameRate(vs.optString("avg_frame_rate"))
-            ?: parseFrameRate(vs.optString("r_frame_rate"))
-            ?: 30.0
+        val avgFps = parseFrameRate(vs.optString("avg_frame_rate"))
+        val realFps = parseFrameRate(vs.optString("r_frame_rate"))
+        val fps = selectSaneFrameRate(avgFps, realFps) ?: 30.0
 
         DesktopVideoInfo(
             width = width,
@@ -506,6 +536,16 @@ object DesktopVideoEngine {
             fileSizeBytes = sizeBytes,
         )
     }.getOrNull()
+
+    private fun selectSaneFrameRate(primary: Double?, secondary: Double?): Double? {
+        if (primary != null && primary.isFinite() && primary in 1.0..MAX_SANE_SOURCE_FPS) {
+            return primary
+        }
+        if (secondary != null && secondary.isFinite() && secondary in 1.0..MAX_SANE_SOURCE_FPS) {
+            return secondary
+        }
+        return primary ?: secondary
+    }
 
     private fun extractRotationDegrees(stream: JSONObject): Int {
         val sideData = stream.optJSONArray("side_data_list")
@@ -718,17 +758,64 @@ object DesktopVideoEngine {
         }
     }
 
-    internal fun computePlaybackDimensions(width: Int, height: Int): Pair<Int, Int> {
+    internal fun computePlaybackDimensions(
+        width: Int,
+        height: Int,
+        maxEdgePx: Int = MAX_PLAYBACK_EDGE_PX,
+    ): Pair<Int, Int> {
         if (width <= 0 || height <= 0) return 640 to 360
+        val clampedMaxEdge = maxEdgePx.coerceAtLeast(2)
         val longSide = maxOf(width, height)
-        val scale = if (longSide > MAX_PLAYBACK_EDGE_PX) {
-            MAX_PLAYBACK_EDGE_PX.toDouble() / longSide.toDouble()
+        val scale = if (longSide > clampedMaxEdge) {
+            clampedMaxEdge.toDouble() / longSide.toDouble()
         } else {
             1.0
         }
         val tw = ((width * scale).roundToInt() and 0x7FFFFFFE).coerceAtLeast(2)
         val th = ((height * scale).roundToInt() and 0x7FFFFFFE).coerceAtLeast(2)
         return tw to th
+    }
+
+    internal fun computeEffectivePlaybackFps(
+        sourceFps: Double,
+        speed: Float,
+        maxDisplayFps: Double = MAX_PLAYBACK_DISPLAY_FPS,
+    ): Double {
+        val safeSpeed = speed.takeIf { it.isFinite() }?.coerceIn(0.25f, 4.0f)?.toDouble() ?: 1.0
+        val safeSourceFps = sourceFps.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(15.0, 60.0) ?: 30.0
+        val safeMaxDisplay = maxDisplayFps.takeIf { it.isFinite() && it > 0.0 }?.coerceIn(15.0, 60.0)
+            ?: MAX_PLAYBACK_DISPLAY_FPS
+        val raw = minOf(safeSourceFps, safeMaxDisplay / safeSpeed).coerceAtLeast(1.0)
+        // Quantize to 3 decimals so `-vf fps=%.3f` and frame-timestamp math use the exact same rate.
+        return ((raw * 1000.0).roundToLong() / 1000.0).coerceAtLeast(1.0)
+    }
+
+    internal fun resolveNativeVideoPixelFormat(): Pair<String, ColorType> =
+        if (ColorType.N32 == ColorType.RGBA_8888) {
+            "rgba" to ColorType.RGBA_8888
+        } else {
+            "bgra" to ColorType.BGRA_8888
+        }
+
+    internal fun createFrameImageBitmap(
+        imageInfo: ImageInfo,
+        pixels: ByteArray,
+        rowBytes: Int,
+    ): ImageBitmap {
+        val bitmap = SkiaBitmap()
+        var transferred = false
+        try {
+            check(bitmap.installPixels(imageInfo, pixels, rowBytes)) {
+                "Failed to install video frame pixels (${imageInfo.width}x${imageInfo.height})"
+            }
+            bitmap.setImmutable()
+            transferred = true
+            return bitmap.asComposeImageBitmap()
+        } finally {
+            if (!transferred) {
+                bitmap.close()
+            }
+        }
     }
 
     internal fun clampAtempoFilter(speed: Float): String {
@@ -779,6 +866,18 @@ object DesktopVideoPosterManager {
         return synchronized(lock) { memoryCache[posterKey] }
     }
 
+    fun aliasCachedPoster(fromVideoKey: String, toVideoKey: String) {
+        if (fromVideoKey.isBlank() || toVideoKey.isBlank() || fromVideoKey == toVideoKey) return
+        val fromPosterKey = MediaCacheKey.videoPosterKeyFor(fromVideoKey)
+        val toPosterKey = MediaCacheKey.videoPosterKeyFor(toVideoKey)
+        synchronized(lock) {
+            memoryCache[fromPosterKey]?.let { existing ->
+                memoryCache[toPosterKey] = existing
+            }
+        }
+        negativeExpiryMs.remove(toPosterKey)
+    }
+
     suspend fun loadOrExtractPoster(
         mediaCache: MediaCacheManager?,
         roomId: Long,
@@ -811,8 +910,16 @@ object DesktopVideoPosterManager {
 
         try {
             val result = withContext(Dispatchers.IO) {
-                val cachedDiskPoster = mediaCache?.getCachedOriginalFile(posterKey, "", touchAccess = true)
-                    ?.takeIf { it.exists() && it.length() > 0L }
+                val cachedDiskPoster = if (localFileOverride != null) {
+                    mediaCache?.getCachedFile(posterKey, touchAccess = true)
+                } else {
+                    mediaCache?.getCachedPosterForMessageVideo(
+                        roomId = roomId,
+                        messageId = messageId,
+                        file = file,
+                        touchAccess = true,
+                    )
+                }?.takeIf { it.exists() && it.length() > 0L }
                 if (cachedDiskPoster != null) {
                     val bmp = decodePosterBitmap(cachedDiskPoster)
                     if (bmp != null) {
@@ -829,8 +936,13 @@ object DesktopVideoPosterManager {
                 }
 
                 val localVideo = localFileOverride?.takeIf { it.exists() && it.isFile }
-                    ?: mediaCache?.getCachedOriginalFile(videoKey, file.url, touchAccess = false)
-                        ?.takeIf { it.exists() && it.length() > 0L }
+                    ?: mediaCache?.getCachedFileForMessageFile(
+                        roomId = roomId,
+                        messageId = messageId,
+                        file = file,
+                        resolvedUrl = file.url,
+                        touchAccess = false,
+                    )?.takeIf { it.exists() && it.length() > 0L }
 
                 val source = if (localVideo != null) {
                     localVideo.absolutePath
@@ -924,13 +1036,208 @@ object DesktopVideoPosterManager {
     }.getOrNull()
 }
 
+internal data class PlaybackQualityTier(
+    val maxDisplayFps: Double = DesktopVideoEngine.MAX_PLAYBACK_DISPLAY_FPS,
+    val maxEdgePx: Int = DesktopVideoEngine.MAX_PLAYBACK_EDGE_PX,
+) {
+    fun nextFallbackOrNull(
+        sourceFps: Double,
+        speed: Float,
+        videoWidth: Int,
+        videoHeight: Int,
+    ): PlaybackQualityTier? {
+        if (maxDisplayFps > DesktopVideoEngine.FALLBACK_PLAYBACK_DISPLAY_FPS) {
+            val currentFps = DesktopVideoEngine.computeEffectivePlaybackFps(sourceFps, speed, maxDisplayFps)
+            val reducedFps = DesktopVideoEngine.computeEffectivePlaybackFps(
+                sourceFps,
+                speed,
+                DesktopVideoEngine.FALLBACK_PLAYBACK_DISPLAY_FPS,
+            )
+            if (reducedFps < currentFps - 0.5) {
+                return copy(maxDisplayFps = DesktopVideoEngine.FALLBACK_PLAYBACK_DISPLAY_FPS)
+            }
+        }
+        if (maxEdgePx > DesktopVideoEngine.FALLBACK_PLAYBACK_EDGE_PX) {
+            val curDims = DesktopVideoEngine.computePlaybackDimensions(videoWidth, videoHeight, maxEdgePx)
+            val reducedDims = DesktopVideoEngine.computePlaybackDimensions(
+                videoWidth,
+                videoHeight,
+                DesktopVideoEngine.FALLBACK_PLAYBACK_EDGE_PX,
+            )
+            if (reducedDims.first < curDims.first || reducedDims.second < curDims.second) {
+                return copy(
+                    maxDisplayFps = minOf(maxDisplayFps, DesktopVideoEngine.FALLBACK_PLAYBACK_DISPLAY_FPS),
+                    maxEdgePx = DesktopVideoEngine.FALLBACK_PLAYBACK_EDGE_PX,
+                )
+            }
+        }
+        return null
+    }
+}
+
+internal class VideoPlaybackClock(
+    private val sampleRateHz: Double = 48_000.0,
+    private val maxAudioStallBeforeWallFallbackMs: Double = 500.0,
+) {
+    private var started = false
+    private var wallStartNanos = 0L
+    private var hasAudioLock = false
+    private var lastAudioFrames = 0L
+    private var lastAudioRealMs = 0.0
+    private var lastAudioUpdateNanos = 0L
+    private var wallFallbackBaseMs = 0.0
+    private var wallFallbackBaseNanos = 0L
+    private var lastReturnedRealMs = 0.0
+
+    @Synchronized
+    fun start(nowNanos: Long) {
+        started = true
+        wallStartNanos = nowNanos
+        hasAudioLock = false
+        lastAudioFrames = 0L
+        lastAudioRealMs = 0.0
+        lastAudioUpdateNanos = nowNanos
+        wallFallbackBaseMs = 0.0
+        wallFallbackBaseNanos = nowNanos
+        lastReturnedRealMs = 0.0
+    }
+
+    @Synchronized
+    fun currentRealMs(
+        nowNanos: Long,
+        audioFramesPlayed: Long? = null,
+        audioActive: Boolean = false,
+    ): Double {
+        if (!started) return 0.0
+        val candidate = if (audioActive && audioFramesPlayed != null && audioFramesPlayed > 0L) {
+            val rawAudioMs = (audioFramesPlayed.toDouble() * 1000.0) / sampleRateHz
+            if (!hasAudioLock || audioFramesPlayed > lastAudioFrames) {
+                hasAudioLock = true
+                lastAudioFrames = audioFramesPlayed
+                lastAudioRealMs = rawAudioMs
+                lastAudioUpdateNanos = nowNanos
+                wallFallbackBaseMs = maxOf(lastReturnedRealMs, rawAudioMs)
+                wallFallbackBaseNanos = nowNanos
+                rawAudioMs
+            } else {
+                val sinceUpdateMs = ((nowNanos - lastAudioUpdateNanos).coerceAtLeast(0L)) / 1_000_000.0
+                if (sinceUpdateMs <= maxAudioStallBeforeWallFallbackMs) {
+                    val interp = lastAudioRealMs + sinceUpdateMs
+                    wallFallbackBaseMs = maxOf(lastReturnedRealMs, interp)
+                    wallFallbackBaseNanos = nowNanos
+                    interp
+                } else {
+                    val wallElapsed = ((nowNanos - wallFallbackBaseNanos).coerceAtLeast(0L)) / 1_000_000.0
+                    wallFallbackBaseMs + wallElapsed
+                }
+            }
+        } else if (hasAudioLock) {
+            val wallElapsed = ((nowNanos - wallFallbackBaseNanos).coerceAtLeast(0L)) / 1_000_000.0
+            wallFallbackBaseMs + wallElapsed
+        } else {
+            val wallMs = ((nowNanos - wallStartNanos).coerceAtLeast(0L)) / 1_000_000.0
+            wallFallbackBaseMs = maxOf(lastReturnedRealMs, wallMs)
+            wallFallbackBaseNanos = nowNanos
+            wallMs
+        }
+
+        val monotonic = maxOf(lastReturnedRealMs, candidate)
+        lastReturnedRealMs = monotonic
+        return monotonic
+    }
+}
+
+internal sealed class FramePacingDecision {
+    data class Drop(val lagMs: Double) : FramePacingDecision()
+    data class WaitThenRender(val waitMs: Double) : FramePacingDecision()
+    data class RenderNow(val lagMs: Double) : FramePacingDecision()
+}
+
+internal class VideoFramePacer(
+    effectiveMediaFps: Double,
+    speed: Float,
+    private val maxConsecutiveDrops: Int = DEFAULT_MAX_CONSECUTIVE_DROPS,
+    private val sustainedLagTriggerMs: Double = DEFAULT_SUSTAINED_LAG_TRIGGER_MS,
+    private val sustainedLagWindowMs: Double = DEFAULT_SUSTAINED_LAG_WINDOW_MS,
+    private val sustainedLagRecoveryMs: Double = DEFAULT_SUSTAINED_LAG_RECOVERY_MS,
+) {
+    private val displayFps = (effectiveMediaFps * speed.toDouble()).coerceAtLeast(1.0)
+    val displayFramePeriodMs: Double = 1000.0 / displayFps
+    val lateDropThresholdMs: Double = maxOf(12.0, displayFramePeriodMs * 0.85)
+
+    private var consecutiveDrops = 0
+    private var sustainedLagStartRealMs: Double? = null
+
+    var totalRenderedFrames: Long = 0L
+        private set
+    var totalDroppedFrames: Long = 0L
+        private set
+    var shouldFallbackAndResync: Boolean = false
+        private set
+
+    fun evaluate(
+        frameIndex: Long,
+        expectedRealMs: Double,
+        clockRealMs: Double,
+        hasNewerQueuedFrame: Boolean,
+    ): FramePacingDecision {
+        val deltaMs = expectedRealMs - clockRealMs
+        val lagMs = (-deltaMs).coerceAtLeast(0.0)
+        updateSustainedLagState(lagMs = lagMs, clockRealMs = clockRealMs)
+
+        val shouldDrop = frameIndex > 0L &&
+            consecutiveDrops < maxConsecutiveDrops &&
+            (lagMs > lateDropThresholdMs || (hasNewerQueuedFrame && lagMs > displayFramePeriodMs * 0.4))
+
+        return if (shouldDrop) {
+            consecutiveDrops++
+            totalDroppedFrames++
+            FramePacingDecision.Drop(lagMs)
+        } else if (deltaMs > 1.0) {
+            consecutiveDrops = 0
+            totalRenderedFrames++
+            FramePacingDecision.WaitThenRender(deltaMs)
+        } else {
+            consecutiveDrops = 0
+            totalRenderedFrames++
+            FramePacingDecision.RenderNow(lagMs)
+        }
+    }
+
+    private fun updateSustainedLagState(lagMs: Double, clockRealMs: Double) {
+        if (lagMs >= sustainedLagTriggerMs) {
+            val started = sustainedLagStartRealMs
+            if (started == null) {
+                sustainedLagStartRealMs = clockRealMs
+            } else if (clockRealMs - started >= sustainedLagWindowMs) {
+                shouldFallbackAndResync = true
+            }
+        } else if (lagMs < sustainedLagRecoveryMs) {
+            sustainedLagStartRealMs = null
+        }
+    }
+
+    companion object {
+        const val DEFAULT_MAX_CONSECUTIVE_DROPS = 8
+        const val DEFAULT_SUSTAINED_LAG_TRIGGER_MS = 350.0
+        const val DEFAULT_SUSTAINED_LAG_WINDOW_MS = 600.0
+        const val DEFAULT_SUSTAINED_LAG_RECOVERY_MS = 120.0
+    }
+}
+
+private class DecodedVideoFrame(
+    val frameIndex: Long,
+    val mediaOffsetMs: Double,
+    val pixels: ByteArray,
+)
+
 class DesktopVideoPlaybackSession(
     private val file: File,
     val info: DesktopVideoInfo,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val controlMutex = Mutex()
-    private val renderDims = DesktopVideoEngine.computePlaybackDimensions(info.width, info.height)
+    private val nativePixelFormat = DesktopVideoEngine.resolveNativeVideoPixelFormat()
 
     var currentFrame by mutableStateOf<ImageBitmap?>(null)
         private set
@@ -956,6 +1263,15 @@ class DesktopVideoPlaybackSession(
         private set
 
     @Volatile
+    private var precisePositionMs: Long = 0L
+
+    @Volatile
+    private var qualityTier = PlaybackQualityTier()
+
+    @Volatile
+    private var lastVideoResyncRealMs: Double = -RESYNC_COOLDOWN_MS
+
+    @Volatile
     private var activeVideoProcess: Process? = null
 
     @Volatile
@@ -964,11 +1280,15 @@ class DesktopVideoPlaybackSession(
     @Volatile
     private var activeAudioLine: SourceDataLine? = null
 
+    private var videoReaderJob: Job? = null
     private var videoJob: Job? = null
     private var audioJob: Job? = null
 
     @Volatile
     private var generation: Long = 0L
+
+    @Volatile
+    private var videoGeneration: Long = 0L
 
     @Volatile
     private var released = false
@@ -990,7 +1310,7 @@ class DesktopVideoPlaybackSession(
         scope.launch {
             controlMutex.withLock {
                 if (released || isPlaying) return@withLock
-                val resumeMs = if (isEnded) 0L else positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
+                val resumeMs = if (isEnded) 0L else precisePositionMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
                 startPipelineLocked(resumeMs)
             }
         }
@@ -1001,6 +1321,7 @@ class DesktopVideoPlaybackSession(
             controlMutex.withLock {
                 if (released) return@withLock
                 stopPipelineLocked()
+                positionMs = precisePositionMs
                 isPlaying = false
                 isBuffering = false
             }
@@ -1016,6 +1337,7 @@ class DesktopVideoPlaybackSession(
             controlMutex.withLock {
                 if (released) return@withLock
                 val clamped = if (durationMs > 0L) targetMs.coerceIn(0L, durationMs) else targetMs.coerceAtLeast(0L)
+                precisePositionMs = clamped
                 positionMs = clamped
                 isEnded = false
                 if (isPlaying) {
@@ -1048,7 +1370,7 @@ class DesktopVideoPlaybackSession(
             controlMutex.withLock {
                 if (released) return@withLock
                 if (isPlaying) {
-                    startPipelineLocked(positionMs)
+                    startPipelineLocked(precisePositionMs)
                 }
             }
         }
@@ -1061,9 +1383,12 @@ class DesktopVideoPlaybackSession(
     fun release() {
         released = true
         generation++
+        videoGeneration++
         destroyProcessesSync()
+        videoReaderJob?.cancel()
         videoJob?.cancel()
         audioJob?.cancel()
+        videoReaderJob = null
         videoJob = null
         audioJob = null
         scope.cancel()
@@ -1071,12 +1396,18 @@ class DesktopVideoPlaybackSession(
 
     private suspend fun stopPipelineLocked() {
         generation++
+        videoGeneration++
         destroyProcessesSync()
         val currentJob = coroutineContext[Job]
+        val vrJob = videoReaderJob
         val vJob = videoJob
         val aJob = audioJob
+        videoReaderJob = null
         videoJob = null
         audioJob = null
+        if (vrJob != null && vrJob !== currentJob) {
+            runCatching { vrJob.cancelAndJoin() }
+        }
         if (vJob != null && vJob !== currentJob) {
             runCatching { vJob.cancelAndJoin() }
         }
@@ -1085,10 +1416,30 @@ class DesktopVideoPlaybackSession(
         }
     }
 
-    private fun destroyProcessesSync() {
+    private suspend fun stopVideoOnlyLocked() {
+        videoGeneration++
+        destroyVideoProcessSync()
+        val currentJob = coroutineContext[Job]
+        val vrJob = videoReaderJob
+        val vJob = videoJob
+        videoReaderJob = null
+        videoJob = null
+        if (vrJob != null && vrJob !== currentJob) {
+            runCatching { vrJob.cancelAndJoin() }
+        }
+        if (vJob != null && vJob !== currentJob) {
+            runCatching { vJob.cancelAndJoin() }
+        }
+    }
+
+    private fun destroyVideoProcessSync() {
         runCatching { activeVideoProcess?.destroyForcibly() }
-        runCatching { activeAudioProcess?.destroyForcibly() }
         activeVideoProcess = null
+    }
+
+    private fun destroyProcessesSync() {
+        destroyVideoProcessSync()
+        runCatching { activeAudioProcess?.destroyForcibly() }
         activeAudioProcess = null
         runCatching {
             activeAudioLine?.stop()
@@ -1103,31 +1454,44 @@ class DesktopVideoPlaybackSession(
             playbackError = "未检测到 ffmpeg，无法在内置查看器播放"
             return
         }
-        val (rw, rh) = renderDims
+        val (rw, rh) = DesktopVideoEngine.computePlaybackDimensions(info.width, info.height)
+        val (pixFmt, colorType) = nativePixelFormat
         val seekSec = String.format(Locale.US, "%.3f", targetMs.coerceAtLeast(0L) / 1000.0)
         val cmd = listOf(
             ffmpeg,
             "-y",
+            "-nostdin",
+            "-nostats",
+            "-loglevel", "error",
             "-ss", seekSec,
             "-i", file.absolutePath,
             "-frames:v", "1",
             "-vf", "scale=$rw:$rh:flags=bilinear",
             "-an",
             "-f", "rawvideo",
-            "-pix_fmt", "bgra",
+            "-pix_fmt", pixFmt,
             "pipe:1",
         )
-        runCatching {
+        var proc: Process? = null
+        try {
             val p = ProcessBuilder(cmd)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
                 .start()
+            proc = p
+            activeVideoProcess = p
+            if (released) return
             val frameBuf = ByteArray(rw * rh * 4)
             val ok = readFully(p.inputStream, frameBuf)
             p.waitFor(4, TimeUnit.SECONDS)
-            p.destroyForcibly()
-            if (ok) {
-                val imageInfo = ImageInfo(rw, rh, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
-                currentFrame = SkiaImage.makeRaster(imageInfo, frameBuf, rw * 4).use { it.toComposeImageBitmap() }
+            if (ok && !released) {
+                val imageInfo = ImageInfo(rw, rh, colorType, ColorAlphaType.OPAQUE)
+                currentFrame = DesktopVideoEngine.createFrameImageBitmap(imageInfo, frameBuf, rw * 4)
+            }
+        } catch (_: Throwable) {
+        } finally {
+            runCatching { proc?.destroyForcibly() }
+            if (activeVideoProcess === proc) {
+                activeVideoProcess = null
             }
         }
     }
@@ -1144,51 +1508,38 @@ class DesktopVideoPlaybackSession(
 
         val myGen = ++generation
         val speed = playbackSpeed.coerceIn(0.25f, 4.0f)
-        val (rw, rh) = renderDims
-        val targetFps = info.fps.coerceIn(15.0, 60.0)
         val seekSec = String.format(Locale.US, "%.3f", startMs.coerceAtLeast(0L) / 1000.0)
 
         playbackError = null
         isEnded = false
         isPlaying = true
         isBuffering = true
+        precisePositionMs = startMs
         positionMs = startMs
+        lastVideoResyncRealMs = -RESYNC_COOLDOWN_MS
 
-        val videoCmd = listOf(
-            ffmpeg,
-            "-y",
-            "-ss", seekSec,
-            "-i", file.absolutePath,
-            "-vf", String.format(Locale.US, "fps=%.3f,scale=%d:%d:flags=bilinear", targetFps, rw, rh),
-            "-an",
-            "-f", "rawvideo",
-            "-pix_fmt", "bgra",
-            "pipe:1",
-        )
-        val videoProc = runCatching {
-            ProcessBuilder(videoCmd)
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start()
-        }.getOrElse { err ->
-            playbackError = err.message ?: "启动视频解码失败"
-            isPlaying = false
-            isBuffering = false
-            return
-        }
-        activeVideoProcess = videoProc
+        val playbackClock = VideoPlaybackClock(sampleRateHz = AUDIO_SAMPLE_RATE_HZ.toDouble())
+        val firstVideoFrameReady = CompletableDeferred<Unit>()
+        val audioPlaybackReady = CompletableDeferred<Unit>()
+        val audioRunning = AtomicBoolean(false)
+        val audioLineRef = AtomicReference<SourceDataLine?>(null)
+        var hasActiveAudio = false
 
         if (info.hasAudio) {
             val atempo = DesktopVideoEngine.clampAtempoFilter(speed)
             val audioCmd = listOf(
                 ffmpeg,
                 "-y",
+                "-nostdin",
+                "-nostats",
+                "-loglevel", "error",
                 "-ss", seekSec,
                 "-i", file.absolutePath,
                 "-vn",
                 "-af", atempo,
                 "-f", "s16le",
                 "-ac", "2",
-                "-ar", "48000",
+                "-ar", AUDIO_SAMPLE_RATE_HZ.toString(),
                 "pipe:1",
             )
             val audioProc = runCatching {
@@ -1196,57 +1547,317 @@ class DesktopVideoPlaybackSession(
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start()
             }.getOrNull()
-            activeAudioProcess = audioProc
             if (audioProc != null) {
-                audioJob = scope.launch {
-                    streamAudioProcess(audioProc, myGen)
+                activeAudioProcess = audioProc
+                val launchedAudioJob = scope.launch {
+                    streamAudioProcess(
+                        audioProc = audioProc,
+                        expectedGen = myGen,
+                        firstVideoFrameReady = firstVideoFrameReady,
+                        audioPlaybackReady = audioPlaybackReady,
+                        audioRunning = audioRunning,
+                        audioLineRef = audioLineRef,
+                    )
                 }
+                audioJob = launchedAudioJob
+                if (released || generation != myGen || !scope.isActive) {
+                    launchedAudioJob.cancel()
+                    if (audioJob === launchedAudioJob) audioJob = null
+                    runCatching { audioProc.destroyForcibly() }
+                    if (activeAudioProcess === audioProc) activeAudioProcess = null
+                    audioPlaybackReady.complete(Unit)
+                    return
+                }
+                hasActiveAudio = true
+            } else {
+                audioPlaybackReady.complete(Unit)
             }
+        } else {
+            audioPlaybackReady.complete(Unit)
         }
 
-        videoJob = scope.launch {
-            val frameSize = rw * rh * 4
-            val frameBufs = arrayOf(ByteArray(frameSize), ByteArray(frameSize))
-            val imageInfo = ImageInfo(rw, rh, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
-            var bufIdx = 0
-            var frameIndex = 0L
-            var wallStartNanos = 0L
+        val started = launchVideoStreamLocked(
+            ffmpeg = ffmpeg,
+            myGen = myGen,
+            pipelineStartMs = startMs,
+            videoStreamStartMediaMs = startMs.toDouble(),
+            speed = speed,
+            tier = qualityTier,
+            isResync = false,
+            playbackClock = playbackClock,
+            hasActiveAudio = hasActiveAudio,
+            firstVideoFrameReady = firstVideoFrameReady,
+            audioPlaybackReady = audioPlaybackReady,
+            audioRunning = audioRunning,
+            audioLineRef = audioLineRef,
+        )
+        if (!started) {
+            firstVideoFrameReady.complete(Unit)
+            destroyProcessesSync()
+            audioJob?.cancel()
+            audioJob = null
+        }
+    }
 
+    private fun launchVideoStreamLocked(
+        ffmpeg: String,
+        myGen: Long,
+        pipelineStartMs: Long,
+        videoStreamStartMediaMs: Double,
+        speed: Float,
+        tier: PlaybackQualityTier,
+        isResync: Boolean,
+        playbackClock: VideoPlaybackClock,
+        hasActiveAudio: Boolean,
+        firstVideoFrameReady: CompletableDeferred<Unit>,
+        audioPlaybackReady: CompletableDeferred<Unit>,
+        audioRunning: AtomicBoolean,
+        audioLineRef: AtomicReference<SourceDataLine?>,
+    ): Boolean {
+        val myVideoGen = ++videoGeneration
+        val (rw, rh) = DesktopVideoEngine.computePlaybackDimensions(info.width, info.height, tier.maxEdgePx)
+        val effectiveMediaFps = DesktopVideoEngine.computeEffectivePlaybackFps(
+            sourceFps = info.fps,
+            speed = speed,
+            maxDisplayFps = tier.maxDisplayFps,
+        )
+        val (pixFmt, colorType) = nativePixelFormat
+        val seekSec = String.format(Locale.US, "%.3f", videoStreamStartMediaMs.coerceAtLeast(0.0) / 1000.0)
+        val videoCmd = listOf(
+            ffmpeg,
+            "-y",
+            "-nostdin",
+            "-nostats",
+            "-loglevel", "error",
+            "-ss", seekSec,
+            "-i", file.absolutePath,
+            "-vf", String.format(Locale.US, "fps=%.3f,scale=%d:%d:flags=bilinear", effectiveMediaFps, rw, rh),
+            "-an",
+            "-f", "rawvideo",
+            "-pix_fmt", pixFmt,
+            "pipe:1",
+        )
+        val videoProc = runCatching {
+            ProcessBuilder(videoCmd)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        }.getOrElse { err ->
+            if (!isResync) {
+                playbackError = err.message ?: "启动视频解码失败"
+                isPlaying = false
+                isBuffering = false
+            }
+            return false
+        }
+        if (released || generation != myGen || videoGeneration != myVideoGen || !scope.isActive) {
+            runCatching { videoProc.destroyForcibly() }
+            return false
+        }
+        activeVideoProcess = videoProc
+
+        val frameSize = rw * rh * 4
+        val rowBytes = rw * 4
+        val imageInfo = ImageInfo(rw, rh, colorType, ColorAlphaType.OPAQUE)
+        val freeBuffers = Channel<ByteArray>(FRAME_BUFFER_POOL_SIZE)
+        repeat(FRAME_BUFFER_POOL_SIZE) {
+            freeBuffers.trySend(ByteArray(frameSize))
+        }
+        val readyFrames = Channel<DecodedVideoFrame>(FRAME_BUFFER_POOL_SIZE)
+        val decodedFramesCount = AtomicLong(0L)
+        val queuedFrameCount = AtomicInteger(0)
+
+        val readerJob = scope.launch {
+            var frameIndex = 0L
+            var reachedCleanEof = false
             try {
                 videoProc.inputStream.use { stream ->
-                    while (isActive && generation == myGen && !released) {
-                        val buf = frameBufs[bufIdx]
-                        if (!readFully(stream, buf)) break
-                        bufIdx = 1 - bufIdx
-
-                        if (frameIndex == 0L) {
-                            wallStartNanos = System.nanoTime()
-                            isBuffering = false
+                    while (isActive && generation == myGen && videoGeneration == myVideoGen && !released) {
+                        val buf = freeBuffers.receive()
+                        if (!readFully(stream, buf)) {
+                            freeBuffers.trySend(buf)
+                            reachedCleanEof = true
+                            break
                         }
-
-                        val offsetMediaMs = ((frameIndex.toDouble() * 1000.0) / targetFps)
-                        val expectedRealMs = (offsetMediaMs / speed.toDouble())
-                        val elapsedRealMs = (System.nanoTime() - wallStartNanos) / 1_000_000.0
-                        val sleepMs = (expectedRealMs - elapsedRealMs).roundToLong()
-                        if (sleepMs > 2L) {
-                            delay(sleepMs.coerceAtMost(250L))
-                        }
-
-                        if (!isActive || generation != myGen || released) break
-
-                        val img = SkiaImage.makeRaster(imageInfo, buf, rw * 4).use { it.toComposeImageBitmap() }
-                        val mediaPos = startMs + offsetMediaMs.roundToLong()
-                        val clampedPos = if (durationMs > 0L) mediaPos.coerceAtMost(durationMs) else mediaPos
-                        Snapshot.withMutableSnapshot {
-                            currentFrame = img
-                            positionMs = clampedPos
+                        val mediaOffsetMs = (frameIndex.toDouble() * 1000.0) / effectiveMediaFps
+                        decodedFramesCount.incrementAndGet()
+                        queuedFrameCount.incrementAndGet()
+                        try {
+                            readyFrames.send(DecodedVideoFrame(frameIndex, mediaOffsetMs, buf))
+                        } catch (t: Throwable) {
+                            queuedFrameCount.decrementAndGet()
+                            throw t
                         }
                         frameIndex++
                     }
                 }
-                val exit = runCatching { videoProc.waitFor() }.getOrDefault(0)
-                if (generation == myGen && !released) {
-                    if (frameIndex == 0L && exit != 0) {
+            } catch (_: Throwable) {
+            } finally {
+                readyFrames.close()
+                val aborted = !reachedCleanEof || !isActive || generation != myGen || videoGeneration != myVideoGen || released
+                if (aborted) {
+                    runCatching { videoProc.destroyForcibly() }
+                }
+            }
+        }
+        videoReaderJob = readerJob
+
+        val launchedVideoJob = scope.launch {
+            val pacer = VideoFramePacer(effectiveMediaFps = effectiveMediaFps, speed = speed)
+            var lastPublishedPosMs = Long.MIN_VALUE
+            var requestedFallback = false
+
+            fun currentAudioFrames(): Long? {
+                val line = audioLineRef.get() ?: return null
+                return runCatching { if (line.isOpen) line.longFramePosition else null }.getOrNull()
+            }
+
+            fun sampleClockRealMs(): Double = playbackClock.currentRealMs(
+                nowNanos = System.nanoTime(),
+                audioFramesPlayed = currentAudioFrames(),
+                audioActive = audioRunning.get(),
+            )
+
+            fun canTriggerFallback(clockRealMs: Double): Boolean {
+                if (!pacer.shouldFallbackAndResync) return false
+                if (clockRealMs - lastVideoResyncRealMs < RESYNC_COOLDOWN_MS) return false
+                if (durationMs > 0L) {
+                    val estMediaMs = pipelineStartMs.toDouble() + clockRealMs * speed.toDouble()
+                    if (estMediaMs >= (durationMs - 250L).coerceAtLeast(0L).toDouble()) return false
+                }
+                return true
+            }
+
+            try {
+                for (frame in readyFrames) {
+                    queuedFrameCount.decrementAndGet()
+                    var current: DecodedVideoFrame = frame
+                    try {
+                        if (!isActive || generation != myGen || videoGeneration != myVideoGen || released) break
+
+                        if (current.frameIndex == 0L && !isResync) {
+                            firstVideoFrameReady.complete(Unit)
+                            if (hasActiveAudio) {
+                                withTimeoutOrNull(AUDIO_START_SYNC_TIMEOUT_MS) {
+                                    audioPlaybackReady.await()
+                                }
+                            }
+                            if (!isActive || generation != myGen || videoGeneration != myVideoGen || released) break
+                            playbackClock.start(System.nanoTime())
+                            isBuffering = false
+                        }
+
+                        var frameMediaMs = videoStreamStartMediaMs + current.mediaOffsetMs
+                        var expectedRealMs = (frameMediaMs - pipelineStartMs.toDouble()) / speed.toDouble()
+                        var clockRealMs = sampleClockRealMs()
+                        var decision = pacer.evaluate(
+                            frameIndex = current.frameIndex,
+                            expectedRealMs = expectedRealMs,
+                            clockRealMs = clockRealMs,
+                            hasNewerQueuedFrame = queuedFrameCount.get() > 0,
+                        )
+
+                        // Drop stale frames before allocating or uploading Skia bitmaps so 60fps stays in sync.
+                        while (decision is FramePacingDecision.Drop) {
+                            if (canTriggerFallback(clockRealMs)) {
+                                requestedFallback = true
+                                break
+                            }
+                            val nextQueued = readyFrames.tryReceive().getOrNull() ?: break
+                            queuedFrameCount.decrementAndGet()
+                            freeBuffers.trySend(current.pixels)
+                            current = nextQueued
+                            frameMediaMs = videoStreamStartMediaMs + current.mediaOffsetMs
+                            expectedRealMs = (frameMediaMs - pipelineStartMs.toDouble()) / speed.toDouble()
+                            clockRealMs = sampleClockRealMs()
+                            decision = pacer.evaluate(
+                                frameIndex = current.frameIndex,
+                                expectedRealMs = expectedRealMs,
+                                clockRealMs = clockRealMs,
+                                hasNewerQueuedFrame = queuedFrameCount.get() > 0,
+                            )
+                        }
+
+                        if (requestedFallback) break
+                        if (decision is FramePacingDecision.Drop) {
+                            continue
+                        }
+
+                        if (decision is FramePacingDecision.WaitThenRender) {
+                            awaitPresentationTime(
+                                expectedRealMs = expectedRealMs,
+                                playbackClock = playbackClock,
+                                audioFramesProvider = { currentAudioFrames() },
+                                isAudioActive = { audioRunning.get() },
+                                myGen = myGen,
+                                myVideoGen = myVideoGen,
+                            )
+                        }
+
+                        if (!isActive || generation != myGen || videoGeneration != myVideoGen || released) break
+
+                        val img = DesktopVideoEngine.createFrameImageBitmap(imageInfo, current.pixels, rowBytes)
+                        val mediaPos = frameMediaMs.roundToLong().coerceAtLeast(0L)
+                        val clampedPos = if (durationMs > 0L) mediaPos.coerceAtMost(durationMs) else mediaPos
+                        precisePositionMs = clampedPos
+                        val shouldPublishPos = current.frameIndex == 0L ||
+                            abs(clampedPos - lastPublishedPosMs) >= POSITION_PUBLISH_INTERVAL_MS
+                        Snapshot.withMutableSnapshot {
+                            currentFrame = img
+                            if (shouldPublishPos) {
+                                positionMs = clampedPos
+                                lastPublishedPosMs = clampedPos
+                            }
+                        }
+
+                        if (canTriggerFallback(sampleClockRealMs())) {
+                            requestedFallback = true
+                            break
+                        }
+                    } finally {
+                        freeBuffers.trySend(current.pixels)
+                    }
+                }
+
+                if (requestedFallback && generation == myGen && videoGeneration == myVideoGen && !released) {
+                    val currentRealMs = sampleClockRealMs()
+                    val resumeMediaMs = (pipelineStartMs.toDouble() + currentRealMs * speed.toDouble())
+                        .coerceAtLeast(0.0)
+                        .let { if (durationMs > 0L) it.coerceAtMost((durationMs - 100L).coerceAtLeast(0L).toDouble()) else it }
+                    lastVideoResyncRealMs = currentRealMs
+                    val nextTier = tier.nextFallbackOrNull(info.fps, speed, info.width, info.height) ?: tier
+                    qualityTier = nextTier
+                    scope.launch {
+                        controlMutex.withLock {
+                            if (generation == myGen && videoGeneration == myVideoGen && !released && isPlaying) {
+                                stopVideoOnlyLocked()
+                                launchVideoStreamLocked(
+                                    ffmpeg = ffmpeg,
+                                    myGen = myGen,
+                                    pipelineStartMs = pipelineStartMs,
+                                    videoStreamStartMediaMs = resumeMediaMs,
+                                    speed = speed,
+                                    tier = nextTier,
+                                    isResync = true,
+                                    playbackClock = playbackClock,
+                                    hasActiveAudio = hasActiveAudio,
+                                    firstVideoFrameReady = firstVideoFrameReady,
+                                    audioPlaybackReady = audioPlaybackReady,
+                                    audioRunning = audioRunning,
+                                    audioLineRef = audioLineRef,
+                                )
+                            }
+                        }
+                    }
+                    return@launch
+                }
+
+                runCatching { readerJob.join() }
+                val exit = runCatching {
+                    if (videoProc.waitFor(2, TimeUnit.SECONDS)) videoProc.exitValue() else 0
+                }.getOrDefault(0)
+                if (generation == myGen && videoGeneration == myVideoGen && !released) {
+                    if (decodedFramesCount.get() == 0L && exit != 0 && !isResync) {
+                        destroyProcessesSync()
                         playbackError = "视频解码失败 (exit=$exit)"
                         isPlaying = false
                         isBuffering = false
@@ -1260,68 +1871,180 @@ class DesktopVideoPlaybackSession(
                         }
                     } else {
                         destroyProcessesSync()
-                        if (durationMs > 0L) positionMs = durationMs
+                        if (durationMs > 0L) {
+                            precisePositionMs = durationMs
+                            positionMs = durationMs
+                        } else {
+                            positionMs = precisePositionMs
+                        }
                         isPlaying = false
                         isBuffering = false
                         isEnded = true
                     }
                 }
             } catch (_: Throwable) {
-                if (generation == myGen && !released) {
+                if (generation == myGen && videoGeneration == myVideoGen && !released) {
                     isBuffering = false
                 }
             } finally {
+                firstVideoFrameReady.complete(Unit)
+                readerJob.cancel()
+                readyFrames.close()
+                freeBuffers.close()
                 runCatching { videoProc.destroyForcibly() }
+                if (activeVideoProcess === videoProc) {
+                    activeVideoProcess = null
+                }
+            }
+        }
+        videoJob = launchedVideoJob
+        if (released || generation != myGen || videoGeneration != myVideoGen || !scope.isActive) {
+            readerJob.cancel()
+            launchedVideoJob.cancel()
+            if (videoReaderJob === readerJob) videoReaderJob = null
+            if (videoJob === launchedVideoJob) videoJob = null
+            readyFrames.close()
+            freeBuffers.close()
+            firstVideoFrameReady.complete(Unit)
+            runCatching { videoProc.destroyForcibly() }
+            if (activeVideoProcess === videoProc) activeVideoProcess = null
+            return false
+        }
+        return true
+    }
+
+    private suspend fun awaitPresentationTime(
+        expectedRealMs: Double,
+        playbackClock: VideoPlaybackClock,
+        audioFramesProvider: () -> Long?,
+        isAudioActive: () -> Boolean,
+        myGen: Long,
+        myVideoGen: Long,
+    ) {
+        while (coroutineContext.isActive && generation == myGen && videoGeneration == myVideoGen && !released) {
+            val nowRealMs = playbackClock.currentRealMs(
+                nowNanos = System.nanoTime(),
+                audioFramesPlayed = audioFramesProvider(),
+                audioActive = isAudioActive(),
+            )
+            val remainingMs = expectedRealMs - nowRealMs
+            if (remainingMs <= 0.5) break
+            if (remainingMs > 3.0) {
+                val coarseSleepMs = (remainingMs - 2.0).toLong().coerceIn(1L, 100L)
+                delay(coarseSleepMs)
+            } else {
+                val parkNanos = ((remainingMs - 0.25) * 1_000_000.0).toLong().coerceIn(100_000L, 1_500_000L)
+                LockSupport.parkNanos(parkNanos)
             }
         }
     }
 
-    private fun streamAudioProcess(audioProc: Process, expectedGen: Long) {
-        val audioFormat = AudioFormat(48000f, 16, 2, true, false)
+    private suspend fun streamAudioProcess(
+        audioProc: Process,
+        expectedGen: Long,
+        firstVideoFrameReady: CompletableDeferred<Unit>,
+        audioPlaybackReady: CompletableDeferred<Unit>,
+        audioRunning: AtomicBoolean,
+        audioLineRef: AtomicReference<SourceDataLine?>,
+    ) {
+        val audioFormat = AudioFormat(AUDIO_SAMPLE_RATE_HZ.toFloat(), 16, 2, true, false)
         val lineInfo = DataLine.Info(SourceDataLine::class.java, audioFormat)
         val line = runCatching {
             (AudioSystem.getLine(lineInfo) as SourceDataLine).apply {
-                open(audioFormat, 19_200)
-                start()
+                open(audioFormat, AUDIO_LINE_BUFFER_BYTES)
             }
         }.getOrNull() ?: run {
+            audioPlaybackReady.complete(Unit)
+            runCatching { audioProc.destroyForcibly() }
+            return
+        }
+        if (!coroutineContext.isActive || generation != expectedGen || released) {
+            audioPlaybackReady.complete(Unit)
+            runCatching { line.close() }
             runCatching { audioProc.destroyForcibly() }
             return
         }
         activeAudioLine = line
+        audioLineRef.set(line)
 
         val frameSize = audioFormat.frameSize.coerceAtLeast(1)
         val aligner = PcmFrameAligner(frameSize)
         val rawBuffer = ByteArray(4096)
         val alignedBuffer = ByteArray(rawBuffer.size + frameSize)
+
+        fun applyGainAndWrite(alignedBytes: Int) {
+            val gain = if (isMuted) 0f else volume.coerceIn(0f, 1f)
+            if (gain <= 0.001f) {
+                alignedBuffer.fill(0, 0, alignedBytes)
+            } else if (gain < 0.999f) {
+                scalePcm16LeInPlace(alignedBuffer, alignedBytes, gain)
+            }
+            line.write(alignedBuffer, 0, alignedBytes)
+        }
+
         try {
             audioProc.inputStream.use { input ->
-                while (generation == expectedGen && !released) {
+                // Prefetch the first aligned audio chunk in parallel with video frame 0 decoding.
+                var firstChunkBytes = 0
+                while (coroutineContext.isActive && generation == expectedGen && !released) {
+                    val read = input.read(rawBuffer)
+                    if (read < 0) {
+                        firstChunkBytes = -1
+                        break
+                    }
+                    if (read == 0) continue
+                    val aligned = aligner.alignInto(rawBuffer, read, alignedBuffer)
+                    if (aligned > 0) {
+                        firstChunkBytes = aligned
+                        break
+                    }
+                }
+
+                audioPlaybackReady.complete(Unit)
+                if (firstChunkBytes <= 0 || !coroutineContext.isActive || generation != expectedGen || released) {
+                    return
+                }
+
+                withTimeoutOrNull(VIDEO_START_SYNC_TIMEOUT_MS) {
+                    firstVideoFrameReady.await()
+                }
+                if (!coroutineContext.isActive || generation != expectedGen || released) {
+                    return
+                }
+
+                line.start()
+                audioRunning.set(true)
+                applyGainAndWrite(firstChunkBytes)
+
+                while (coroutineContext.isActive && generation == expectedGen && !released) {
                     val read = input.read(rawBuffer)
                     if (read < 0) break
                     if (read == 0) continue
                     val alignedBytes = aligner.alignInto(rawBuffer, read, alignedBuffer)
                     if (alignedBytes <= 0) continue
-                    val gain = if (isMuted) 0f else volume.coerceIn(0f, 1f)
-                    if (gain <= 0.001f) {
-                        alignedBuffer.fill(0, 0, alignedBytes)
-                    } else if (gain < 0.999f) {
-                        scalePcm16LeInPlace(alignedBuffer, alignedBytes, gain)
-                    }
-                    line.write(alignedBuffer, 0, alignedBytes)
+                    applyGainAndWrite(alignedBytes)
                 }
             }
-            if (generation == expectedGen && !released) {
+            if (coroutineContext.isActive && generation == expectedGen && !released) {
                 line.drain()
             }
         } catch (_: Throwable) {
         } finally {
+            audioRunning.set(false)
+            audioLineRef.compareAndSet(line, null)
+            audioPlaybackReady.complete(Unit)
             runCatching {
                 line.stop()
                 line.flush()
                 line.close()
             }
+            if (activeAudioLine === line) {
+                activeAudioLine = null
+            }
             runCatching { audioProc.destroyForcibly() }
+            if (activeAudioProcess === audioProc) {
+                activeAudioProcess = null
+            }
         }
     }
 
@@ -1346,6 +2069,16 @@ class DesktopVideoPlaybackSession(
             offset += read
         }
         return true
+    }
+
+    companion object {
+        private const val AUDIO_SAMPLE_RATE_HZ = 48_000
+        private const val AUDIO_LINE_BUFFER_BYTES = 19_200
+        private const val FRAME_BUFFER_POOL_SIZE = 4
+        private const val POSITION_PUBLISH_INTERVAL_MS = 80L
+        private const val AUDIO_START_SYNC_TIMEOUT_MS = 600L
+        private const val VIDEO_START_SYNC_TIMEOUT_MS = 1_500L
+        private const val RESYNC_COOLDOWN_MS = 2_500.0
     }
 }
 

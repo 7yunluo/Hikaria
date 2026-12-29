@@ -9,6 +9,7 @@ import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.protocol.MediaContentHashCache
+import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -139,6 +140,7 @@ class MediaCacheManager(
 
     private val memoryIndex = ConcurrentHashMap<String, MediaCacheEntry>()
     private val urlToCacheKey = ConcurrentHashMap<String, String>()
+    private val messageToCacheKeys = ConcurrentHashMap<Pair<Long, String>, MutableSet<String>>()
     private val localPathRefCount = ConcurrentHashMap<String, AtomicInteger>()
     private val verifiedFiles = ConcurrentHashMap<String, VerifiedFileMeta>()
     private val avatarWriteLocks = ConcurrentHashMap<String, Any>()
@@ -185,6 +187,22 @@ class MediaCacheManager(
         }
     }
 
+    private fun indexEntryByMessage(entry: MediaCacheEntry) {
+        if (entry.roomId == 0L || entry.messageId.isBlank()) return
+        messageToCacheKeys
+            .computeIfAbsent(entry.roomId to entry.messageId) { ConcurrentHashMap.newKeySet() }
+            .add(entry.cacheKey)
+    }
+
+    private fun unindexEntryByMessage(entry: MediaCacheEntry) {
+        if (entry.roomId == 0L || entry.messageId.isBlank()) return
+        val key = entry.roomId to entry.messageId
+        messageToCacheKeys.computeIfPresent(key) { _, set ->
+            set.remove(entry.cacheKey)
+            if (set.isEmpty()) null else set
+        }
+    }
+
     private fun trackMemoryEntry(entry: MediaCacheEntry) {
         val cleanUrl = sanitizeSourceUrl(entry.sourceUrl)
         val tracked = if (cleanUrl == entry.sourceUrl) entry else entry.copy(sourceUrl = cleanUrl)
@@ -195,6 +213,10 @@ class MediaCacheManager(
             incrementLocalPathRef(tracked.localPath)
             decrementLocalPathRef(previous.localPath)
         }
+        if (previous != null && (previous.roomId != tracked.roomId || previous.messageId != tracked.messageId)) {
+            unindexEntryByMessage(previous)
+        }
+        indexEntryByMessage(tracked)
         if (previous != null && previous.sourceUrl.isNotBlank() && previous.sourceUrl != cleanUrl) {
             urlToCacheKey.remove(previous.sourceUrl, tracked.cacheKey)
         }
@@ -211,6 +233,7 @@ class MediaCacheManager(
         val removed = memoryIndex.remove(cacheKey)
         if (removed != null) {
             decrementLocalPathRef(removed.localPath)
+            unindexEntryByMessage(removed)
             if (removed.sourceUrl.isNotBlank()) {
                 urlToCacheKey.remove(removed.sourceUrl, cacheKey)
             }
@@ -354,17 +377,157 @@ class MediaCacheManager(
         }
     }
 
+    private fun exactMessageEntriesFor(roomId: Long, messageId: String): List<MediaCacheEntry> {
+        if (roomId == 0L || messageId.isBlank()) return emptyList()
+        val exactKeys = messageToCacheKeys[roomId to messageId] ?: return emptyList()
+        if (exactKeys.isEmpty()) return emptyList()
+        val result = ArrayList<MediaCacheEntry>(exactKeys.size)
+        for (k in exactKeys) {
+            memoryIndex[k]?.let(result::add)
+        }
+        return result
+    }
+
+    private fun duplicateMessageEntriesFor(roomId: Long, messageId: String): List<MediaCacheEntry> {
+        if (roomId == 0L || messageId.isBlank()) return emptyList()
+        val fallback = ArrayList<MediaCacheEntry>(2)
+        for ((pair, keySet) in messageToCacheKeys) {
+            if (pair.first == roomId &&
+                pair.second != messageId &&
+                MessageIdMatcher.isDuplicateMessageId(pair.second, messageId)
+            ) {
+                for (k in keySet) {
+                    memoryIndex[k]?.let(fallback::add)
+                }
+            }
+        }
+        return fallback
+    }
+
+    fun getCachedFileForMessageFile(
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+        resolvedUrl: String = file.url,
+        touchAccess: Boolean = true,
+    ): File? {
+        val primaryKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+        getCachedFile(primaryKey, touchAccess = touchAccess)?.let { return it }
+
+        val cleanResolved = resolvedUrl.trim()
+        if (cleanResolved.isNotBlank() && cleanResolved != file.url) {
+            val resolvedKey = MediaCacheKey.forMessageFile(roomId, messageId, file.copy(url = cleanResolved))
+            if (resolvedKey != primaryKey) {
+                getCachedFile(resolvedKey, touchAccess = touchAccess)?.let { cached ->
+                    if (roomId != 0L && messageId.isNotBlank()) {
+                        aliasCachedEntry(resolvedKey, primaryKey, roomId, messageId, cleanResolved)
+                        if (file.isVideo) {
+                            aliasCachedEntry(
+                                MediaCacheKey.videoPosterKeyFor(resolvedKey),
+                                MediaCacheKey.videoPosterKeyFor(primaryKey),
+                                roomId,
+                                messageId,
+                                "",
+                            )
+                        }
+                    }
+                    return cached
+                }
+            }
+        }
+
+        if (cleanResolved.startsWith("http://", ignoreCase = true) ||
+            cleanResolved.startsWith("https://", ignoreCase = true)
+        ) {
+            getCachedOriginalFileByUrl(cleanResolved, touchAccess = touchAccess)?.let { return it }
+        }
+        if (file.url.isNotBlank() &&
+            file.url != cleanResolved &&
+            (file.url.startsWith("http://", ignoreCase = true) || file.url.startsWith("https://", ignoreCase = true))
+        ) {
+            getCachedOriginalFileByUrl(file.url, touchAccess = touchAccess)?.let { return it }
+        }
+
+        if (roomId == 0L || messageId.isBlank() || file.isImage) return null
+        ensureIndexLoaded()
+        val matched = MediaCacheKey.selectMatchingMessageMediaEntry(
+            entries = exactMessageEntriesFor(roomId, messageId),
+            roomId = roomId,
+            messageId = messageId,
+            file = file,
+        ) ?: MediaCacheKey.selectMatchingMessageMediaEntry(
+            entries = duplicateMessageEntriesFor(roomId, messageId),
+            roomId = roomId,
+            messageId = messageId,
+            file = file,
+        ) ?: return null
+        val cached = getCachedFile(matched.cacheKey, touchAccess = touchAccess) ?: return null
+        if (matched.cacheKey != primaryKey) {
+            val targetUrl = cleanResolved.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }.orEmpty()
+            aliasCachedEntry(
+                fromKey = matched.cacheKey,
+                toKey = primaryKey,
+                roomId = roomId,
+                messageId = messageId,
+                sourceUrl = targetUrl,
+            )
+            if (file.isVideo) {
+                aliasCachedEntry(
+                    fromKey = MediaCacheKey.videoPosterKeyFor(matched.cacheKey),
+                    toKey = MediaCacheKey.videoPosterKeyFor(primaryKey),
+                    roomId = roomId,
+                    messageId = messageId,
+                    sourceUrl = "",
+                )
+            }
+        }
+        return cached
+    }
+
+    fun getCachedPosterForMessageVideo(
+        roomId: Long,
+        messageId: String,
+        file: MessageFile,
+        touchAccess: Boolean = false,
+    ): File? {
+        val videoKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+        val posterKey = MediaCacheKey.videoPosterKeyFor(videoKey)
+        getCachedFile(posterKey, touchAccess = touchAccess)?.let { return it }
+        if (roomId == 0L || messageId.isBlank() || !file.isVideo) return null
+        ensureIndexLoaded()
+        fun findPoster(entries: List<MediaCacheEntry>): MediaCacheEntry? =
+            MediaCacheKey.selectMatchingMessageMediaEntry(entries, roomId, messageId, file)
+                ?.let { matchedVideo -> memoryIndex[MediaCacheKey.videoPosterKeyFor(matchedVideo.cacheKey)] }
+                ?: MediaCacheKey.selectMatchingMessageVideoPosterEntry(entries, roomId, messageId, file)
+
+        val matchedPoster = findPoster(exactMessageEntriesFor(roomId, messageId))
+            ?: findPoster(duplicateMessageEntriesFor(roomId, messageId))
+            ?: return null
+        val cached = getCachedFile(matchedPoster.cacheKey, touchAccess = touchAccess) ?: return null
+        if (matchedPoster.cacheKey != posterKey) {
+            aliasCachedEntry(
+                fromKey = matchedPoster.cacheKey,
+                toKey = posterKey,
+                roomId = roomId,
+                messageId = messageId,
+                sourceUrl = "",
+            )
+        }
+        return cached
+    }
+
     fun isCached(cacheKey: String): Boolean = memoryIndex.containsKey(cacheKey)
 
-    fun aliasCachedEntry(
+    private fun applyAliasEntry(
+        existing: MediaCacheEntry,
         fromKey: String,
         toKey: String,
         roomId: Long,
         messageId: String,
         sourceUrl: String,
     ): Boolean {
-        ensureIndexLoaded()
-        val existing = memoryIndex[fromKey] ?: store.getMediaEntry(fromKey)?.also { trackMemoryEntry(it) } ?: return false
         val safeUrl = sanitizeSourceUrl(sourceUrl).ifBlank { sanitizeSourceUrl(existing.sourceUrl) }
         val aliased = existing.copy(
             cacheKey = toKey,
@@ -376,16 +539,9 @@ class MediaCacheManager(
         trackMemoryEntry(aliased)
         MediaContentHashCache.alias(fromKey, existing.sourceUrl, toKey, safeUrl)
         if (isHashIndexedImageCategory(existing.category) && !MediaContentHashCache.hasAnyMd5(toKey, safeUrl)) {
-            val file = resolveLocalFile(aliased.localPath)
-            if (file.exists() && file.isFile) {
-                scheduleLazyContentHash(toKey, safeUrl, file)
-            }
+            scheduleLazyContentHash(toKey, safeUrl, resolveLocalFile(aliased.localPath))
         }
-        val shouldMove = (
-            fromKey.startsWith("pending_img:") ||
-                fromKey.startsWith("pending_voice:") ||
-                fromKey.startsWith("pending_video:")
-            ) && fromKey != toKey
+        val shouldMove = MediaCacheKey.isPendingCacheKey(fromKey) && fromKey != toKey
         if (shouldMove) {
             untrackMemoryEntry(fromKey)
         }
@@ -396,6 +552,32 @@ class MediaCacheManager(
             }
         }
         return true
+    }
+
+    fun aliasCachedEntryInMemory(
+        fromKey: String,
+        toKey: String,
+        roomId: Long,
+        messageId: String,
+        sourceUrl: String,
+    ): Boolean {
+        val existing = memoryIndex[fromKey] ?: return false
+        return applyAliasEntry(existing, fromKey, toKey, roomId, messageId, sourceUrl)
+    }
+
+    fun aliasCachedEntry(
+        fromKey: String,
+        toKey: String,
+        roomId: Long,
+        messageId: String,
+        sourceUrl: String,
+    ): Boolean {
+        memoryIndex[fromKey]?.let { existing ->
+            return applyAliasEntry(existing, fromKey, toKey, roomId, messageId, sourceUrl)
+        }
+        ensureIndexLoaded()
+        val existing = memoryIndex[fromKey] ?: store.getMediaEntry(fromKey)?.also { trackMemoryEntry(it) } ?: return false
+        return applyAliasEntry(existing, fromKey, toKey, roomId, messageId, sourceUrl)
     }
 
     fun materializeInlineDataUri(
@@ -925,6 +1107,7 @@ class MediaCacheManager(
         }
         if (alreadyIndexed) return
         bgScope.launch {
+            if (!file.exists() || !file.isFile) return@launch
             val stillMissing = if (isThumb) {
                 !MediaContentHashCache.hasThumbnailMd5(baseKey, url)
             } else {
@@ -1505,6 +1688,7 @@ class MediaCacheManager(
         synchronized(indexLoadLock) {
             memoryIndex.clear()
             urlToCacheKey.clear()
+            messageToCacheKeys.clear()
             localPathRefCount.clear()
             verifiedFiles.clear()
             store.clearAllMediaEntries()

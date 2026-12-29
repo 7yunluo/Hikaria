@@ -2172,7 +2172,7 @@ fun ChatScreen(
         }
     }
 
-    val rowCallbacks = remember(room.roomId, room.isGroup, context, store, voicePlayer, keyboardController) {
+    val rowCallbacks = remember(room.roomId, room.isGroup, context, store, scope, voicePlayer, keyboardController) {
         ChatRowCallbacks(
             isListScrolling = {
                 if (isRemoteSearchModeState.value) searchListState.isScrollInProgress else listState.isScrollInProgress
@@ -2183,7 +2183,7 @@ fun ChatScreen(
                     reactionUsersAnchorState.value != null
             },
             isFileCached = { msg, f ->
-                store.mediaCache?.isCached(MediaCacheKey.forMessageFile(room.roomId, msg.id, f)) == true
+                store.mediaCache?.peekCachedFileForMessageFile(room.roomId, msg.id, f) != null
             },
             fileDownloadProgressFor = { key -> store.fileDownloadProgress[key] },
             videoStageProgressFor = { msgId -> store.pendingVideoProgress[msgId] },
@@ -2316,9 +2316,30 @@ fun ChatScreen(
                 if (file.isVideo) {
                     val isLocalVideo = file.url.startsWith("file://", ignoreCase = true) ||
                         file.url.startsWith("content://", ignoreCase = true)
-                    val videoCacheKey = MediaCacheKey.forMessageFile(room.roomId, msg.id, file)
-                    if (isLocalVideo || store.mediaCache?.isCached(videoCacheKey) == true) {
+                    val hasHttpUrl = file.url.startsWith("http://", ignoreCase = true) ||
+                        file.url.startsWith("https://", ignoreCase = true)
+                    val mediaMgr = store.mediaCache
+                    if (isLocalVideo || (hasHttpUrl && mediaMgr?.peekCachedFileForMessageFile(room.roomId, msg.id, file) != null)) {
                         activeVideo = Triple(msg, file, file.url)
+                    } else if (mediaMgr != null) {
+                        scope.launch {
+                            val cachedOnDisk = withContext(Dispatchers.IO) {
+                                mediaMgr.getCachedFileForMessageFile(
+                                    roomId = room.roomId,
+                                    messageId = msg.id,
+                                    file = file,
+                                    resolvedUrl = file.url,
+                                    touchAccess = false,
+                                )
+                            }
+                            if (cachedOnDisk != null) {
+                                activeVideo = Triple(msg, file, file.url)
+                            } else {
+                                store.resolveFileDownloadUrl(room.roomId, msg.id, file) { resolvedUrl ->
+                                    activeVideo = Triple(msg, file, resolvedUrl)
+                                }
+                            }
+                        }
                     } else {
                         store.resolveFileDownloadUrl(room.roomId, msg.id, file) { resolvedUrl ->
                             activeVideo = Triple(msg, file, resolvedUrl)

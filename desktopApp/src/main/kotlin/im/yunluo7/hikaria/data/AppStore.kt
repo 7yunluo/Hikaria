@@ -753,11 +753,13 @@ class AppStore(
             val fileSize: Long? = null,
             val localFilePath: String? = null,
             val bytes: ByteArray? = null,
+            val pendingCacheKey: String? = null,
         ) : PendingOutgoingPayload
     }
 
     private data class PendingImageFileTask(
         val pendingId: String,
+        val attemptToken: Long,
         val file: File,
         val initialMime: String,
         val caption: String,
@@ -777,6 +779,8 @@ class AppStore(
     private val groupMemberCounts = mutableMapOf<Long, Int>()
     private val pendingOutgoingMeta = ConcurrentHashMap<String, PendingOutgoingPayload>()
     private val pendingUploadHashes = PendingUploadHashTracker()
+    internal var outgoingClockMsForTest: () -> Long = System::currentTimeMillis
+    private val outgoingSendTracker = OutgoingSendTracker(clockMs = { outgoingClockMsForTest() })
     @Volatile
     private var outgoingVideoCacheStore: OutgoingVideoCacheStore? = null
 
@@ -826,6 +830,13 @@ class AppStore(
     internal var messageReactionUsersFetcher: (suspend (Long, String, String, Int) -> Result<MessageReactionUsersResult>)? = null
     internal var bridgeConnectedOverrideForTest: Boolean? = null
     internal var videoChunkSender: (suspend (Long, String, File, String, (Float) -> Unit) -> Result<Unit>)? = null
+    internal var textMessageSenderForTest: ((Long, String, Message?, List<AtMention>, (() -> Unit)?) -> Boolean)? = null
+    internal var stickerMessageSenderForTest: ((Long, String, Message?, String?, (() -> Unit)?) -> Boolean)? = null
+    internal var plusOneMessageSenderForTest: ((Long, Message, String?, (() -> Unit)?) -> Boolean)? = null
+    internal var imageMessageSenderForTest: (suspend (Long, ByteArray, String, String, Message?, List<AtMention>, Boolean, String?, Boolean, ((String) -> Unit)?, (() -> Unit)?) -> Result<Unit>)? = null
+    internal var fetchMessagesForRetryOverrideForTest: (suspend (Long) -> Result<List<Message>>)? = null
+    internal var pendingTimeoutMsOverrideForTest: Long? = null
+    internal var retryStallGraceMsOverrideForTest: Long? = null
     private var manuallyDisconnected = false
     private var endpointConnectJob: Job? = null
     private var endpointReevaluateJob: Job? = null
@@ -1058,7 +1069,7 @@ class AppStore(
         }
     }
 
-    private fun isBridgeReadyForOutgoing(): Boolean = bridgeConnectedOverrideForTest ?: bridgeClient.isConnected
+    private fun isBridgeReadyForOutgoing(): Boolean = bridgeConnectedOverrideForTest ?: bridgeClient.isAuthenticated
 
     private fun registerAndStartPendingJob(pendingId: String, job: Job): Boolean {
         pendingSendJobs.put(pendingId, job)?.cancel()
@@ -1076,7 +1087,8 @@ class AppStore(
 
     private fun cleanupSettledPendingTracking(pendingId: String) {
         pendingCreatedAtMs.remove(pendingId)
-        pendingSendJobs.remove(pendingId)
+        outgoingSendTracker.remove(pendingId)
+        pendingSendJobs.remove(pendingId)?.cancel()
         pendingTimeoutJobs.remove(pendingId)?.cancel()
         removePendingUploadHashesFor(pendingId)
         if (pendingVideoProgress.containsKey(pendingId)) {
@@ -1084,6 +1096,183 @@ class AppStore(
         }
         if (pendingFileProgress.containsKey(pendingId)) {
             pendingFileProgress = pendingFileProgress - pendingId
+        }
+    }
+
+    private fun sendTextViaBridge(
+        roomId: Long,
+        content: String,
+        replyTo: Message?,
+        atMentions: List<AtMention>,
+        onRejected: (() -> Unit)? = null,
+    ): Boolean = textMessageSenderForTest?.invoke(roomId, content, replyTo, atMentions, onRejected)
+        ?: bridgeClient.sendTextMessage(roomId, content, replyTo, atMentions, onRejected = onRejected)
+
+    private fun sendStickerViaBridge(
+        roomId: Long,
+        stickerUrl: String,
+        replyTo: Message?,
+        imageSummary: String?,
+        onRejected: (() -> Unit)? = null,
+    ): Boolean = stickerMessageSenderForTest?.invoke(roomId, stickerUrl, replyTo, imageSummary, onRejected)
+        ?: bridgeClient.sendStickerMessage(roomId, stickerUrl, replyTo, imageSummary, onRejected = onRejected)
+
+    private fun sendPlusOneViaBridge(
+        roomId: Long,
+        message: Message,
+        imageSummary: String?,
+        onRejected: (() -> Unit)? = null,
+    ): Boolean = plusOneMessageSenderForTest?.invoke(roomId, message, imageSummary, onRejected)
+        ?: bridgeClient.sendPlusOneMessage(roomId, message, imageSummary, onRejected = onRejected)
+
+    private suspend fun sendImageViaBridge(
+        roomId: Long,
+        imageBytes: ByteArray,
+        mimeType: String,
+        caption: String,
+        replyTo: Message?,
+        atMentions: List<AtMention>,
+        sticker: Boolean = false,
+        imageSummary: String? = null,
+        original: Boolean = false,
+        onFileHashReady: ((String) -> Unit)? = null,
+        onHttpPostStarted: (() -> Unit)? = null,
+    ): Result<Unit> = imageMessageSenderForTest?.invoke(
+        roomId,
+        imageBytes,
+        mimeType,
+        caption,
+        replyTo,
+        atMentions,
+        sticker,
+        imageSummary,
+        original,
+        onFileHashReady,
+        onHttpPostStarted,
+    ) ?: bridgeClient.sendImageMessage(
+        roomId = roomId,
+        imageBytes = imageBytes,
+        mimeType = mimeType,
+        caption = caption,
+        replyTo = replyTo,
+        atMentions = atMentions,
+        sticker = sticker,
+        imageSummary = imageSummary,
+        original = original,
+        onFileHashReady = onFileHashReady,
+        onHttpPostStarted = onHttpPostStarted,
+    )
+
+    private fun onVolatileEmitRejected(
+        roomId: Long,
+        pendingId: String,
+        attemptToken: Long,
+        toastMsg: String,
+    ) {
+        onMain {
+            if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+            if (!outgoingSendTracker.markRejectedBeforeDispatch(pendingId, attemptToken)) return@onMain
+            pendingTimeoutJobs.remove(pendingId)?.cancel()
+            removePendingUploadHashesFor(pendingId)
+            markPendingFailed(roomId, pendingId)
+            emitToast(toastMsg)
+        }
+    }
+
+    private enum class RetryVerificationOutcome {
+        PROCEED_TO_SEND,
+        ALREADY_SETTLED,
+        LINK_UNAVAILABLE,
+    }
+
+    private fun reconcileFetchedMessagesIntoRoom(roomId: Long, fetched: List<Message>) {
+        if (fetched.isEmpty()) return
+        val existing = messagesByRoom[roomId].orEmpty()
+        val merged = mergeFetchedInitialMessages(roomId, existing, fetched)
+        messagesByRoom = messagesByRoom + (roomId to merged)
+        reconcileRoomPreviewFromMessages(roomId, merged)
+        persistRoomMessages(roomId, fetched)
+    }
+
+    private suspend fun verifyAmbiguousPendingBeforeRetry(
+        roomId: Long,
+        pendingId: String,
+        attemptToken: Long,
+    ): RetryVerificationOutcome {
+        suspend fun fetchAndReconcile(): Pair<Result<List<Message>>, Long> {
+            val startMs = System.currentTimeMillis()
+            val res = fetchMessagesForRetryOverrideForTest?.invoke(roomId)
+                ?: bridgeClient.fetchMessages(roomId, timeoutMs = 8_000L)
+            val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+            if (res.isSuccess) {
+                val fetched = res.getOrThrow()
+                val applied = CompletableDeferred<Unit>()
+                onMain {
+                    try {
+                        if (fetched.isNotEmpty()) {
+                            reconcileFetchedMessagesIntoRoom(roomId, fetched)
+                        }
+                    } finally {
+                        applied.complete(Unit)
+                    }
+                }
+                applied.await()
+            }
+            return res to elapsedMs
+        }
+
+        if (!currentCoroutineContext().isActive ||
+            !pendingOutgoingMeta.containsKey(pendingId) ||
+            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+        ) {
+            return RetryVerificationOutcome.ALREADY_SETTLED
+        }
+        val (firstRes, firstElapsedMs) = fetchAndReconcile()
+        if (!pendingOutgoingMeta.containsKey(pendingId) ||
+            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+        ) {
+            return RetryVerificationOutcome.ALREADY_SETTLED
+        }
+        if (firstRes.isFailure) {
+            return RetryVerificationOutcome.LINK_UNAVAILABLE
+        }
+        val stallThresholdMs = retryStallGraceMsOverrideForTest ?: 1_500L
+        if (stallThresholdMs > 0L && firstElapsedMs >= stallThresholdMs) {
+            delay(stallThresholdMs)
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return RetryVerificationOutcome.ALREADY_SETTLED
+            }
+            val (secondRes, _) = fetchAndReconcile()
+            if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return RetryVerificationOutcome.ALREADY_SETTLED
+            }
+            if (secondRes.isFailure) {
+                return RetryVerificationOutcome.LINK_UNAVAILABLE
+            }
+        }
+        return RetryVerificationOutcome.PROCEED_TO_SEND
+    }
+
+    private fun reconcileAmbiguousPendingRoomsOnReconnect() {
+        val roomsToCheck = outgoingSendTracker.roomsWithAmbiguousPending()
+        if (roomsToCheck.isEmpty()) return
+        val selected = selectedRoomId
+        for (rid in roomsToCheck) {
+            if (rid == selected) continue
+            ioScope.launch {
+                val res = fetchMessagesForRetryOverrideForTest?.invoke(rid)
+                    ?: bridgeClient.fetchMessages(rid, timeoutMs = 10_000L)
+                val fetched = res.getOrNull() ?: return@launch
+                if (fetched.isEmpty()) return@launch
+                onMain {
+                    reconcileFetchedMessagesIntoRoom(rid, fetched)
+                }
+            }
         }
     }
 
@@ -1512,6 +1701,7 @@ class AppStore(
                     refreshContactsFromBridge()
                     refreshSystemRequests()
                     reloadSelectedRoomIfTailAttached()
+                    reconcileAmbiguousPendingRoomsOnReconnect()
                     syncAccountConfigFromBridgeIfNeeded(account.uin)
                 }
 
@@ -1597,6 +1787,7 @@ class AppStore(
                             val nextList = trimLiveRoomMessages(roomId, MessageWindowReducer.sortAndDedupe(existing + message))
                             messagesByRoom = messagesByRoom + (roomId to nextList)
                             val persisted = nextList.firstOrNull { it.id == message.id } ?: message
+                            aliasUpdatedMessageMediaCache(roomId, existingMatch, persisted)
                             displayMsg = persisted
                             persistRoomMessages(roomId, listOf(persisted))
                         }
@@ -4602,6 +4793,7 @@ class AppStore(
         var newlyRecalled = false
         if (current != null) {
             var changed = false
+            var previousMsg: Message? = null
             var updatedMsg: Message? = null
             val updated = current.map { msg ->
                 if (!MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
@@ -4610,6 +4802,7 @@ class AppStore(
                     val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
                     if (merged != msg) {
                         changed = true
+                        previousMsg = msg
                         updatedMsg = merged
                         if (!msg.deleted && merged.deleted) newlyRecalled = true
                     }
@@ -4617,6 +4810,7 @@ class AppStore(
                 }
             }
             if (changed && updatedMsg != null) {
+                previousMsg?.let { aliasUpdatedMessageMediaCache(roomId, it, updatedMsg!!) }
                 messagesByRoom = messagesByRoom + (roomId to updated)
                 persistRoomMessages(roomId, listOf(updatedMsg!!))
             }
@@ -4624,8 +4818,12 @@ class AppStore(
         deferredIncomingByRoom[roomId]?.let { buf ->
             for (i in buf.indices) {
                 if (buf[i].id == messageId) {
-                    val merged = BridgeJsonMapper.mergeRenewMessage(buf[i], partialObj, baseUrl)
-                    if (!buf[i].deleted && merged.deleted) newlyRecalled = true
+                    val prev = buf[i]
+                    val merged = BridgeJsonMapper.mergeRenewMessage(prev, partialObj, baseUrl)
+                    if (!prev.deleted && merged.deleted) newlyRecalled = true
+                    if (merged != prev) {
+                        aliasUpdatedMessageMediaCache(roomId, prev, merged)
+                    }
                     buf[i] = merged
                 }
             }
@@ -4637,6 +4835,9 @@ class AppStore(
                 } else {
                     val merged = BridgeJsonMapper.mergeRenewMessage(msg, partialObj, baseUrl)
                     if (!msg.deleted && merged.deleted) newlyRecalled = true
+                    if (merged != msg) {
+                        aliasUpdatedMessageMediaCache(roomId, msg, merged)
+                    }
                     merged
                 }
             }
@@ -4661,7 +4862,16 @@ class AppStore(
         val existingRealById = existingReal.associateBy { it.id }
         val normalized = MessageWindowReducer.sortAndDedupe(messages).map { msg ->
             val existing = existingRealById[msg.id]
-            if (existing != null) MessageVisualClassifier.preserveRichFileMetadata(msg, existing) else msg
+                ?: existingReal.firstOrNull { MessageIdMatcher.isDuplicateMessageId(it.id, msg.id) }
+            if (existing != null) {
+                val merged = MessageVisualClassifier.preserveRichFileMetadata(msg, existing)
+                if (merged != existing) {
+                    aliasUpdatedMessageMediaCache(roomId, existing, merged)
+                }
+                merged
+            } else {
+                msg
+            }
         }
         persistRoomMessages(roomId, normalized)
         roomLoadedAtMs[roomId] = System.currentTimeMillis()
@@ -4699,21 +4909,39 @@ class AppStore(
                 baseReal.forEach { byId[it.id] = it }
                 val existingRealIds = existingReal.mapTo(HashSet()) { it.id }
                 val matchedNormalizedIds = HashSet<String>()
-                val pendingToKeep = existingPending.filter { m ->
-                    val matchedMsg = if (m.sendStatus == SendStatus.SENDING) {
-                        normalized.firstOrNull { f ->
-                            f.isSelf &&
-                                f.id !in matchedNormalizedIds &&
-                                existingRealIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
-                                matchesPendingMessage(m, f)
-                        }
-                    } else {
-                        null
+                val matchedPendingToReal = HashMap<String, Message>()
+                for (m in existingPending) {
+                    if (m.sendStatus != SendStatus.SENDING) continue
+                    val matchedMsg = normalized.firstOrNull { f ->
+                        f.isSelf &&
+                            f.id !in matchedNormalizedIds &&
+                            existingRealIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
+                            matchesPendingMessage(m, f)
                     }
                     if (matchedMsg != null) {
                         matchedNormalizedIds.add(matchedMsg.id)
+                        matchedPendingToReal[m.id] = matchedMsg
+                    }
+                }
+                for (m in existingPending) {
+                    if (m.sendStatus != SendStatus.FAILED || m.id in matchedPendingToReal) continue
+                    val matchedMsg = normalized.firstOrNull { f ->
+                        f.isSelf &&
+                            f.id !in matchedNormalizedIds &&
+                            existingRealIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
+                            outgoingSendTracker.canMatchFailedEcho(m.id, f, isLiveAddMessage = false) &&
+                            matchesPendingMessage(m, f)
+                    }
+                    if (matchedMsg != null) {
+                        matchedNormalizedIds.add(matchedMsg.id)
+                        matchedPendingToReal[m.id] = matchedMsg
+                    }
+                }
+                val pendingToKeep = existingPending.filter { m ->
+                    val matchedMsg = matchedPendingToReal[m.id]
+                    if (matchedMsg != null) {
                         val removedMeta = pendingOutgoingMeta.remove(m.id)
-                        pendingSendJobs.remove(m.id)?.cancel()
+                        outgoingSendTracker.recordClaimedServerMessageId(roomId, matchedMsg.id)
                         cleanupSettledPendingTracking(m.id)
                         val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
                         recordStableMessageKeyAlias(m.id, enriched.id)
@@ -5406,13 +5634,33 @@ class AppStore(
         }
 
         reattachToLiveTailForOutgoing(roomId)
+        val existingSnapshot = messagesByRoom[roomId].orEmpty()
         val now = nextOptimisticBaseTime(roomId)
         val timestamp = formatHourMinute(now)
         val reply = replyMsg?.let { ReplyPreview.fromMessage(it) }
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
-        val isConnectedNow = bridgeClient.isConnected
-        val sentOk = if (isConnectedNow) bridgeClient.sendTextMessage(roomId, text, replyMsg, activeMentions) else false
+        val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, activeMentions)
+        val isConnectedNow = isBridgeReadyForOutgoing()
+        val sentOk = if (isConnectedNow) {
+            sendTextViaBridge(
+                roomId = roomId,
+                content = text,
+                replyTo = replyMsg,
+                atMentions = activeMentions,
+                onRejected = {
+                    onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，消息发送失败")
+                },
+            )
+        } else {
+            false
+        }
+        if (sentOk) {
+            outgoingSendTracker.markDispatched(pendingId, attemptToken)
+        } else {
+            outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+        }
         val optimisticContent = MessageFormatter.formatOutgoingWithMentions(text, activeMentions)
         val pendingMsg = Message(
             id = pendingId,
@@ -5426,12 +5674,11 @@ class AppStore(
             replyTo = reply,
             sendStatus = if (sentOk) SendStatus.SENDING else SendStatus.FAILED,
         )
-        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, activeMentions)
         appendOptimisticMessages(roomId, listOf(pendingMsg))
         replyingTo = null
         clearDraftAfterSend(roomId, clearText = true, clearReply = true)
         if (sentOk) {
-            schedulePendingTimeout(roomId, pendingId)
+            schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
         } else {
             emitToast(if (isConnectedNow) "发送失败，可点击重试" else "Bifröst 未连接，消息发送失败")
         }
@@ -5445,14 +5692,32 @@ class AppStore(
     ): List<Message> {
         var resolvedMessage = message
         val baseList = if (message.isSelf) {
-            val idxToDrop = existing.indexOfFirst {
-                it.id.startsWith("pending-") &&
-                    it.sendStatus == SendStatus.SENDING &&
-                    matchesPendingMessage(it, message)
+            val alreadySettled = existing.any {
+                !it.id.startsWith("pending-") && MessageIdMatcher.isDuplicateMessageId(it.id, message.id)
+            }
+            val idxToDrop = if (alreadySettled) {
+                -1
+            } else {
+                val sendingIdx = existing.indexOfFirst {
+                    it.id.startsWith("pending-") &&
+                        it.sendStatus == SendStatus.SENDING &&
+                        matchesPendingMessage(it, message)
+                }
+                if (sendingIdx >= 0) {
+                    sendingIdx
+                } else {
+                    existing.indexOfFirst {
+                        it.id.startsWith("pending-") &&
+                            it.sendStatus == SendStatus.FAILED &&
+                            outgoingSendTracker.canMatchFailedEcho(it.id, message, isLiveAddMessage = true) &&
+                            matchesPendingMessage(it, message)
+                    }
+                }
             }
             if (idxToDrop >= 0) {
                 val dropped = existing[idxToDrop]
                 val removedMeta = pendingOutgoingMeta.remove(dropped.id)
+                outgoingSendTracker.recordClaimedServerMessageId(roomId, message.id)
                 cleanupSettledPendingTracking(dropped.id)
                 resolvedMessage = enrichIncomingFromPending(roomId, dropped, removedMeta, message)
                 recordStableMessageKeyAlias(dropped.id, resolvedMessage.id)
@@ -5499,30 +5764,55 @@ class AppStore(
             existingSettled.forEach { byId[it.id] = it }
         }
         fetched.forEach { incomingMsg ->
-            val prev = byId[incomingMsg.id] ?: existingSettledById[incomingMsg.id]
-            byId[incomingMsg.id] = if (prev != null) {
+            val prev = byId[incomingMsg.id]
+                ?: existingSettledById[incomingMsg.id]
+                ?: existingSettled.firstOrNull { MessageIdMatcher.isDuplicateMessageId(it.id, incomingMsg.id) }
+            val merged = if (prev != null) {
                 MessageVisualClassifier.preserveRichFileMetadata(incomingMsg, prev)
             } else {
                 incomingMsg
             }
+            if (prev != null && merged != prev) {
+                aliasUpdatedMessageMediaCache(roomId, prev, merged)
+            }
+            byId[incomingMsg.id] = merged
         }
         val existingSettledIds = existingSettled.mapTo(HashSet()) { it.id }
+        val existingPending = existing.filter { it.id.startsWith("pending-") }
         val matchedFetchedIds = HashSet<String>()
-        val pendingToKeep = existing.filter { m ->
-            if (!m.id.startsWith("pending-")) return@filter false
-            val matchedMsg = if (m.sendStatus == SendStatus.SENDING) {
-                fetched.firstOrNull { f ->
-                    f.isSelf &&
-                        f.id !in matchedFetchedIds &&
-                        existingSettledIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
-                        matchesPendingMessage(m, f)
-                }
-            } else {
-                null
+        val matchedPendingToReal = HashMap<String, Message>()
+        for (m in existingPending) {
+            if (m.sendStatus != SendStatus.SENDING) continue
+            val matchedMsg = fetched.firstOrNull { f ->
+                f.isSelf &&
+                    f.id !in matchedFetchedIds &&
+                    existingSettledIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
+                    matchesPendingMessage(m, f)
             }
             if (matchedMsg != null) {
                 matchedFetchedIds.add(matchedMsg.id)
+                matchedPendingToReal[m.id] = matchedMsg
+            }
+        }
+        for (m in existingPending) {
+            if (m.sendStatus != SendStatus.FAILED || m.id in matchedPendingToReal) continue
+            val matchedMsg = fetched.firstOrNull { f ->
+                f.isSelf &&
+                    f.id !in matchedFetchedIds &&
+                    existingSettledIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
+                    outgoingSendTracker.canMatchFailedEcho(m.id, f, isLiveAddMessage = false) &&
+                    matchesPendingMessage(m, f)
+            }
+            if (matchedMsg != null) {
+                matchedFetchedIds.add(matchedMsg.id)
+                matchedPendingToReal[m.id] = matchedMsg
+            }
+        }
+        val pendingToKeep = existingPending.filter { m ->
+            val matchedMsg = matchedPendingToReal[m.id]
+            if (matchedMsg != null) {
                 val removedMeta = pendingOutgoingMeta.remove(m.id)
+                outgoingSendTracker.recordClaimedServerMessageId(roomId, matchedMsg.id)
                 cleanupSettledPendingTracking(m.id)
                 val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
                 recordStableMessageKeyAlias(m.id, enriched.id)
@@ -5614,6 +5904,9 @@ class AppStore(
                 )
                 val realKey = MediaCacheKey.forMessageFile(roomId, incoming.id, enrichedVideo)
                 MediaVisualMetaCache.alias(pendingKey, pendingFile?.url, realKey, enrichedVideo.url)
+                if (pendingKey != null) {
+                    DesktopVideoPosterManager.aliasCachedPoster(pendingKey, realKey)
+                }
                 val finalDurationMs = videoMeta?.durationMs?.takeIf { it > 0L }
                     ?: cachedMeta?.durationMs?.takeIf { it > 0L }
                     ?: (mergedDurationSec?.toLong()?.times(1000L) ?: 0L)
@@ -5680,6 +5973,114 @@ class AppStore(
         return incoming.copy(files = updatedFiles)
     }
 
+    internal fun matchIncomingFileForVideoEcho(
+        incomingMessage: Message,
+        expectedFileName: String?,
+    ): MessageFile? {
+        incomingMessage.files.firstOrNull { it.isVideo }?.let { return it }
+        val cleanExpected = expectedFileName?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanExpected != null) {
+            incomingMessage.files.firstOrNull {
+                !it.isImage && it.name?.trim().equals(cleanExpected, ignoreCase = true)
+            }?.let { return it }
+        }
+        incomingMessage.files.firstOrNull {
+            !it.isImage && MediaCacheKey.isLikelyVideoFileName(it.name)
+        }?.let { return it }
+        return incomingMessage.files.singleOrNull { !it.isImage && !it.isAudio }
+    }
+
+    private fun aliasCacheKeyWithFallback(
+        mgr: MediaCacheManager,
+        fromKey: String,
+        toKey: String,
+        roomId: Long,
+        messageId: String,
+        sourceUrl: String,
+    ) {
+        if (fromKey.isBlank() || toKey.isBlank()) return
+        if (mgr.aliasCachedEntryInMemory(
+                fromKey = fromKey,
+                toKey = toKey,
+                roomId = roomId,
+                messageId = messageId,
+                sourceUrl = sourceUrl,
+            )
+        ) {
+            onMain { cacheRevision += 1 }
+            return
+        }
+        if (MediaCacheKey.isPendingCacheKey(fromKey) && mgr.isCached(toKey)) {
+            return
+        }
+        ioScope.launch {
+            if (mgr.aliasCachedEntry(
+                    fromKey = fromKey,
+                    toKey = toKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    sourceUrl = sourceUrl,
+                )
+            ) {
+                onMain { cacheRevision += 1 }
+            }
+        }
+    }
+
+    private fun aliasUpdatedMessageMediaCache(
+        roomId: Long,
+        oldMessage: Message,
+        newMessage: Message,
+    ) {
+        if (oldMessage.files.isEmpty() || newMessage.files.isEmpty()) return
+        val mgr = mediaCache ?: return
+        val idChanged = oldMessage.id != newMessage.id
+        val oldCount = oldMessage.files.size
+        val newCount = newMessage.files.size
+        for (idx in newMessage.files.indices) {
+            val newFile = newMessage.files[idx]
+            if (newFile.isImage) continue
+            val oldFile = oldMessage.files.getOrNull(idx)?.takeIf { !it.isImage }
+                ?: newFile.name?.trim()?.takeIf { it.isNotEmpty() }?.let { targetName ->
+                    oldMessage.files.firstOrNull {
+                        !it.isImage && it.name?.trim().equals(targetName, ignoreCase = true)
+                    }
+                }
+                ?: if (oldCount == 1 && newCount == 1) {
+                    oldMessage.files.firstOrNull { !it.isImage }
+                } else {
+                    null
+                }
+                ?: continue
+            val oldKey = MediaCacheKey.forMessageFile(roomId, oldMessage.id, oldFile)
+            val newKey = MediaCacheKey.forMessageFile(roomId, newMessage.id, newFile)
+            val urlChanged = oldFile.url != newFile.url &&
+                (newFile.url.startsWith("http://", ignoreCase = true) ||
+                    newFile.url.startsWith("https://", ignoreCase = true))
+            if (oldKey == newKey && !idChanged && !urlChanged) continue
+            aliasCacheKeyWithFallback(
+                mgr = mgr,
+                fromKey = oldKey,
+                toKey = newKey,
+                roomId = roomId,
+                messageId = newMessage.id,
+                sourceUrl = newFile.url,
+            )
+            if (oldFile.isVideo || newFile.isVideo) {
+                aliasCacheKeyWithFallback(
+                    mgr = mgr,
+                    fromKey = MediaCacheKey.videoPosterKeyFor(oldKey),
+                    toKey = MediaCacheKey.videoPosterKeyFor(newKey),
+                    roomId = roomId,
+                    messageId = newMessage.id,
+                    sourceUrl = "",
+                )
+                DesktopVideoPosterManager.aliasCachedPoster(oldKey, newKey)
+                MediaVisualMetaCache.alias(oldKey, oldFile.url, newKey, newFile.url)
+            }
+        }
+    }
+
     private fun aliasPendingImageCacheIfPresent(
         roomId: Long,
         meta: PendingOutgoingPayload?,
@@ -5721,41 +6122,56 @@ class AppStore(
             val fromKey = meta.pendingCacheKey ?: return
             val realAudio = incomingMessage.files.firstOrNull { it.isAudio } ?: return
             val toKey = MediaCacheKey.forMessageFile(roomId, incomingMessage.id, realAudio)
-            ioScope.launch {
-                mgr.aliasCachedEntry(
-                    fromKey = fromKey,
-                    toKey = toKey,
-                    roomId = roomId,
-                    messageId = incomingMessage.id,
-                    sourceUrl = realAudio.url,
-                )
-            }
+            aliasCacheKeyWithFallback(
+                mgr = mgr,
+                fromKey = fromKey,
+                toKey = toKey,
+                roomId = roomId,
+                messageId = incomingMessage.id,
+                sourceUrl = realAudio.url,
+            )
             return
         }
         if (meta is PendingOutgoingPayload.Video) {
             meta.stagedTempFile?.let { tmpPath -> runCatching { File(tmpPath).delete() } }
-            val realVideo = incomingMessage.files.firstOrNull { it.isVideo } ?: return
+            val realVideo = matchIncomingFileForVideoEcho(incomingMessage, meta.fileName) ?: return
             val toKey = MediaCacheKey.forMessageFile(roomId, incomingMessage.id, realVideo)
-            ioScope.launch {
-                meta.pendingVideoCacheKey?.let { fromVideoKey ->
-                    mgr.aliasCachedEntry(
-                        fromKey = fromVideoKey,
-                        toKey = toKey,
-                        roomId = roomId,
-                        messageId = incomingMessage.id,
-                        sourceUrl = realVideo.url,
-                    )
-                }
-                meta.posterCacheKey?.let { fromPosterKey ->
-                    mgr.aliasCachedEntry(
-                        fromKey = fromPosterKey,
-                        toKey = MediaCacheKey.videoPosterKeyFor(toKey),
-                        roomId = roomId,
-                        messageId = incomingMessage.id,
-                        sourceUrl = "",
-                    )
-                }
+            meta.pendingVideoCacheKey?.let { fromVideoKey ->
+                aliasCacheKeyWithFallback(
+                    mgr = mgr,
+                    fromKey = fromVideoKey,
+                    toKey = toKey,
+                    roomId = roomId,
+                    messageId = incomingMessage.id,
+                    sourceUrl = realVideo.url,
+                )
+                DesktopVideoPosterManager.aliasCachedPoster(fromVideoKey, toKey)
+                MediaVisualMetaCache.alias(fromVideoKey, null, toKey, realVideo.url)
             }
+            meta.posterCacheKey?.let { fromPosterKey ->
+                aliasCacheKeyWithFallback(
+                    mgr = mgr,
+                    fromKey = fromPosterKey,
+                    toKey = MediaCacheKey.videoPosterKeyFor(toKey),
+                    roomId = roomId,
+                    messageId = incomingMessage.id,
+                    sourceUrl = "",
+                )
+            }
+            return
+        }
+        if (meta is PendingOutgoingPayload.File) {
+            val fromKey = meta.pendingCacheKey ?: return
+            val realFile = matchIncomingFileForVideoEcho(incomingMessage, meta.fileName) ?: return
+            val toKey = MediaCacheKey.forMessageFile(roomId, incomingMessage.id, realFile)
+            aliasCacheKeyWithFallback(
+                mgr = mgr,
+                fromKey = fromKey,
+                toKey = toKey,
+                roomId = roomId,
+                messageId = incomingMessage.id,
+                sourceUrl = realFile.url,
+            )
             return
         }
         val realImg = incomingMessage.files.firstOrNull { it.isImage } ?: return
@@ -5763,15 +6179,14 @@ class AppStore(
         when (meta) {
             is PendingOutgoingPayload.Image -> {
                 val fromKey = meta.pendingCacheKey ?: return
-                ioScope.launch {
-                    mgr.aliasCachedEntry(
-                        fromKey = fromKey,
-                        toKey = toKey,
-                        roomId = roomId,
-                        messageId = incomingMessage.id,
-                        sourceUrl = realImg.url,
-                    )
-                }
+                aliasCacheKeyWithFallback(
+                    mgr = mgr,
+                    fromKey = fromKey,
+                    toKey = toKey,
+                    roomId = roomId,
+                    messageId = incomingMessage.id,
+                    sourceUrl = realImg.url,
+                )
             }
             is PendingOutgoingPayload.Sticker -> {
                 ioScope.launch {
@@ -5878,6 +6293,13 @@ class AppStore(
             emitToast("Bifröst 未连接，无法重试发送")
             return
         }
+        val ticket = outgoingSendTracker.beginRetry(roomId, pendingId, current) ?: return
+        val attemptToken = ticket.attemptToken
+        val needsServerVerification = ticket.needsServerVerification
+        pendingTimeoutJobs.remove(pendingId)?.cancel()
+        pendingSendJobs.remove(pendingId)?.cancel()
+        // Synchronously transition to SENDING before any emit or coroutine launch to prevent double-tap races.
+        updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
         val replyMsg = pendingMsg.replyTo?.let { rp ->
             current.firstOrNull { it.id == rp.messageId }
                 ?: Message(
@@ -5893,24 +6315,50 @@ class AppStore(
                     code = rp.code,
                 )
         }
+        suspend fun abortOnLinkUnavailable() {
+            onMain {
+                if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+                if (!outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)) return@onMain
+                pendingVideoProgress = pendingVideoProgress - pendingId
+                pendingFileProgress = pendingFileProgress - pendingId
+                markPendingFailed(roomId, pendingId)
+                emitToast("网络连接不稳定，请稍后重试")
+            }
+        }
         when (val meta = pendingOutgoingMeta[pendingId]) {
             is PendingOutgoingPayload.Image -> {
-                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
                 val job = ioScope.launch(start = CoroutineStart.LAZY) {
+                    if (needsServerVerification) {
+                        when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
+                            RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.LINK_UNAVAILABLE -> {
+                                abortOnLinkUnavailable()
+                                return@launch
+                            }
+                            RetryVerificationOutcome.PROCEED_TO_SEND -> Unit
+                        }
+                    }
                     val bytes = meta.bytes ?: meta.localFilePath?.let { path ->
                         runCatching { File(path).takeIf { it.exists() }?.readBytes() }.getOrNull()
                     }
-                    if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
+                    if (!currentCoroutineContext().isActive ||
+                        !pendingOutgoingMeta.containsKey(pendingId) ||
+                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
+                        return@launch
+                    }
                     if (bytes == null) {
                         onMain {
-                            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                            if (pendingOutgoingMeta.containsKey(pendingId) &&
+                                outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                            ) {
                                 markPendingFailed(roomId, pendingId)
                                 emitToast("原图片缓存已失效，请重新选择发送")
                             }
                         }
                         return@launch
                     }
-                    val res = bridgeClient.sendImageMessage(
+                    val res = sendImageViaBridge(
                         roomId = roomId,
                         imageBytes = bytes,
                         mimeType = meta.mimeType,
@@ -5921,9 +6369,14 @@ class AppStore(
                         imageSummary = prefsState.effectiveCustomMessageSummary,
                         original = meta.sendOriginal,
                         onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                        onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
                     )
                     onMain {
-                        if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+                        if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                        ) {
+                            return@onMain
+                        }
                         res.onSuccess {
                             schedulePendingTimeout(
                                 roomId,
@@ -5933,9 +6386,15 @@ class AppStore(
                                     isVideo = false,
                                     isOriginal = meta.sendOriginal,
                                 ),
+                                attemptToken = attemptToken,
                             )
                         }.onFailure { err ->
                             removePendingUploadHashesFor(pendingId)
+                            if (outgoingSendTracker.hasDispatchedCurrentAttempt(pendingId)) {
+                                outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)
+                            } else {
+                                outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                            }
                             markPendingFailed(roomId, pendingId)
                             emitToast(err.message ?: "图片重试发送失败")
                         }
@@ -5944,20 +6403,45 @@ class AppStore(
                 registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.Sticker -> {
-                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
                 val job = ioScope.launch(start = CoroutineStart.LAZY) {
-                    if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
-                    val sentOk = bridgeClient.sendStickerMessage(
+                    if (needsServerVerification) {
+                        when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
+                            RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.LINK_UNAVAILABLE -> {
+                                abortOnLinkUnavailable()
+                                return@launch
+                            }
+                            RetryVerificationOutcome.PROCEED_TO_SEND -> Unit
+                        }
+                    }
+                    if (!currentCoroutineContext().isActive ||
+                        !pendingOutgoingMeta.containsKey(pendingId) ||
+                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
+                        return@launch
+                    }
+                    val sentOk = sendStickerViaBridge(
                         roomId = roomId,
                         stickerUrl = meta.stickerUrl,
                         replyTo = replyMsg,
                         imageSummary = prefsState.effectiveCustomMessageSummary,
+                        onRejected = {
+                            onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，表情重试发送失败")
+                        },
                     )
+                    if (sentOk) {
+                        outgoingSendTracker.markDispatched(pendingId, attemptToken)
+                    }
                     onMain {
-                        if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+                        if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                        ) {
+                            return@onMain
+                        }
                         if (sentOk) {
-                            schedulePendingTimeout(roomId, pendingId)
+                            schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
                         } else {
+                            outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
                             markPendingFailed(roomId, pendingId)
                             emitToast("表情重试发送失败")
                         }
@@ -5966,8 +6450,17 @@ class AppStore(
                 registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.Voice -> {
-                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
                 val job = ioScope.launch(start = CoroutineStart.LAZY) {
+                    if (needsServerVerification) {
+                        when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
+                            RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.LINK_UNAVAILABLE -> {
+                                abortOnLinkUnavailable()
+                                return@launch
+                            }
+                            RetryVerificationOutcome.PROCEED_TO_SEND -> Unit
+                        }
+                    }
                     val bytes = meta.bytes
                         ?: meta.localFilePath?.let { path ->
                             runCatching { File(path).takeIf { it.exists() }?.readBytes() }.getOrNull()
@@ -5976,10 +6469,17 @@ class AppStore(
                             mediaCache?.getCachedFile(key, touchAccess = false)
                                 ?.let { f -> runCatching { f.readBytes() }.getOrNull() }
                         }
-                    if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
+                    if (!currentCoroutineContext().isActive ||
+                        !pendingOutgoingMeta.containsKey(pendingId) ||
+                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
+                        return@launch
+                    }
                     if (bytes == null || bytes.isEmpty()) {
                         onMain {
-                            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                            if (pendingOutgoingMeta.containsKey(pendingId) &&
+                                outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                            ) {
                                 markPendingFailed(roomId, pendingId)
                                 emitToast("语音缓存已失效，无法重试发送")
                             }
@@ -5992,13 +6492,23 @@ class AppStore(
                         mimeType = meta.mimeType,
                         replyTo = replyMsg,
                         onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                        onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
                     )
                     onMain {
-                        if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+                        if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                        ) {
+                            return@onMain
+                        }
                         res.onSuccess {
-                            schedulePendingTimeout(roomId, pendingId, 35_000L)
+                            schedulePendingTimeout(roomId, pendingId, 35_000L, attemptToken = attemptToken)
                         }.onFailure { err ->
                             removePendingUploadHashesFor(pendingId)
+                            if (outgoingSendTracker.hasDispatchedCurrentAttempt(pendingId)) {
+                                outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)
+                            } else {
+                                outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                            }
                             markPendingFailed(roomId, pendingId)
                             emitToast(err.message ?: "语音重试发送失败")
                         }
@@ -6007,31 +6517,54 @@ class AppStore(
                 registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.Video -> {
-                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
                 pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("准备中…", null))
                 val job = ioScope.launch(start = CoroutineStart.LAZY) {
+                    if (needsServerVerification) {
+                        when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
+                            RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.LINK_UNAVAILABLE -> {
+                                abortOnLinkUnavailable()
+                                return@launch
+                            }
+                            RetryVerificationOutcome.PROCEED_TO_SEND -> Unit
+                        }
+                    }
                     processAndUploadVideoTask(
                         roomId = roomId,
                         pendingId = pendingId,
                         meta = meta,
+                        attemptToken = attemptToken,
                     )
                 }
                 registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.File -> {
-                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
                 pendingFileProgress = pendingFileProgress + (pendingId to 0f)
                 val job = ioScope.launch(start = CoroutineStart.LAZY) {
+                    if (needsServerVerification) {
+                        when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
+                            RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.LINK_UNAVAILABLE -> {
+                                abortOnLinkUnavailable()
+                                return@launch
+                            }
+                            RetryVerificationOutcome.PROCEED_TO_SEND -> Unit
+                        }
+                    }
                     val onProgress: (Float) -> Unit = { ratio ->
                         onMain {
-                            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                            if (pendingOutgoingMeta.containsKey(pendingId) &&
+                                outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                            ) {
                                 pendingFileProgress = pendingFileProgress + (pendingId to ratio.coerceIn(0f, 1f))
                             }
                         }
                     }
                     val onCacheHit: () -> Unit = {
                         onMain {
-                            if (pendingOutgoingMeta.containsKey(pendingId)) {
+                            if (pendingOutgoingMeta.containsKey(pendingId) &&
+                                outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                            ) {
                                 pendingFileProgress = pendingFileProgress + (pendingId to null)
                             }
                         }
@@ -6045,6 +6578,7 @@ class AppStore(
                                 mimeType = meta.mimeType,
                                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                                 onCacheHit = onCacheHit,
+                                onSendMessageDispatched = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
                                 onProgress = onProgress,
                             )
                         }
@@ -6060,6 +6594,7 @@ class AppStore(
                                     mimeType = meta.mimeType,
                                     onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                                     onCacheHit = onCacheHit,
+                                    onSendMessageDispatched = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
                                     onProgress = onProgress,
                                 )
                             }
@@ -6067,14 +6602,20 @@ class AppStore(
                         else -> Result.failure(IllegalStateException("原文件引用已失效，请重新选择发送"))
                     }
                     onMain {
-                        if (!pendingOutgoingMeta.containsKey(pendingId)) {
-                            pendingFileProgress = pendingFileProgress - pendingId
+                        if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                        ) {
+                            if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                                pendingFileProgress = pendingFileProgress - pendingId
+                            }
                             return@onMain
                         }
                         res.onSuccess {
                             pendingFileProgress = pendingFileProgress + (pendingId to null)
-                            schedulePendingTimeout(roomId, pendingId, 60_000L)
+                            schedulePendingTimeout(roomId, pendingId, 60_000L, attemptToken = attemptToken)
                         }.onFailure { err ->
+                            removePendingUploadHashesFor(pendingId)
+                            outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
                             pendingFileProgress = pendingFileProgress - pendingId
                             markPendingFailed(roomId, pendingId)
                             emitToast(err.message ?: "文件重试发送失败：${meta.fileName}")
@@ -6084,22 +6625,50 @@ class AppStore(
                 registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.Repeat -> {
-                updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
-                ioScope.launch {
-                    val sentOk = bridgeClient.sendPlusOneMessage(
+                val job = ioScope.launch(start = CoroutineStart.LAZY) {
+                    if (needsServerVerification) {
+                        when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
+                            RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.LINK_UNAVAILABLE -> {
+                                abortOnLinkUnavailable()
+                                return@launch
+                            }
+                            RetryVerificationOutcome.PROCEED_TO_SEND -> Unit
+                        }
+                    }
+                    if (!currentCoroutineContext().isActive ||
+                        !pendingOutgoingMeta.containsKey(pendingId) ||
+                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
+                        return@launch
+                    }
+                    val sentOk = sendPlusOneViaBridge(
                         roomId = roomId,
                         message = meta.sourceMessage,
                         imageSummary = prefsState.effectiveCustomMessageSummary,
+                        onRejected = {
+                            onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，复读重试发送失败")
+                        },
                     )
+                    if (sentOk) {
+                        outgoingSendTracker.markDispatched(pendingId, attemptToken)
+                    }
                     onMain {
+                        if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                        ) {
+                            return@onMain
+                        }
                         if (sentOk) {
-                            schedulePendingTimeout(roomId, pendingId)
+                            schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
                         } else {
+                            outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
                             markPendingFailed(roomId, pendingId)
                             emitToast("复读重试发送失败")
                         }
                     }
                 }
+                registerAndStartPendingJob(pendingId, job)
             }
             is PendingOutgoingPayload.Text, null -> {
                 val (text, mentions) = if (meta is PendingOutgoingPayload.Text) {
@@ -6107,12 +6676,68 @@ class AppStore(
                 } else {
                     MessageFormatter.replaceFacesAndMentionsPlain(pendingMsg.content) to emptyList()
                 }
-                val sentOk = bridgeClient.sendTextMessage(roomId, text, replyMsg, mentions)
-                updatePendingStatus(roomId, pendingId, if (sentOk) SendStatus.SENDING else SendStatus.FAILED)
-                if (sentOk) {
-                    schedulePendingTimeout(roomId, pendingId)
+                if (needsServerVerification) {
+                    val job = ioScope.launch(start = CoroutineStart.LAZY) {
+                        when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
+                            RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.LINK_UNAVAILABLE -> {
+                                abortOnLinkUnavailable()
+                                return@launch
+                            }
+                            RetryVerificationOutcome.PROCEED_TO_SEND -> Unit
+                        }
+                        if (!currentCoroutineContext().isActive ||
+                            !pendingOutgoingMeta.containsKey(pendingId) ||
+                            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                        ) {
+                            return@launch
+                        }
+                        val sentOk = sendTextViaBridge(
+                            roomId = roomId,
+                            content = text,
+                            replyTo = replyMsg,
+                            atMentions = mentions,
+                            onRejected = {
+                                onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，重试发送失败")
+                            },
+                        )
+                        if (sentOk) {
+                            outgoingSendTracker.markDispatched(pendingId, attemptToken)
+                        }
+                        onMain {
+                            if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                            ) {
+                                return@onMain
+                            }
+                            if (sentOk) {
+                                schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
+                            } else {
+                                outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                                markPendingFailed(roomId, pendingId)
+                                emitToast("重试发送失败")
+                            }
+                        }
+                    }
+                    registerAndStartPendingJob(pendingId, job)
                 } else {
-                    emitToast("重试发送失败")
+                    val sentOk = sendTextViaBridge(
+                        roomId = roomId,
+                        content = text,
+                        replyTo = replyMsg,
+                        atMentions = mentions,
+                        onRejected = {
+                            onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，重试发送失败")
+                        },
+                    )
+                    if (sentOk) {
+                        outgoingSendTracker.markDispatched(pendingId, attemptToken)
+                        schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
+                    } else {
+                        outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                        markPendingFailed(roomId, pendingId)
+                        emitToast("重试发送失败")
+                    }
                 }
             }
         }
@@ -6124,15 +6749,10 @@ class AppStore(
 
     fun deletePendingMessage(roomId: Long, pendingId: String) {
         val removed = pendingOutgoingMeta.remove(pendingId)
-        pendingCreatedAtMs.remove(pendingId)
-        pendingSendJobs.remove(pendingId)?.cancel()
-        pendingTimeoutJobs.remove(pendingId)?.cancel()
-        removePendingUploadHashesFor(pendingId)
+        cleanupSettledPendingTracking(pendingId)
         if (removed is PendingOutgoingPayload.Video) {
             removed.stagedTempFile?.let { path -> runCatching { File(path).delete() } }
         }
-        pendingVideoProgress = pendingVideoProgress - pendingId
-        pendingFileProgress = pendingFileProgress - pendingId
         val current = messagesByRoom[roomId] ?: return
         messagesByRoom = messagesByRoom + (roomId to current.filterNot { it.id == pendingId })
     }
@@ -6142,13 +6762,27 @@ class AppStore(
     }
 
     internal fun handleSendMessageFailed(roomId: Long, fileHash: String?, @Suppress("UNUSED_PARAMETER") error: String) {
+        val hasExplicitHash = !fileHash.isNullOrBlank()
         val mapped = pendingUploadHashes.consume(roomId, fileHash)
-        val targetPendingId = mapped ?: messagesByRoom[roomId].orEmpty().firstOrNull { msg ->
-            msg.id.startsWith("pending-") &&
-                msg.isSelf &&
-                msg.sendStatus == SendStatus.SENDING &&
-                msg.files.any { !it.isImage && !it.isAudio }
-        }?.id ?: return
+        val targetPendingId = mapped ?: if (!hasExplicitHash) {
+            messagesByRoom[roomId].orEmpty().firstOrNull { msg ->
+                msg.id.startsWith("pending-") &&
+                    msg.isSelf &&
+                    msg.sendStatus == SendStatus.SENDING &&
+                    msg.files.any { !it.isImage && !it.isAudio } &&
+                    outgoingSendTracker.hasDispatchedCurrentAttempt(msg.id)
+            }?.id
+        } else {
+            null
+        } ?: return
+        if (outgoingSendTracker.isUndispatchedRetryInFlight(targetPendingId)) {
+            if (mapped != null && !fileHash.isNullOrBlank()) {
+                pendingUploadHashes.register(fileHash, roomId, targetPendingId)
+            }
+            return
+        }
+        outgoingSendTracker.markExplicitServerFailure(targetPendingId)
+        pendingSendJobs.remove(targetPendingId)?.cancel()
         removePendingUploadHashesFor(targetPendingId)
         pendingTimeoutJobs.remove(targetPendingId)?.cancel()
         if (pendingVideoProgress.containsKey(targetPendingId)) {
@@ -6202,13 +6836,26 @@ class AppStore(
         updatePendingStatus(roomId, pendingId, SendStatus.FAILED)
     }
 
-    private fun schedulePendingTimeout(roomId: Long, pendingId: String, timeoutMs: Long = 15_000L) {
+    private fun schedulePendingTimeout(
+        roomId: Long,
+        pendingId: String,
+        timeoutMs: Long = 15_000L,
+        attemptToken: Long? = null,
+    ) {
+        val effectiveTimeoutMs = pendingTimeoutMsOverrideForTest ?: timeoutMs
         val job = ioScope.launch(start = CoroutineStart.LAZY) {
-            delay(timeoutMs)
+            delay(effectiveTimeoutMs)
             onMain {
                 if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+                if (attemptToken != null && !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)) {
+                    return@onMain
+                }
                 val list = messagesByRoom[roomId] ?: return@onMain
                 if (list.any { it.id == pendingId && it.sendStatus == SendStatus.SENDING }) {
+                    if (attemptToken != null && !outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)) {
+                        return@onMain
+                    }
+                    pendingSendJobs.remove(pendingId)?.cancel()
                     removePendingUploadHashesFor(pendingId)
                     if (pendingVideoProgress.containsKey(pendingId)) {
                         pendingVideoProgress = pendingVideoProgress - pendingId
@@ -6221,7 +6868,9 @@ class AppStore(
             }
         }
         pendingTimeoutJobs.put(pendingId, job)?.cancel()
-        if (!pendingOutgoingMeta.containsKey(pendingId)) {
+        if (!pendingOutgoingMeta.containsKey(pendingId) ||
+            (attemptToken != null && !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken))
+        ) {
             pendingTimeoutJobs.remove(pendingId, job)
             job.cancel()
             return
@@ -6502,16 +7151,26 @@ class AppStore(
         val mediaMgr = mediaCache
         val primaryKey = MediaCacheKey.forMessageFile(msg.roomId, msg.id, file)
         val cached = withContext(Dispatchers.IO) {
-            mediaMgr?.getCachedOriginalFile(primaryKey, resolvedInitial, touchAccess = true)
-                ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
-                ?: if (resolvedInitial != file.url) {
-                    mediaMgr?.getCachedFile(
-                        MediaCacheKey.forMessageFile(msg.roomId, msg.id, file.copy(url = resolvedInitial)),
-                        touchAccess = true,
-                    )?.takeIf { it.exists() && it.isFile && it.length() > 0L }
-                } else {
-                    null
-                }
+            if (file.isImage) {
+                mediaMgr?.getCachedOriginalFile(primaryKey, resolvedInitial, touchAccess = true)
+                    ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+                    ?: if (resolvedInitial != file.url) {
+                        mediaMgr?.getCachedFile(
+                            MediaCacheKey.forMessageFile(msg.roomId, msg.id, file.copy(url = resolvedInitial)),
+                            touchAccess = true,
+                        )?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+                    } else {
+                        null
+                    }
+            } else {
+                mediaMgr?.getCachedFileForMessageFile(
+                    roomId = msg.roomId,
+                    messageId = msg.id,
+                    file = file,
+                    resolvedUrl = resolvedInitial,
+                    touchAccess = true,
+                )?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+            }
         }
         if (cached != null) {
             return block(cached)
@@ -7223,9 +7882,28 @@ class AppStore(
             return
         }
 
+        val videoItems = payload.items.filter {
+            !it.mimeType.startsWith("image/", ignoreCase = true) &&
+                MediaCacheKey.isLikelyVideoAttachment(it.mimeType, it.displayName)
+        }
+        val otherItems = payload.items.filterNot {
+            !it.mimeType.startsWith("image/", ignoreCase = true) &&
+                MediaCacheKey.isLikelyVideoAttachment(it.mimeType, it.displayName)
+        }
+        if (videoItems.isNotEmpty()) {
+            sendVideoFiles(
+                roomId = targetRoomId,
+                files = videoItems.map { it.file },
+                caption = if (otherItems.isEmpty()) text else "",
+                sendOriginal = false,
+                displayNames = videoItems.map { it.displayName },
+            )
+        }
+        if (otherItems.isEmpty()) return
+
         ioScope.launch {
             var captionSent = false
-            for (item in payload.items) {
+            for (item in otherItems) {
                 val readRes = runCatching {
                     FileInputStream(item.file).use { stream ->
                         readBoundedBytesOrThrow(
@@ -7329,7 +8007,7 @@ class AppStore(
             cleanupFiles.forEach { it?.delete() }
             return
         }
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             cleanupFiles.forEach { it?.delete() }
             emitToast("Bifröst 未连接，无法发送图片")
             return
@@ -7365,11 +8043,13 @@ class AppStore(
             val tasks = mutableListOf<PendingImageFileTask>()
             onMain {
                 reattachToLiveTailForOutgoing(roomId)
+                val existingSnapshot = messagesByRoom[roomId].orEmpty()
                 val now = nextOptimisticBaseTime(roomId)
                 val timestamp = formatHourMinute(now)
                 val optimisticMessages = mutableListOf<Message>()
                 probedList.forEachIndexed { idx, (file, initialMime, bounds) ->
                     val pendingId = nextPendingMessageId()
+                    val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
                     val itemCaption = if (idx == 0) trimmedCaption else ""
                     val itemMentions = if (itemCaption.isNotEmpty()) activeMentions else emptyList()
                     val itemReply = if (idx == 0) replyMsg else null
@@ -7412,6 +8092,7 @@ class AppStore(
                     tasks.add(
                         PendingImageFileTask(
                             pendingId = pendingId,
+                            attemptToken = attemptToken,
                             file = file,
                             initialMime = initialMime,
                             caption = itemCaption,
@@ -7426,7 +8107,9 @@ class AppStore(
 
                 ioScope.launch(outgoingImageSendDispatcher) {
                     for (task in tasks) {
-                        if (!pendingOutgoingMeta.containsKey(task.pendingId)) {
+                        if (!pendingOutgoingMeta.containsKey(task.pendingId) ||
+                            !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                        ) {
                             task.cleanupFile?.delete()
                             continue
                         }
@@ -7436,12 +8119,17 @@ class AppStore(
                             } finally {
                                 task.cleanupFile?.delete()
                             }
-                            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(task.pendingId)) {
+                            if (!currentCoroutineContext().isActive ||
+                                !pendingOutgoingMeta.containsKey(task.pendingId) ||
+                                !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                            ) {
                                 return@launch
                             }
                             if (rawBytes == null || rawBytes.isEmpty()) {
                                 onMain {
-                                    if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                    if (pendingOutgoingMeta.containsKey(task.pendingId) &&
+                                        outgoingSendTracker.markLocalFailure(task.pendingId, task.attemptToken)
+                                    ) {
                                         markPendingFailed(roomId, task.pendingId)
                                         emitToast("无法读取图片内容")
                                     }
@@ -7458,7 +8146,10 @@ class AppStore(
                                 mimeType = task.initialMime,
                                 sendOriginal = effectiveSendOriginal,
                             )
-                            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(task.pendingId)) {
+                            if (!currentCoroutineContext().isActive ||
+                                !pendingOutgoingMeta.containsKey(task.pendingId) ||
+                                !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                            ) {
                                 return@launch
                             }
                             val pendingCacheKey = "pending_img:${task.pendingId}"
@@ -7486,7 +8177,8 @@ class AppStore(
                                 MediaVisualMetaCache.put(null, taskFileUrl, meta)
                             }
                             onMain {
-                                val stillPending = pendingOutgoingMeta.containsKey(task.pendingId)
+                                val stillPending = pendingOutgoingMeta.containsKey(task.pendingId) &&
+                                    outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
                                 if (stillPending) {
                                     pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Image(
                                         mimeType = prepared.mimeType,
@@ -7521,10 +8213,13 @@ class AppStore(
                                     }
                                 }
                             }
-                            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(task.pendingId)) {
+                            if (!currentCoroutineContext().isActive ||
+                                !pendingOutgoingMeta.containsKey(task.pendingId) ||
+                                !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                            ) {
                                 return@launch
                             }
-                            val result = bridgeClient.sendImageMessage(
+                            val result = sendImageViaBridge(
                                 roomId = roomId,
                                 imageBytes = prepared.bytes,
                                 mimeType = prepared.mimeType,
@@ -7534,9 +8229,14 @@ class AppStore(
                                 imageSummary = prefsState.effectiveCustomMessageSummary,
                                 original = effectiveSendOriginal,
                                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, task.pendingId) },
+                                onHttpPostStarted = { outgoingSendTracker.markDispatched(task.pendingId, task.attemptToken) },
                             )
                             onMain {
-                                if (!pendingOutgoingMeta.containsKey(task.pendingId)) return@onMain
+                                if (!pendingOutgoingMeta.containsKey(task.pendingId) ||
+                                    !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                                ) {
+                                    return@onMain
+                                }
                                 result.onSuccess {
                                     schedulePendingTimeout(
                                         roomId,
@@ -7546,9 +8246,15 @@ class AppStore(
                                             isVideo = false,
                                             isOriginal = effectiveSendOriginal,
                                         ),
+                                        attemptToken = task.attemptToken,
                                     )
                                 }.onFailure { err ->
                                     removePendingUploadHashesFor(task.pendingId)
+                                    if (outgoingSendTracker.hasDispatchedCurrentAttempt(task.pendingId)) {
+                                        outgoingSendTracker.markAmbiguousFailure(task.pendingId, task.attemptToken)
+                                    } else {
+                                        outgoingSendTracker.markLocalFailure(task.pendingId, task.attemptToken)
+                                    }
                                     markPendingFailed(roomId, task.pendingId)
                                     emitToast(err.message ?: "图片发送失败")
                                 }
@@ -7573,7 +8279,7 @@ class AppStore(
         mentions: List<AtMention> = emptyList(),
         asSticker: Boolean = false,
     ) {
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法发送图片")
             return
         }
@@ -7583,6 +8289,8 @@ class AppStore(
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
         reattachToLiveTailForOutgoing(roomId)
+        val existingSnapshot = messagesByRoom[roomId].orEmpty()
+        val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
         val now = nextOptimisticBaseTime(roomId)
         val timestamp = formatHourMinute(now)
         val optimisticBody = if (trimmedCaption.isNotEmpty()) {
@@ -7627,7 +8335,12 @@ class AppStore(
         clearDraftAfterSend(roomId, clearText = trimmedCaption.isNotEmpty(), clearReply = true)
 
         val job = ioScope.launch(outgoingImageSendDispatcher, start = CoroutineStart.LAZY) {
-            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return@launch
+            }
             val outBytes: ByteArray
             val outMime: String
             val outW: Int?
@@ -7645,7 +8358,12 @@ class AppStore(
                 outW = prepared.width
                 outH = prepared.height
             }
-            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return@launch
+            }
             val pendingCacheKey = "pending_img:$pendingId"
             val cachedFile = mediaCache?.putBytes(
                 cacheKey = pendingCacheKey,
@@ -7657,7 +8375,9 @@ class AppStore(
                 mimeType = outMime,
             )
             onMain {
-                if (pendingOutgoingMeta.containsKey(pendingId)) {
+                if (pendingOutgoingMeta.containsKey(pendingId) &&
+                    outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
                     pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Image(
                         mimeType = outMime,
                         caption = trimmedCaption,
@@ -7697,8 +8417,13 @@ class AppStore(
                     }
                 }
             }
-            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
-            val result = bridgeClient.sendImageMessage(
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return@launch
+            }
+            val result = sendImageViaBridge(
                 roomId = roomId,
                 imageBytes = outBytes,
                 mimeType = outMime,
@@ -7708,9 +8433,14 @@ class AppStore(
                 sticker = asSticker,
                 imageSummary = prefsState.effectiveCustomMessageSummary,
                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
             )
             onMain {
-                if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    return@onMain
+                }
                 result.onSuccess {
                     schedulePendingTimeout(
                         roomId,
@@ -7720,9 +8450,15 @@ class AppStore(
                             isVideo = false,
                             isOriginal = false,
                         ),
+                        attemptToken = attemptToken,
                     )
                 }.onFailure { err ->
                     removePendingUploadHashesFor(pendingId)
+                    if (outgoingSendTracker.hasDispatchedCurrentAttempt(pendingId)) {
+                        outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)
+                    } else {
+                        outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                    }
                     markPendingFailed(roomId, pendingId)
                     emitToast(err.message ?: if (asSticker) "表情发送失败" else "图片发送失败")
                 }
@@ -7748,7 +8484,7 @@ class AppStore(
         durationMs: Long = 0L,
         waveform: List<Int> = emptyList(),
     ): String? {
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法发送语音")
             return null
         }
@@ -7757,6 +8493,8 @@ class AppStore(
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
         reattachToLiveTailForOutgoing(roomId)
+        val existingSnapshot = messagesByRoom[roomId].orEmpty()
+        val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
         val now = nextOptimisticBaseTime(roomId)
         val timestamp = formatHourMinute(now)
         val durationSec = if (durationMs > 0L) ((durationMs + 500L) / 1000L).toInt().coerceAtLeast(1) else null
@@ -7793,7 +8531,12 @@ class AppStore(
         clearDraftAfterSend(roomId, clearText = false, clearReply = true)
 
         val voiceJob = ioScope.launch(start = CoroutineStart.LAZY) {
-            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return@launch
+            }
             val cachedFile = mediaCache?.putBytes(
                 cacheKey = pendingCacheKey,
                 roomId = roomId,
@@ -7812,7 +8555,9 @@ class AppStore(
                 )
             }
             onMain {
-                if (pendingOutgoingMeta.containsKey(pendingId)) {
+                if (pendingOutgoingMeta.containsKey(pendingId) &&
+                    outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
                     pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Voice(
                         mimeType = mimeType,
                         durationMs = durationMs,
@@ -7841,20 +8586,35 @@ class AppStore(
                     }
                 }
             }
-            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) return@launch
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return@launch
+            }
             val result = bridgeClient.sendAudioMessage(
                 roomId = roomId,
                 audioBytes = audioBytes,
                 mimeType = mimeType,
                 replyTo = replyMsg,
                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
             )
             onMain {
-                if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    return@onMain
+                }
                 result.onSuccess {
-                    schedulePendingTimeout(roomId, pendingId, 35_000L)
+                    schedulePendingTimeout(roomId, pendingId, 35_000L, attemptToken = attemptToken)
                 }.onFailure { err ->
                     removePendingUploadHashesFor(pendingId)
+                    if (outgoingSendTracker.hasDispatchedCurrentAttempt(pendingId)) {
+                        outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)
+                    } else {
+                        outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                    }
                     markPendingFailed(roomId, pendingId)
                     emitToast(err.message ?: "语音发送失败")
                 }
@@ -7870,15 +8630,17 @@ class AppStore(
         fileBytes: ByteArray,
         mimeType: String = "application/octet-stream",
     ) {
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法上传文件")
             return
         }
         reattachToLiveTailForOutgoing(roomId)
+        val existingSnapshot = messagesByRoom[roomId].orEmpty()
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val now = nextOptimisticBaseTime(roomId)
         val timestamp = formatHourMinute(now)
         val pendingId = nextPendingMessageId()
+        val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
         val fileSize = fileBytes.size.toLong().takeIf { it > 0L }
         val pendingMsg = Message(
             id = pendingId,
@@ -7909,6 +8671,25 @@ class AppStore(
         appendOptimisticMessages(roomId, listOf(pendingMsg))
 
         val job = ioScope.launch(start = CoroutineStart.LAZY) {
+            if (MediaCacheKey.isLikelyVideoAttachment(mimeType, fileName)) {
+                val pendingCacheKey = "pending_file:$pendingId"
+                val cached = runCatching {
+                    mediaCache?.putBytes(
+                        cacheKey = pendingCacheKey,
+                        roomId = roomId,
+                        messageId = pendingId,
+                        category = MediaCacheCategory.VIDEOS,
+                        bytes = fileBytes,
+                        suggestedName = fileName,
+                        mimeType = OutgoingMediaPolicy.normalizeVideoMimeType(mimeType, fileName),
+                    )
+                }.getOrNull()
+                if (cached != null && outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)) {
+                    pendingOutgoingMeta.computeIfPresent(pendingId) { _, existing ->
+                        (existing as? PendingOutgoingPayload.File)?.copy(pendingCacheKey = pendingCacheKey) ?: existing
+                    }
+                }
+            }
             val result = bridgeClient.sendChunkedFileMessage(
                 roomId = roomId,
                 fileName = fileName,
@@ -7917,27 +8698,38 @@ class AppStore(
                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                 onCacheHit = {
                     onMain {
-                        if (pendingOutgoingMeta.containsKey(pendingId)) {
+                        if (pendingOutgoingMeta.containsKey(pendingId) &&
+                            outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                        ) {
                             pendingFileProgress = pendingFileProgress + (pendingId to null)
                         }
                     }
                 },
+                onSendMessageDispatched = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
             ) { ratio ->
                 onMain {
-                    if (pendingOutgoingMeta.containsKey(pendingId)) {
+                    if (pendingOutgoingMeta.containsKey(pendingId) &&
+                        outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
                         pendingFileProgress = pendingFileProgress + (pendingId to ratio.coerceIn(0f, 1f))
                     }
                 }
             }
             onMain {
-                if (!pendingOutgoingMeta.containsKey(pendingId)) {
-                    pendingFileProgress = pendingFileProgress - pendingId
+                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingFileProgress = pendingFileProgress - pendingId
+                    }
                     return@onMain
                 }
                 result.onSuccess {
                     pendingFileProgress = pendingFileProgress + (pendingId to null)
-                    schedulePendingTimeout(roomId, pendingId, 60_000L)
+                    schedulePendingTimeout(roomId, pendingId, 60_000L, attemptToken = attemptToken)
                 }.onFailure { err ->
+                    removePendingUploadHashesFor(pendingId)
+                    outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
                     pendingFileProgress = pendingFileProgress - pendingId
                     markPendingFailed(roomId, pendingId)
                     emitToast(err.message ?: "文件上传失败")
@@ -7953,7 +8745,7 @@ class AppStore(
         displayNames: List<String?> = emptyList(),
     ) {
         if (files.isEmpty()) return
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法上传文件")
             return
         }
@@ -7961,6 +8753,7 @@ class AppStore(
 
         data class PreparedPendingFileTask(
             val pendingId: String,
+            val attemptToken: Long,
             val file: File,
             val fileName: String,
             val mimeType: String,
@@ -7968,6 +8761,7 @@ class AppStore(
             val meta: PendingOutgoingPayload.File,
         )
 
+        val existingSnapshot = messagesByRoom[roomId].orEmpty()
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val now = nextOptimisticBaseTime(roomId)
         val timestamp = formatHourMinute(now)
@@ -7981,6 +8775,7 @@ class AppStore(
                 return@forEachIndexed
             }
             val pendingId = nextPendingMessageId()
+            val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
             val fileSize = file.length().takeIf { it > 0L }
             val fileUrl = file.toURI().toString()
             val pendingMsg = Message(
@@ -8008,7 +8803,7 @@ class AppStore(
                 fileSize = fileSize,
                 localFilePath = file.absolutePath,
             )
-            tasks.add(PreparedPendingFileTask(pendingId, file, fileName, mimeType, pendingMsg, meta))
+            tasks.add(PreparedPendingFileTask(pendingId, attemptToken, file, fileName, mimeType, pendingMsg, meta))
         }
 
         if (tasks.isEmpty()) return
@@ -8021,8 +8816,32 @@ class AppStore(
 
         ioScope.launch {
             for (task in tasks) {
-                if (!pendingOutgoingMeta.containsKey(task.pendingId)) continue
+                if (!pendingOutgoingMeta.containsKey(task.pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                ) {
+                    continue
+                }
                 val itemJob = ioScope.launch(start = CoroutineStart.LAZY) {
+                    if (MediaCacheKey.isLikelyVideoAttachment(task.mimeType, task.fileName)) {
+                        val pendingCacheKey = "pending_file:${task.pendingId}"
+                        val cached = runCatching {
+                            mediaCache?.putFile(
+                                cacheKey = pendingCacheKey,
+                                roomId = roomId,
+                                messageId = task.pendingId,
+                                category = MediaCacheCategory.VIDEOS,
+                                sourceFile = task.file,
+                                suggestedName = task.fileName,
+                                mimeType = OutgoingMediaPolicy.normalizeVideoMimeType(task.mimeType, task.fileName),
+                            )
+                        }.getOrNull()
+                        if (cached != null && outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)) {
+                            pendingOutgoingMeta.computeIfPresent(task.pendingId) { _, existing ->
+                                (existing as? PendingOutgoingPayload.File)?.copy(pendingCacheKey = pendingCacheKey)
+                                    ?: existing
+                            }
+                        }
+                    }
                     val result = bridgeClient.sendChunkedFileMessage(
                         roomId = roomId,
                         fileName = task.fileName,
@@ -8031,27 +8850,38 @@ class AppStore(
                         onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, task.pendingId) },
                         onCacheHit = {
                             onMain {
-                                if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                if (pendingOutgoingMeta.containsKey(task.pendingId) &&
+                                    outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                                ) {
                                     pendingFileProgress = pendingFileProgress + (task.pendingId to null)
                                 }
                             }
                         },
+                        onSendMessageDispatched = { outgoingSendTracker.markDispatched(task.pendingId, task.attemptToken) },
                     ) { ratio ->
                         onMain {
-                            if (pendingOutgoingMeta.containsKey(task.pendingId)) {
+                            if (pendingOutgoingMeta.containsKey(task.pendingId) &&
+                                outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                            ) {
                                 pendingFileProgress = pendingFileProgress + (task.pendingId to ratio.coerceIn(0f, 1f))
                             }
                         }
                     }
                     onMain {
-                        if (!pendingOutgoingMeta.containsKey(task.pendingId)) {
-                            pendingFileProgress = pendingFileProgress - task.pendingId
+                        if (!pendingOutgoingMeta.containsKey(task.pendingId) ||
+                            !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                        ) {
+                            if (!pendingOutgoingMeta.containsKey(task.pendingId)) {
+                                pendingFileProgress = pendingFileProgress - task.pendingId
+                            }
                             return@onMain
                         }
                         result.onSuccess {
                             pendingFileProgress = pendingFileProgress + (task.pendingId to null)
-                            schedulePendingTimeout(roomId, task.pendingId, 60_000L)
+                            schedulePendingTimeout(roomId, task.pendingId, 60_000L, attemptToken = task.attemptToken)
                         }.onFailure { err ->
+                            removePendingUploadHashesFor(task.pendingId)
+                            outgoingSendTracker.markLocalFailure(task.pendingId, task.attemptToken)
                             pendingFileProgress = pendingFileProgress - task.pendingId
                             markPendingFailed(roomId, task.pendingId)
                             emitToast(err.message ?: "文件上传失败：${task.fileName}")
@@ -8212,25 +9042,33 @@ class AppStore(
 
             onMain {
                 reattachToLiveTailForOutgoing(roomId)
+                val existingSnapshot = messagesByRoom[roomId].orEmpty()
                 val baseNow = nextOptimisticBaseTime(roomId)
                 val effectiveTimestamp = formatHourMinute(baseNow)
                 val stampedOptimistic = optimisticMessages.mapIndexed { idx, msg ->
                     msg.copy(timestamp = effectiveTimestamp, time = baseNow + idx)
                 }
-                preparedTasks.forEach { (pendingId, meta) ->
+                val scheduledTasks = preparedTasks.map { (pendingId, meta) ->
+                    val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
                     pendingOutgoingMeta[pendingId] = meta
                     pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("准备中…", null))
+                    Triple(pendingId, meta, attemptToken)
                 }
                 appendOptimisticMessages(roomId, stampedOptimistic)
 
                 ioScope.launch {
-                    for ((pendingId, meta) in preparedTasks) {
-                        if (!pendingOutgoingMeta.containsKey(pendingId)) continue
+                    for ((pendingId, meta, attemptToken) in scheduledTasks) {
+                        if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                        ) {
+                            continue
+                        }
                         val itemJob = ioScope.launch(start = CoroutineStart.LAZY) {
                             processAndUploadVideoTask(
                                 roomId = roomId,
                                 pendingId = pendingId,
                                 meta = meta,
+                                attemptToken = attemptToken,
                             )
                         }
                         if (registerAndStartPendingJob(pendingId, itemJob)) {
@@ -8246,20 +9084,30 @@ class AppStore(
         roomId: Long,
         pendingId: String,
         meta: PendingOutgoingPayload.Video,
+        attemptToken: Long,
     ) {
         var outFileToCleanup: File? = null
         var stagedFile: File? = null
         try {
-            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
-                onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                onMain {
+                    if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
+                    }
+                }
                 return
             }
 
             val sourceFile = File(meta.localFilePath)
             if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) {
                 onMain {
-                    pendingVideoProgress = pendingVideoProgress - pendingId
-                    if (pendingOutgoingMeta.containsKey(pendingId)) {
+                    if (pendingOutgoingMeta.containsKey(pendingId) &&
+                        outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                    ) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
                         markPendingFailed(roomId, pendingId)
                         emitToast("原视频文件不存在：${meta.fileName}")
                     }
@@ -8322,9 +9170,16 @@ class AppStore(
                             }
                         }
                     }
-                    if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+                    if (!currentCoroutineContext().isActive ||
+                        !pendingOutgoingMeta.containsKey(pendingId) ||
+                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
                         runCatching { outFile.delete() }
-                        onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                        onMain {
+                            if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                                pendingVideoProgress = pendingVideoProgress - pendingId
+                            }
+                        }
                         return
                     }
                     val compressed = compressRes.getOrNull()
@@ -8355,17 +9210,26 @@ class AppStore(
                 }
             }
 
-            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
                 runCatching { stagedFile?.delete() }
-                onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                onMain {
+                    if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
+                    }
+                }
                 return
             }
 
             if (uploadFile.length() > OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES) {
                 runCatching { stagedFile?.delete() }
                 onMain {
-                    pendingVideoProgress = pendingVideoProgress - pendingId
-                    if (pendingOutgoingMeta.containsKey(pendingId)) {
+                    if (pendingOutgoingMeta.containsKey(pendingId) &&
+                        outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                    ) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
                         markPendingFailed(roomId, pendingId)
                         emitToast("$uploadName 体积仍超过 100 MB 限制，无法发送")
                     }
@@ -8386,9 +9250,16 @@ class AppStore(
                 )
             }.getOrNull()
 
-            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
                 runCatching { stagedFile?.delete() }
-                onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                onMain {
+                    if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
+                    }
+                }
                 return
             }
 
@@ -8397,12 +9268,24 @@ class AppStore(
                 fileName = uploadName,
                 mimeType = uploadMime,
                 stagedTempFile = stagedFile?.absolutePath,
-                pendingVideoCacheKey = pendingVideoKey,
+                pendingVideoCacheKey = pendingVideoKey.takeIf { cachedVideoFile != null },
             )
+            val stillPending = outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken) &&
+                pendingOutgoingMeta.computeIfPresent(pendingId) { _, _ -> updatedMeta } != null
+            if (!stillPending || !currentCoroutineContext().isActive) {
+                runCatching { stagedFile?.delete() }
+                onMain {
+                    if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
+                    }
+                }
+                return
+            }
 
             onMain {
-                if (pendingOutgoingMeta.containsKey(pendingId)) {
-                    pendingOutgoingMeta[pendingId] = updatedMeta
+                if (pendingOutgoingMeta.containsKey(pendingId) &&
+                    outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
                     pendingVideoProgress = pendingVideoProgress + (pendingId to PendingVideoProgress("上传中…", 0f))
                     val msgs = messagesByRoom[roomId]
                     if (msgs != null) {
@@ -8427,18 +9310,28 @@ class AppStore(
                             }
                             )
                     }
+                    cacheRevision += 1
                 }
             }
 
-            if (!currentCoroutineContext().isActive || !pendingOutgoingMeta.containsKey(pendingId)) {
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
                 runCatching { stagedFile?.delete() }
-                onMain { pendingVideoProgress = pendingVideoProgress - pendingId }
+                onMain {
+                    if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
+                    }
+                }
                 return
             }
 
             val onUploadProgress: (Float) -> Unit = { ratio ->
                 onMain {
-                    if (pendingOutgoingMeta.containsKey(pendingId)) {
+                    if (pendingOutgoingMeta.containsKey(pendingId) &&
+                        outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
                         pendingVideoProgress = pendingVideoProgress + (
                             pendingId to PendingVideoProgress("上传中…", ratio.coerceIn(0f, 1f))
                             )
@@ -8464,7 +9357,11 @@ class AppStore(
                 uploadFile,
                 uploadMime,
                 onUploadProgress,
-            ) ?: bridgeClient.sendChunkedFileMessage(
+            )?.also { res ->
+                if (res.isSuccess) {
+                    outgoingSendTracker.markDispatched(pendingId, attemptToken)
+                }
+            } ?: bridgeClient.sendChunkedFileMessage(
                 roomId = roomId,
                 fileName = uploadName,
                 file = uploadFile,
@@ -8476,13 +9373,16 @@ class AppStore(
                 videoDurationSec = durationSec,
                 onCacheHit = {
                     onMain {
-                        if (pendingOutgoingMeta.containsKey(pendingId)) {
+                        if (pendingOutgoingMeta.containsKey(pendingId) &&
+                            outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                        ) {
                             pendingVideoProgress = pendingVideoProgress + (
                                 pendingId to PendingVideoProgress("秒传中…", 1f)
                                 )
                         }
                     }
                 },
+                onSendMessageDispatched = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
                 onProgress = onUploadProgress,
             )
 
@@ -8492,8 +9392,15 @@ class AppStore(
             }
 
             onMain {
+                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    if (!pendingOutgoingMeta.containsKey(pendingId)) {
+                        pendingVideoProgress = pendingVideoProgress - pendingId
+                    }
+                    return@onMain
+                }
                 pendingVideoProgress = pendingVideoProgress - pendingId
-                if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
                 uploadRes.onSuccess {
                     if (meta.caption.isNotBlank()) {
                         pendingOutgoingMeta[pendingId] = updatedMeta.copy(caption = "", mentions = emptyList())
@@ -8507,8 +9414,11 @@ class AppStore(
                             isVideo = true,
                             isOriginal = meta.sendOriginal,
                         ),
+                        attemptToken = attemptToken,
                     )
                 }.onFailure { err ->
+                    removePendingUploadHashesFor(pendingId)
+                    outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
                     markPendingFailed(roomId, pendingId)
                     emitToast(err.message ?: "视频上传失败：$uploadName")
                 }
@@ -8517,15 +9427,22 @@ class AppStore(
             runCatching { stagedFile?.delete() }
             runCatching { outFileToCleanup?.delete() }
             onMain {
-                pendingVideoProgress = pendingVideoProgress - pendingId
+                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                    outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    pendingVideoProgress = pendingVideoProgress - pendingId
+                }
             }
             throw ce
         } catch (t: Throwable) {
             runCatching { stagedFile?.delete() }
             runCatching { outFileToCleanup?.delete() }
             onMain {
-                pendingVideoProgress = pendingVideoProgress - pendingId
-                if (pendingOutgoingMeta.containsKey(pendingId)) {
+                if (pendingOutgoingMeta.containsKey(pendingId) &&
+                    outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                ) {
+                    pendingVideoProgress = pendingVideoProgress - pendingId
+                    removePendingUploadHashesFor(pendingId)
                     markPendingFailed(roomId, pendingId)
                     emitToast(t.message ?: "视频发送失败：${meta.fileName}")
                 }
@@ -8610,6 +9527,7 @@ class AppStore(
                 onMain {
                     val current = messagesByRoom[roomId] ?: return@onMain
                     var changed = false
+                    var previousMsg: Message? = null
                     var updatedMsg: Message? = null
                     val next = current.map { item ->
                         if (item.id != messageId) {
@@ -8635,6 +9553,7 @@ class AppStore(
                             }
                             if (itemChanged) {
                                 changed = true
+                                previousMsg = item
                                 item.copy(files = updatedFiles, replyTo = updatedReply).also { updatedMsg = it }
                             } else {
                                 item
@@ -8642,6 +9561,7 @@ class AppStore(
                         }
                     }
                     if (changed && updatedMsg != null) {
+                        previousMsg?.let { aliasUpdatedMessageMediaCache(roomId, it, updatedMsg!!) }
                         messagesByRoom = messagesByRoom + (roomId to next)
                         persistRoomMessages(roomId, listOf(updatedMsg!!))
                     }
@@ -8650,7 +9570,7 @@ class AppStore(
         }
     }
 
-    private fun applyRenewedUrlToMessage(
+    internal fun applyRenewedUrlToMessage(
         roomId: Long,
         messageId: String,
         newUrl: String,
@@ -8659,6 +9579,7 @@ class AppStore(
         if (newUrl.isBlank()) return
         val current = messagesByRoom[roomId] ?: return
         var changed = false
+        var previousMsg: Message? = null
         var updatedMsg: Message? = null
         val next = current.map { msg ->
             if (msg.id != messageId || msg.files.isEmpty()) {
@@ -8675,6 +9596,7 @@ class AppStore(
                 }
                 if (msgChanged) {
                     changed = true
+                    previousMsg = msg
                     msg.copy(files = updatedFiles).also { updatedMsg = it }
                 } else {
                     msg
@@ -8682,6 +9604,7 @@ class AppStore(
             }
         }
         if (changed && updatedMsg != null) {
+            previousMsg?.let { aliasUpdatedMessageMediaCache(roomId, it, updatedMsg!!) }
             messagesByRoom = messagesByRoom + (roomId to next)
             cacheRevision += 1
             persistRoomMessages(roomId, listOf(updatedMsg!!))
@@ -10027,15 +10950,17 @@ class AppStore(
             emitToast("该消息暂不支持复读")
             return false
         }
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法复读消息")
             return false
         }
         reattachToLiveTailForOutgoing(roomId)
+        val existingSnapshot = messagesByRoom[roomId].orEmpty()
         val now = nextOptimisticBaseTime(roomId)
         val timestamp = formatHourMinute(now)
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
+        val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
         val customSummary = prefsState.effectiveCustomMessageSummary
         val effectiveSrcRoomId = message.roomId.takeIf { it != 0L } ?: roomId
         val normalizedSourceFiles = message.files.map { f ->
@@ -10093,7 +11018,13 @@ class AppStore(
         }
         appendOptimisticMessages(roomId, listOf(pendingMsg))
 
-        ioScope.launch {
+        val repeatJob = ioScope.launch(start = CoroutineStart.LAZY) {
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return@launch
+            }
             val mgr = mediaCache
             if (mgr != null && repeatHashPairs.isNotEmpty()) {
                 for ((srcKey, srcUrl, pendingTarget) in repeatHashPairs) {
@@ -10101,20 +11032,39 @@ class AppStore(
                     MediaContentHashCache.alias(srcKey, srcUrl, pendingTarget.first, pendingTarget.second)
                 }
             }
-            val ok = bridgeClient.sendPlusOneMessage(
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return@launch
+            }
+            val ok = sendPlusOneViaBridge(
                 roomId = roomId,
                 message = normalizedSourceMessage,
                 imageSummary = prefsState.effectiveCustomMessageSummary,
+                onRejected = {
+                    onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，复读发送失败")
+                },
             )
+            if (ok) {
+                outgoingSendTracker.markDispatched(pendingId, attemptToken)
+            }
             onMain {
+                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    return@onMain
+                }
                 if (ok) {
-                    schedulePendingTimeout(roomId, pendingId)
+                    schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
                 } else {
+                    outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
                     markPendingFailed(roomId, pendingId)
                     emitToast("复读发送失败")
                 }
             }
         }
+        registerAndStartPendingJob(pendingId, repeatJob)
         return true
     }
 
@@ -10976,9 +11926,13 @@ class AppStore(
             }
         }
         val mediaMgr = mediaCache ?: return Result.failure(IllegalStateException("媒体缓存未初始化"))
-        val primaryKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
-        mediaMgr.getCachedOriginalFile(primaryKey, resolvedInitial, touchAccess = true)
-            ?.takeIf { it.exists() && it.length() > 0L }
+        mediaMgr.getCachedFileForMessageFile(
+            roomId = roomId,
+            messageId = messageId,
+            file = file,
+            resolvedUrl = resolvedInitial,
+            touchAccess = true,
+        )?.takeIf { it.exists() && it.length() > 0L }
             ?.let { return Result.success(it) }
 
         val downloadUrl = resolveVideoPlaybackUrl(roomId, messageId, file)
@@ -10991,6 +11945,15 @@ class AppStore(
             }
         }
         val effectiveFile = if (downloadUrl != file.url) file.copy(url = downloadUrl) else file
+        mediaMgr.getCachedFileForMessageFile(
+            roomId = roomId,
+            messageId = messageId,
+            file = effectiveFile,
+            resolvedUrl = downloadUrl,
+            touchAccess = true,
+        )?.takeIf { it.exists() && it.length() > 0L }
+            ?.let { return Result.success(it) }
+
         val effectiveKey = MediaCacheKey.forMessageFile(roomId, messageId, effectiveFile)
         val res = mediaMgr.downloadAndCache(
             cacheKey = effectiveKey,
@@ -11234,14 +12197,30 @@ class AppStore(
 
     fun sendMessageFromNotification(roomId: Long, rawContent: String): Boolean {
         val text = rawContent.trim()
-        if (text.isEmpty() || !bridgeClient.isConnected) return false
+        if (text.isEmpty() || !isBridgeReadyForOutgoing()) return false
         reattachToLiveTailForOutgoing(roomId)
-        val sentOk = bridgeClient.sendTextMessage(roomId, text, replyTo = null, atMentions = emptyList())
-        if (!sentOk) return false
+        val existingSnapshot = messagesByRoom[roomId].orEmpty()
         val now = nextOptimisticBaseTime(roomId)
         val timestamp = formatHourMinute(now)
         val self = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
+        val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
+        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, emptyList())
+        val sentOk = sendTextViaBridge(
+            roomId = roomId,
+            content = text,
+            replyTo = null,
+            atMentions = emptyList(),
+            onRejected = {
+                onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，消息发送失败")
+            },
+        )
+        if (!sentOk) {
+            pendingOutgoingMeta.remove(pendingId)
+            outgoingSendTracker.remove(pendingId)
+            return false
+        }
+        outgoingSendTracker.markDispatched(pendingId, attemptToken)
         val pendingMsg = Message(
             id = pendingId,
             roomId = roomId,
@@ -11253,9 +12232,8 @@ class AppStore(
             isSelf = true,
             sendStatus = SendStatus.SENDING,
         )
-        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, emptyList())
         appendOptimisticMessages(roomId, listOf(pendingMsg))
-        schedulePendingTimeout(roomId, pendingId)
+        schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
         return true
     }
 
@@ -11303,17 +12281,19 @@ class AppStore(
     }
 
     fun sendSticker(roomId: Long, stickerUrl: String, thumbnailUrl: String = stickerUrl): Boolean {
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法发送表情")
             return false
         }
         val cleanThumb = thumbnailUrl.ifBlank { stickerUrl }
         val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
         reattachToLiveTailForOutgoing(roomId)
+        val existingSnapshot = messagesByRoom[roomId].orEmpty()
         val now = nextOptimisticBaseTime(roomId)
         val timestamp = formatHourMinute(now)
         val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
         val pendingId = nextPendingMessageId()
+        val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
         val replyPreview = replyMsg?.let { ReplyPreview.fromMessage(it) }
         val cachedMeta = MediaVisualMetaCache.get(null, stickerUrl)
         val pendingMsg = Message(
@@ -11344,22 +12324,41 @@ class AppStore(
         replyingTo = null
         clearDraftAfterSend(roomId, clearText = false, clearReply = true)
 
-        ioScope.launch {
-            val sentOk = bridgeClient.sendStickerMessage(
+        val stickerJob = ioScope.launch(start = CoroutineStart.LAZY) {
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return@launch
+            }
+            val sentOk = sendStickerViaBridge(
                 roomId = roomId,
                 stickerUrl = stickerUrl,
                 replyTo = replyMsg,
                 imageSummary = prefsState.effectiveCustomMessageSummary,
+                onRejected = {
+                    onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，表情发送失败")
+                },
             )
+            if (sentOk) {
+                outgoingSendTracker.markDispatched(pendingId, attemptToken)
+            }
             onMain {
+                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    return@onMain
+                }
                 if (sentOk) {
-                    schedulePendingTimeout(roomId, pendingId)
+                    schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
                 } else {
+                    outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
                     markPendingFailed(roomId, pendingId)
                     emitToast("表情发送失败")
                 }
             }
         }
+        registerAndStartPendingJob(pendingId, stickerJob)
         recordRecentRemoteSticker(stickerUrl, cleanThumb)
         return true
     }
@@ -11806,7 +12805,7 @@ class AppStore(
     }
 
     fun sendLocalSticker(roomId: Long, packId: String, entry: LocalStickerEntry): Boolean {
-        if (!bridgeClient.isConnected) {
+        if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法发送表情")
             return false
         }
@@ -14071,6 +15070,7 @@ class AppStore(
         pendingSendJobs.clear()
         pendingTimeoutJobs.values.forEach { it.cancel() }
         pendingTimeoutJobs.clear()
+        outgoingSendTracker.clear()
         supportsBridgeDraftSync = false
         supportsBridgeScheduledMessages = false
         scheduledMessagesRefreshJob?.cancel()

@@ -1365,10 +1365,14 @@ internal fun applyInAppDragPayloadToComposer(
             val mediaCache = store.mediaCache
             scope.launch {
                 val fastCached = withContext(Dispatchers.IO) {
-                    val key = MediaCacheKey.forMessageFile(payload.roomId, payload.messageId, payload.file)
                     resolveExistingLocalFileFromUrl(payload.file.url)
-                        ?: mediaCache?.getCachedOriginalFile(key, payload.file.url, touchAccess = true)
-                            ?.takeIf { it.exists() && it.length() > 0L }
+                        ?: mediaCache?.getCachedFileForMessageFile(
+                            roomId = payload.roomId,
+                            messageId = payload.messageId,
+                            file = payload.file,
+                            resolvedUrl = payload.file.url,
+                            touchAccess = true,
+                        )?.takeIf { it.exists() && it.length() > 0L }
                 }
                 val res = if (fastCached != null) {
                     Result.success(fastCached)
