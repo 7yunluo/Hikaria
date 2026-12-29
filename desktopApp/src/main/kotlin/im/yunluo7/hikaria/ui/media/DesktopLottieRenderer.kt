@@ -244,12 +244,26 @@ internal fun quantizeSkottieTimeSec(elapsedSec: Float, durationSec: Float, fps: 
     return floor(wrapped * targetFps) / targetFps
 }
 
+internal fun safeSkottieEndTimeSec(durationSec: Float, fps: Float): Float {
+    val safeDur = durationSec.coerceAtLeast(0.016f)
+    val targetFps = fps.takeIf { it.isFinite() && it in 10f..60f } ?: 60f
+    return (safeDur - 0.01f / targetFps).coerceAtLeast(0f)
+}
+
+internal fun computeSkottieRestingTimeSec(animation: Animation, restingProgress: Float): Float {
+    val safeDur = animation.duration.coerceAtLeast(0.016f)
+    val safeEnd = safeSkottieEndTimeSec(safeDur, animation.fPS)
+    val clamped = restingProgress.coerceIn(0f, 1f)
+    return (safeDur * clamped).coerceIn(0f, safeEnd)
+}
+
 internal fun quantizeSkottieClampedTimeSec(elapsedSec: Float, durationSec: Float, fps: Float): Float {
     val safeDur = durationSec.coerceAtLeast(0.016f)
-    if (elapsedSec >= safeDur) return safeDur
+    val safeEnd = safeSkottieEndTimeSec(safeDur, fps)
+    if (elapsedSec >= safeDur) return safeEnd
     val clamped = elapsedSec.coerceAtLeast(0f)
     val targetFps = fps.takeIf { it.isFinite() && it in 10f..60f } ?: 60f
-    return (floor(clamped * targetFps) / targetFps).coerceAtMost(safeDur)
+    return (floor(clamped * targetFps) / targetFps).coerceAtMost(safeEnd)
 }
 
 internal fun clearDesktopLottieCache() {
@@ -353,9 +367,12 @@ fun DesktopSuperEmojiView(
     }
     var primaryAnim by remember(primaryKey, primaryLease) { mutableStateOf(primaryLease?.animation) }
     var resultAnim by remember(resultKey, resultLease) { mutableStateOf(resultLease?.animation) }
+    val primaryRestingProgress = remember(paths) {
+        paths?.primaryAssetPath?.let { QqFaceCatalog.superEmojiRestingProgress(it) }
+    }
     var replayToken by remember(faceId, resultId) { mutableIntStateOf(0) }
     var stage by remember(faceId, resultId, replayToken) { mutableIntStateOf(0) }
-    val currentTimeSec = remember(faceId, resultId, replayToken) { mutableFloatStateOf(0f) }
+    val currentTimeSec = remember(faceId, resultId, replayToken) { mutableFloatStateOf(-1f) }
     var finishedTwoStage by remember(faceId, resultId, replayToken) { mutableStateOf(false) }
 
     LaunchedEffect(faceId, resultId, paths, primaryLease, resultLease, scrollMotion) {
@@ -399,16 +416,21 @@ fun DesktopSuperEmojiView(
 
     val shouldPlay = windowFocused && isVisibleOnScreen && !finishedTwoStage
 
-    LaunchedEffect(primaryAnim, resultAnim, replayToken, shouldPlay, scrollMotion) {
+    LaunchedEffect(primaryAnim, resultAnim, replayToken, shouldPlay, scrollMotion, primaryRestingProgress) {
         val first = primaryAnim ?: return@LaunchedEffect
-        if (!shouldPlay) return@LaunchedEffect
+        if (!shouldPlay) {
+            if (!finishedTwoStage && resultAnim == null && primaryRestingProgress != null && !windowFocused) {
+                currentTimeSec.floatValue = -1f
+            }
+            return@LaunchedEffect
+        }
         val second = resultAnim
         if (second == null) {
             val dur = first.duration.coerceAtLeast(0.016f)
             val fps = first.fPS
             val targetFps = fps.takeIf { it.isFinite() && it in 10f..60f } ?: 30f
             val frameIntervalMs = (1000f / targetFps).roundToLong().coerceAtLeast(16L)
-            var resumeOffsetSec = currentTimeSec.floatValue
+            var resumeOffsetSec = currentTimeSec.floatValue.coerceAtLeast(0f)
             if (scrollMotion?.isScrollingNow == true) {
                 scrollMotion.awaitSettled()
             }
@@ -416,14 +438,14 @@ fun DesktopSuperEmojiView(
             while (isActive) {
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
-                    resumeOffsetSec = currentTimeSec.floatValue
+                    resumeOffsetSec = currentTimeSec.floatValue.coerceAtLeast(0f)
                     startNs = System.nanoTime()
                 }
                 val nowMs = System.nanoTime() / 1_000_000L
                 delay(computeAlignedFrameDelayMs(frameIntervalMs, nowMs))
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
-                    resumeOffsetSec = currentTimeSec.floatValue
+                    resumeOffsetSec = currentTimeSec.floatValue.coerceAtLeast(0f)
                     startNs = System.nanoTime()
                     continue
                 }
@@ -440,7 +462,7 @@ fun DesktopSuperEmojiView(
                 val firstFps = first.fPS
                 val targetFirstFps = firstFps.takeIf { it.isFinite() && it in 10f..60f } ?: 30f
                 val firstIntervalMs = (1000f / targetFirstFps).roundToLong().coerceAtLeast(16L)
-                var resumeFirstSec = currentTimeSec.floatValue
+                var resumeFirstSec = currentTimeSec.floatValue.coerceAtLeast(0f)
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
                 }
@@ -448,14 +470,14 @@ fun DesktopSuperEmojiView(
                 while (isActive) {
                     if (scrollMotion?.isScrollingNow == true) {
                         scrollMotion.awaitSettled()
-                        resumeFirstSec = currentTimeSec.floatValue
+                        resumeFirstSec = currentTimeSec.floatValue.coerceAtLeast(0f)
                         startFirstNs = System.nanoTime()
                     }
                     val nowMs = System.nanoTime() / 1_000_000L
                     delay(computeAlignedFrameDelayMs(firstIntervalMs, nowMs))
                     if (scrollMotion?.isScrollingNow == true) {
                         scrollMotion.awaitSettled()
-                        resumeFirstSec = currentTimeSec.floatValue
+                        resumeFirstSec = currentTimeSec.floatValue.coerceAtLeast(0f)
                         startFirstNs = System.nanoTime()
                         continue
                     }
@@ -466,7 +488,7 @@ fun DesktopSuperEmojiView(
                         currentTimeSec.floatValue = quantized
                     }
                     if (elapsedSec >= firstDur) {
-                        currentTimeSec.floatValue = firstDur
+                        currentTimeSec.floatValue = safeSkottieEndTimeSec(firstDur, firstFps)
                         break
                     }
                 }
@@ -478,7 +500,7 @@ fun DesktopSuperEmojiView(
             val secondFps = second.fPS
             val targetSecondFps = secondFps.takeIf { it.isFinite() && it in 10f..60f } ?: 30f
             val secondIntervalMs = (1000f / targetSecondFps).roundToLong().coerceAtLeast(16L)
-            var resumeSecondSec = currentTimeSec.floatValue
+            var resumeSecondSec = currentTimeSec.floatValue.coerceAtLeast(0f)
             if (scrollMotion?.isScrollingNow == true) {
                 scrollMotion.awaitSettled()
             }
@@ -486,14 +508,14 @@ fun DesktopSuperEmojiView(
             while (isActive) {
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
-                    resumeSecondSec = currentTimeSec.floatValue
+                    resumeSecondSec = currentTimeSec.floatValue.coerceAtLeast(0f)
                     startSecondNs = System.nanoTime()
                 }
                 val nowMs = System.nanoTime() / 1_000_000L
                 delay(computeAlignedFrameDelayMs(secondIntervalMs, nowMs))
                 if (scrollMotion?.isScrollingNow == true) {
                     scrollMotion.awaitSettled()
-                    resumeSecondSec = currentTimeSec.floatValue
+                    resumeSecondSec = currentTimeSec.floatValue.coerceAtLeast(0f)
                     startSecondNs = System.nanoTime()
                     continue
                 }
@@ -504,7 +526,7 @@ fun DesktopSuperEmojiView(
                     currentTimeSec.floatValue = quantized
                 }
                 if (elapsedSec >= secondDur) {
-                    currentTimeSec.floatValue = secondDur
+                    currentTimeSec.floatValue = safeSkottieEndTimeSec(secondDur, secondFps)
                     finishedTwoStage = true
                     break
                 }
@@ -536,7 +558,15 @@ fun DesktopSuperEmojiView(
         if (activeAnim != null) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 // Read currentTimeSec inside draw scope so animation frames skip recomposition.
-                val t = currentTimeSec.floatValue
+                val rawT = currentTimeSec.floatValue
+                val t = if (rawT >= 0f) {
+                    rawT
+                } else {
+                    computeSkottieRestingTimeSec(
+                        animation = activeAnim,
+                        restingProgress = if (stage == 0) primaryRestingProgress ?: 0f else 0f,
+                    )
+                }
                 drawIntoCanvas { composeCanvas ->
                     renderSkottieAspectFit(
                         animation = activeAnim,

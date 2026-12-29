@@ -39,6 +39,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.airbnb.lottie.LottieComposition
 import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieClipSpec
 import com.airbnb.lottie.compose.rememberLottieAnimatable
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
@@ -184,27 +185,64 @@ internal fun AnimatedEmojiLottie(
         }
     }
 
+    val playbackPlan = remember(codepoint, maxIterations) {
+        AnimatedEmojiCatalog.playbackPlan(codepoint, maxIterations)
+    }
+
     val comp = composition
     if (comp != null) {
         val animatable = rememberLottieAnimatable()
         var settledReplayToken by remember(comp) { mutableIntStateOf(-1) }
         val shouldPlay = animationsActive && lifecycleStarted && settledReplayToken != replayToken
-        LaunchedEffect(comp, replayToken, shouldPlay) {
-            if (!shouldPlay) return@LaunchedEffect
-            try {
+        LaunchedEffect(comp, replayToken, shouldPlay, playbackPlan) {
+            if (!shouldPlay) {
+                if (settledReplayToken != replayToken) {
+                    animatable.snapTo(
+                        composition = comp,
+                        progress = playbackPlan.restingProgress,
+                        resetLastFrameNanos = true,
+                    )
+                }
+                return@LaunchedEffect
+            }
+            val loopClipSpec = playbackPlan.fullLoopMaxProgress?.let { maxProgress ->
+                LottieClipSpec.Progress(min = 0f, max = maxProgress)
+            }
+            if (playbackPlan.fullLoopIterations > 0) {
                 animatable.animate(
                     composition = comp,
-                    iterations = maxIterations.coerceAtLeast(1),
+                    iterations = playbackPlan.fullLoopIterations,
                     initialProgress = 0f,
+                    clipSpec = loopClipSpec,
                 )
-                settledReplayToken = replayToken
-            } catch (cancelled: CancellationException) {
-                throw cancelled
             }
+            val settleEnd = playbackPlan.settlePassEndProgress
+            if (settleEnd != null) {
+                animatable.animate(
+                    composition = comp,
+                    iterations = 1,
+                    initialProgress = 0f,
+                    clipSpec = LottieClipSpec.Progress(min = 0f, max = settleEnd),
+                )
+            }
+            if (animatable.composition !== comp || animatable.progress != playbackPlan.restingProgress) {
+                animatable.snapTo(
+                    composition = comp,
+                    progress = playbackPlan.restingProgress,
+                    resetLastFrameNanos = true,
+                )
+            }
+            settledReplayToken = replayToken
         }
         LottieAnimation(
             composition = comp,
-            progress = { animatable.progress },
+            progress = {
+                if (animatable.composition === comp) {
+                    animatable.progress
+                } else {
+                    playbackPlan.restingProgress
+                }
+            },
             contentScale = ContentScale.Fit,
             modifier = modifier,
         )

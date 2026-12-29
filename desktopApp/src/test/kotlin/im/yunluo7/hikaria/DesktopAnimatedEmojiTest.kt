@@ -11,9 +11,14 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.ui.chat.MessageVisualMode
 import im.yunluo7.hikaria.ui.chat.classifyMessageVisualMode
 import im.yunluo7.hikaria.ui.media.computeAspectFitRect
+import im.yunluo7.hikaria.ui.media.computeSkottieRestingTimeSec
 import im.yunluo7.hikaria.ui.media.loadBundledAnimatedEmojiJsonBytes
 import im.yunluo7.hikaria.ui.media.parseSkottieAnimation
+import im.yunluo7.hikaria.ui.media.quantizeSkottieClampedTimeSec
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Surface
+import org.jetbrains.skia.skottie.Animation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -48,6 +53,67 @@ class DesktopAnimatedEmojiTest {
                 val rect = computeAspectFitRect(anim.width, anim.height, 128f, 128f)
                 anim.seekFrameTime(anim.duration * 0.5f)
                 anim.render(surface.canvas, rect)
+            }
+        }
+    }
+
+    @Test
+    fun allBundledAnimatedEmojisRenderVisiblePixelsAtRestingFrame() {
+        val size = 48
+        Surface.makeRasterN32Premul(size, size).use { surface ->
+            val bmp = Bitmap()
+            bmp.allocPixels(ImageInfo.makeN32Premul(size, size))
+
+            fun countVisiblePixels(anim: Animation, timeSec: Float): Int {
+                val rect = computeAspectFitRect(anim.width, anim.height, size.toFloat(), size.toFloat())
+                surface.canvas.clear(0)
+                anim.seekFrameTime(timeSec)
+                anim.render(surface.canvas, rect)
+                surface.readPixels(bmp, 0, 0)
+                val pixels = bmp.readPixels(bmp.imageInfo, bmp.rowBytes, 0, 0) ?: return 0
+                var count = 0
+                var i = 3
+                while (i < pixels.size) {
+                    if ((pixels[i].toInt() and 0xFF) > 12) count++
+                    i += 4
+                }
+                return count
+            }
+
+            for (cp in AnimatedEmojiCatalog.allCodepoints) {
+                val bytes = loadBundledAnimatedEmojiJsonBytes(cp)!!
+                parseSkottieAnimation(bytes)!!.use { anim ->
+                    val restingProgress = AnimatedEmojiCatalog.restingProgress(cp)
+                    val restingTime = computeSkottieRestingTimeSec(anim, restingProgress)
+                    val restingPixels = countVisiblePixels(anim, restingTime)
+                    assertTrue(
+                        "Animated emoji $cp rendered blank/near-blank ($restingPixels px) at restingProgress=$restingProgress",
+                        restingPixels >= 80,
+                    )
+
+                    val maxLoopProgress = AnimatedEmojiCatalog.maxLoopProgress(cp)
+                    if (maxLoopProgress != null) {
+                        val loopEndTime = computeSkottieRestingTimeSec(anim, maxLoopProgress)
+                        val loopEndPixels = countVisiblePixels(anim, loopEndTime)
+                        assertTrue(
+                            "Animated emoji $cp rendered blank ($loopEndPixels px) at maxLoopProgress=$maxLoopProgress",
+                            loopEndPixels >= 80,
+                        )
+                    }
+                }
+            }
+
+            // Clamped Skottie end time must stay strictly before exclusive composition out-points
+            for (cp in listOf("1f30d", "1f916", "1f92a", "1f9be")) {
+                val bytes = loadBundledAnimatedEmojiJsonBytes(cp)!!
+                parseSkottieAnimation(bytes)!!.use { anim ->
+                    val clampedEnd = quantizeSkottieClampedTimeSec(anim.duration, anim.duration, anim.fPS)
+                    val clampedPixels = countVisiblePixels(anim, clampedEnd)
+                    assertTrue(
+                        "Expected $cp to remain visible at clamped Skottie end ($clampedPixels px)",
+                        clampedPixels >= 200,
+                    )
+                }
             }
         }
     }

@@ -631,6 +631,14 @@ object QqFaceCatalog {
     fun isSuperEmoji(faceId: Int): Boolean =
         if (faceId in 0 until DENSE_TABLE_SIZE) denseSuperSpecs[faceId] != null else faceId in superEmojiByFaceId
 
+    // Single-stage super emojis whose start and end frames fade out / clear the canvas.
+    private val superEmojiRestingProgressByPath: Map<String, Float> = mapOf(
+        "qlottie/1/26/26.json.gz" to 0.50f, // 酸Q (faceId 342)
+    )
+
+    fun superEmojiRestingProgress(assetPath: String): Float? =
+        superEmojiRestingProgressByPath[assetPath]
+
     fun resolveSuperEmojiLottiePaths(faceId: Int, resultId: Int?): QqSuperEmojiLottiePaths? {
         val spec = (if (faceId in 0 until DENSE_TABLE_SIZE) denseSuperSpecs[faceId] else superEmojiByFaceId[faceId])
             ?: return null

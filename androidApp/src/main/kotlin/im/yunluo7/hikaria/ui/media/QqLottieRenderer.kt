@@ -30,6 +30,7 @@ import coil3.size.Scale
 import com.airbnb.lottie.LottieComposition
 import com.airbnb.lottie.LottieCompositionFactory
 import com.airbnb.lottie.compose.LottieAnimation
+import com.airbnb.lottie.compose.LottieClipSpec
 import com.airbnb.lottie.compose.rememberLottieAnimatable
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
@@ -165,35 +166,75 @@ internal fun QqSuperEmojiLottie(
         resultComp = loadedResult
     }
 
+    val primaryRestingProgress = remember(paths) {
+        paths?.primaryAssetPath?.let { QqFaceCatalog.superEmojiRestingProgress(it) }
+    }
+
     val first = primaryComp
     if (first != null) {
         val second = resultComp
         val animatable = rememberLottieAnimatable()
         var activeComp by remember(first, second, replayToken) { mutableStateOf(first) }
         var settledReplayToken by remember(first, second) { mutableIntStateOf(-1) }
+        val fallbackInitialProgress = if (second == null) primaryRestingProgress ?: 0f else 0f
         val shouldPlay = animationsActive && lifecycleStarted && settledReplayToken != replayToken
 
-        LaunchedEffect(first, second, replayToken, shouldPlay) {
-            if (!shouldPlay) return@LaunchedEffect
+        LaunchedEffect(first, second, replayToken, shouldPlay, primaryRestingProgress) {
+            if (!shouldPlay) {
+                if (settledReplayToken != replayToken && second == null && primaryRestingProgress != null) {
+                    activeComp = first
+                    animatable.snapTo(
+                        composition = first,
+                        progress = primaryRestingProgress,
+                        resetLastFrameNanos = true,
+                    )
+                }
+                return@LaunchedEffect
+            }
             if (second == null) {
                 activeComp = first
-                animatable.animate(
-                    composition = first,
-                    iterations = 2,
-                    initialProgress = 0f,
-                )
+                if (primaryRestingProgress != null) {
+                    animatable.animate(
+                        composition = first,
+                        iterations = 1,
+                        initialProgress = 0f,
+                        clipSpec = null,
+                    )
+                    animatable.animate(
+                        composition = first,
+                        iterations = 1,
+                        initialProgress = 0f,
+                        clipSpec = LottieClipSpec.Progress(min = 0f, max = primaryRestingProgress),
+                    )
+                    if (animatable.composition !== first || animatable.progress != primaryRestingProgress) {
+                        animatable.snapTo(
+                            composition = first,
+                            progress = primaryRestingProgress,
+                            resetLastFrameNanos = true,
+                        )
+                    }
+                } else {
+                    animatable.animate(
+                        composition = first,
+                        iterations = 2,
+                        initialProgress = 0f,
+                        clipSpec = null,
+                    )
+                }
             } else {
                 activeComp = first
                 animatable.animate(
                     composition = first,
                     iterations = 1,
                     initialProgress = 0f,
+                    clipSpec = null,
                 )
                 activeComp = second
                 animatable.animate(
                     composition = second,
                     iterations = 1,
                     initialProgress = 0f,
+                    clipSpec = null,
                 )
             }
             settledReplayToken = replayToken
@@ -201,7 +242,13 @@ internal fun QqSuperEmojiLottie(
 
         LottieAnimation(
             composition = activeComp,
-            progress = { animatable.progress },
+            progress = {
+                if (animatable.composition === activeComp) {
+                    animatable.progress
+                } else {
+                    fallbackInitialProgress
+                }
+            },
             contentScale = ContentScale.Fit,
             modifier = modifier.fillMaxSize(),
         )

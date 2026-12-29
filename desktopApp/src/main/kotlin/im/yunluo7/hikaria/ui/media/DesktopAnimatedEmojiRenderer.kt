@@ -73,12 +73,14 @@ fun DesktopAnimatedEmojiView(
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val scrollMotion = LocalChatScrollMotion.current
     var isVisibleOnScreen by remember { mutableStateOf(true) }
+    val restingProgress = remember(codepoint) { AnimatedEmojiCatalog.restingProgress(codepoint) }
+    val maxLoopProgress = remember(codepoint) { AnimatedEmojiCatalog.maxLoopProgress(codepoint) }
     val poolKey = remember(codepoint) { "aemoji:$codepoint" }
     val lease = remember(poolKey) {
         SkottiePoolLease(poolKey, SkottieAnimationPool.tryAcquireCached(poolKey))
     }
     var active by remember(poolKey, lease) { mutableStateOf(lease.animation) }
-    val currentTimeSec = remember(codepoint, replayToken) { mutableFloatStateOf(0f) }
+    val currentTimeSec = remember(codepoint, replayToken) { mutableFloatStateOf(-1f) }
 
     LaunchedEffect(poolKey, lease, scrollMotion) {
         if (lease.animation != null) return@LaunchedEffect
@@ -98,14 +100,19 @@ fun DesktopAnimatedEmojiView(
 
     val shouldPlay = playing && active != null && windowFocused && isVisibleOnScreen
 
-    LaunchedEffect(active, replayToken, shouldPlay, scrollMotion) {
+    LaunchedEffect(active, replayToken, shouldPlay, scrollMotion, restingProgress, maxLoopProgress) {
         val animation = active ?: return@LaunchedEffect
-        if (!shouldPlay) return@LaunchedEffect
-        val dur = animation.duration.coerceAtLeast(0.016f)
+        if (!shouldPlay) {
+            if (!playing || !windowFocused) {
+                currentTimeSec.floatValue = -1f
+            }
+            return@LaunchedEffect
+        }
+        val dur = (animation.duration * (maxLoopProgress ?: 1f)).coerceAtLeast(0.016f)
         val fps = animation.fPS
         val targetFps = fps.takeIf { it.isFinite() && it in 10f..60f } ?: 30f
         val frameIntervalMs = (1000f / targetFps).roundToLong().coerceAtLeast(16L)
-        var resumeOffsetSec = currentTimeSec.floatValue
+        var resumeOffsetSec = currentTimeSec.floatValue.coerceAtLeast(0f)
         if (scrollMotion?.isScrollingNow == true) {
             scrollMotion.awaitSettled()
         }
@@ -113,14 +120,14 @@ fun DesktopAnimatedEmojiView(
         while (isActive) {
             if (scrollMotion?.isScrollingNow == true) {
                 scrollMotion.awaitSettled()
-                resumeOffsetSec = currentTimeSec.floatValue
+                resumeOffsetSec = currentTimeSec.floatValue.coerceAtLeast(0f)
                 startNs = System.nanoTime()
             }
             val nowMs = System.nanoTime() / 1_000_000L
             delay(computeAlignedFrameDelayMs(frameIntervalMs, nowMs))
             if (scrollMotion?.isScrollingNow == true) {
                 scrollMotion.awaitSettled()
-                resumeOffsetSec = currentTimeSec.floatValue
+                resumeOffsetSec = currentTimeSec.floatValue.coerceAtLeast(0f)
                 startNs = System.nanoTime()
                 continue
             }
@@ -147,7 +154,12 @@ fun DesktopAnimatedEmojiView(
             },
         ) {
             // Read currentTimeSec inside draw scope so animation frames skip recomposition.
-            val t = currentTimeSec.floatValue
+            val rawT = currentTimeSec.floatValue
+            val t = if (rawT >= 0f) {
+                rawT
+            } else {
+                computeSkottieRestingTimeSec(currentActive, restingProgress)
+            }
             drawIntoCanvas { composeCanvas ->
                 renderSkottieAspectFit(
                     animation = currentActive,

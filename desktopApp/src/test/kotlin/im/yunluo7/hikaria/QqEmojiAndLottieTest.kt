@@ -6,14 +6,19 @@ package im.yunluo7.hikaria
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqSuperEmojiLottiePaths
 import im.yunluo7.hikaria.ui.media.computeAspectFitRect
+import im.yunluo7.hikaria.ui.media.computeSkottieRestingTimeSec
 import im.yunluo7.hikaria.ui.media.loadBundledLottieJsonBytes
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceAnimation
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
 import im.yunluo7.hikaria.ui.media.parseSkottieAnimation
 import im.yunluo7.hikaria.ui.media.peekBundledQqFaceBitmap
 import im.yunluo7.hikaria.ui.media.prewarmBundledQqFaceBitmaps
+import im.yunluo7.hikaria.ui.media.quantizeSkottieClampedTimeSec
 import kotlinx.coroutines.runBlocking
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.ImageInfo
 import org.jetbrains.skia.Surface
+import org.jetbrains.skia.skottie.Animation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -119,6 +124,63 @@ class QqEmojiAndLottieTest {
                 val rect = computeAspectFitRect(anim.width, anim.height, 256f, 256f)
                 anim.seekFrameTime(anim.duration * 0.5f)
                 anim.render(surface.canvas, rect)
+            }
+        }
+    }
+
+    @Test
+    fun allBundledSuperEmojiLottiesRenderVisiblePixelsAtSettledFrame() {
+        val size = 48
+        Surface.makeRasterN32Premul(size, size).use { surface ->
+            val bmp = Bitmap()
+            bmp.allocPixels(ImageInfo.makeN32Premul(size, size))
+
+            fun countVisiblePixels(anim: Animation, timeSec: Float): Int {
+                val rect = computeAspectFitRect(anim.width, anim.height, size.toFloat(), size.toFloat())
+                surface.canvas.clear(0)
+                anim.seekFrameTime(timeSec)
+                anim.render(surface.canvas, rect)
+                surface.readPixels(bmp, 0, 0)
+                val pixels = bmp.readPixels(bmp.imageInfo, bmp.rowBytes, 0, 0) ?: return 0
+                var count = 0
+                var i = 3
+                while (i < pixels.size) {
+                    if ((pixels[i].toInt() and 0xFF) > 12) count++
+                    i += 4
+                }
+                return count
+            }
+
+            val checkedPaths = LinkedHashSet<String>()
+            for (spec in QqFaceCatalog.superEmojiSpecs) {
+                val paths = QqFaceCatalog.resolveSuperEmojiLottiePaths(spec.faceId, null)!!
+                checkedPaths.add(paths.primaryAssetPath)
+                val max = spec.randomMax
+                if (max != null) {
+                    for (resultId in 1..max) {
+                        val variantPaths = QqFaceCatalog.resolveSuperEmojiLottiePaths(spec.faceId, resultId)!!
+                        checkedPaths.add(variantPaths.primaryAssetPath)
+                        variantPaths.resultAssetPath?.let { checkedPaths.add(it) }
+                    }
+                }
+            }
+
+            for (assetPath in checkedPaths) {
+                val bytes = loadBundledLottieJsonBytes(assetPath)
+                assertNotNull("Missing qlottie asset $assetPath", bytes)
+                parseSkottieAnimation(bytes!!)!!.use { anim ->
+                    val restingOverride = QqFaceCatalog.superEmojiRestingProgress(assetPath)
+                    val settledTime = if (restingOverride != null) {
+                        computeSkottieRestingTimeSec(anim, restingOverride)
+                    } else {
+                        quantizeSkottieClampedTimeSec(anim.duration, anim.duration, anim.fPS)
+                    }
+                    val visiblePixels = countVisiblePixels(anim, settledTime)
+                    assertTrue(
+                        "Super emoji $assetPath rendered blank/near-blank ($visiblePixels px) at settledTime=$settledTime",
+                        visiblePixels >= 80,
+                    )
+                }
             }
         }
     }

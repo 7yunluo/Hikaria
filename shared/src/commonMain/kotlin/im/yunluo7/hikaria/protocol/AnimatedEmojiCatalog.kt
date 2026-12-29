@@ -19,6 +19,14 @@ data class AnimatedEmojiMatch(
     val codepoint: String,
 )
 
+@Immutable
+data class AnimatedEmojiPlaybackPlan(
+    val fullLoopIterations: Int,
+    val fullLoopMaxProgress: Float?,
+    val settlePassEndProgress: Float?,
+    val restingProgress: Float,
+)
+
 object AnimatedEmojiLayoutPolicy {
     const val MAX_STANDALONE_EMOJI_COUNT = 9
     const val MAX_INLINE_ANIMATED_EMOJIS_PER_MESSAGE = 50
@@ -191,6 +199,137 @@ object AnimatedEmojiCatalog {
         cp == 0x00A9 || cp == 0x00AE || cp == 0x2122
 
     fun assetPath(codepoint: String): String = "animated_emoji/$codepoint.json.gz"
+
+    // Enter-and-exit / vanish animations whose start and/or end frames are blank or nearly empty.
+    // Values are visually verified representative resting poses in (0f, 1f).
+    // Skin-tone variants (1f3fb..1f3ff) share identical timelines with their base codepoint.
+    private val restingProgressByBaseCodepoint: Map<String, Float> = mapOf(
+        "00a9_fe0f" to 0.50f, // ©️
+        "00ae_fe0f" to 0.50f, // ®️
+        "1f308" to 0.50f, // 🌈
+        "1f31f" to 0.50f, // 🌟
+        "1f32d" to 0.50f, // 🌭
+        "1f32f" to 0.40f, // 🌯
+        "1f331" to 0.60f, // 🌱
+        "1f341" to 0.50f, // 🍁
+        "1f345" to 0.70f, // 🍅
+        "1f355" to 0.30f, // 🍕
+        "1f366" to 0.50f, // 🍦
+        "1f36a" to 0.40f, // 🍪
+        "1f382" to 0.30f, // 🎂
+        "1f3b3" to 0.50f, // 🎳
+        "1f3ce_fe0f" to 0.40f, // 🏎️
+        "1f409" to 0.50f, // 🐉
+        "1f42c" to 0.50f, // 🐬
+        "1f45f" to 0.40f, // 👟
+        "1f485" to 0.40f, // 💅 (+ skin tones)
+        "1f4a3" to 0.25f, // 💣
+        "1f4a7" to 0.30f, // 💧
+        "1f4da" to 0.40f, // 📚
+        "1f573_fe0f" to 0.50f, // 🕳️
+        "1f5ef_fe0f" to 0.50f, // 🗯️
+        "1f64c" to 0.40f, // 🙌 (+ skin tones)
+        "1f6fc" to 0.25f, // 🛼
+        "1f988" to 0.70f, // 🦈
+        "1fa78" to 0.30f, // 🩸
+        "1fab1" to 0.50f, // 🪱
+        "1fab3" to 0.50f, // 🪳
+        "1fac6" to 0.40f, // 🫆
+        "1facd" to 0.60f, // 🫍
+        "1faf6" to 0.40f, // 🫶 (+ skin tones)
+        "203c_fe0f" to 0.50f, // ‼️
+        "2049_fe0f" to 0.50f, // ⁉️
+        "2122_fe0f" to 0.50f, // ™️
+        "26f8_fe0f" to 0.20f, // ⛸️
+        "2753" to 0.50f, // ❓
+        "2757" to 0.50f, // ❗
+        "2763_fe0f" to 0.50f, // ❣️
+    )
+
+    // Seamless-loop animations whose layer out-points or time-remaps end slightly before the
+    // composition out-point, causing a blank tail at the very end of each loop.
+    private val maxLoopProgressByBaseCodepoint: Map<String, Float> = mapOf(
+        "1f300" to 0.99f, // 🌀
+        "1f352" to 0.99f, // 🍒
+        "1f357" to 0.99f, // 🍗
+        "1f40e" to 0.99f, // 🐎
+        "1f412" to 0.985f, // 🐒
+        "1f422" to 0.99f, // 🐢
+        "1f479" to 0.99f, // 👹
+        "1f614" to 0.99f, // 😔
+        "1f61a" to 0.99f, // 😚
+        "1f629" to 0.99f, // 😩
+        "1f636_200d_1f32b_fe0f" to 0.99f, // 😶‍🌫️
+        "1f92d" to 0.99f, // 🤭
+        "1f987" to 0.99f, // 🦇
+        "1fa70" to 0.99f, // 🩰
+        "1fa87" to 0.99f, // 🪇
+        "1fac2" to 0.99f, // 🫂
+        "1fae3" to 0.99f, // 🫣
+        "2651" to 0.88f, // ♑
+    )
+
+    private fun stripSkinToneFromCodepoint(codepoint: String): String? {
+        if ("_1f3f" !in codepoint) return null
+        val stripped = codepoint
+            .split('_')
+            .filterNot { part ->
+                part == "1f3fb" || part == "1f3fc" || part == "1f3fd" || part == "1f3fe" || part == "1f3ff"
+            }
+            .joinToString("_")
+        return stripped.takeIf { it.isNotEmpty() && it != codepoint }
+    }
+
+    /**
+     * Normalized progress in `[0f, 1f)` at which [codepoint] should rest when playback finishes
+     * or while paused/static. Guaranteed non-blank for every bundled animated emoji.
+     */
+    fun restingProgress(codepoint: String): Float {
+        restingProgressByBaseCodepoint[codepoint]?.let { return it }
+        val base = stripSkinToneFromCodepoint(codepoint)
+        if (base != null) {
+            restingProgressByBaseCodepoint[base]?.let { return it }
+        }
+        return 0f
+    }
+
+    /**
+     * Optional upper bound in `(0f, 1f)` for looping playback of [codepoint] when its trailing
+     * frames fall past layer out-points or time-remapped precomp bounds.
+     */
+    fun maxLoopProgress(codepoint: String): Float? {
+        maxLoopProgressByBaseCodepoint[codepoint]?.let { return it }
+        val base = stripSkinToneFromCodepoint(codepoint)
+        if (base != null) {
+            maxLoopProgressByBaseCodepoint[base]?.let { return it }
+        }
+        return null
+    }
+
+    /**
+     * Computes a bounded playback sequence for [codepoint] that finishes cleanly on a non-blank
+     * resting frame without abruptly snapping out of a faded/empty end frame.
+     */
+    fun playbackPlan(codepoint: String, maxIterations: Int): AnimatedEmojiPlaybackPlan {
+        val safeIterations = maxIterations.coerceAtLeast(1)
+        val resting = restingProgress(codepoint)
+        val maxLoop = maxLoopProgress(codepoint)
+        return if (resting > 0f) {
+            AnimatedEmojiPlaybackPlan(
+                fullLoopIterations = safeIterations - 1,
+                fullLoopMaxProgress = maxLoop,
+                settlePassEndProgress = resting,
+                restingProgress = resting,
+            )
+        } else {
+            AnimatedEmojiPlaybackPlan(
+                fullLoopIterations = safeIterations,
+                fullLoopMaxProgress = maxLoop,
+                settlePassEndProgress = null,
+                restingProgress = 0f,
+            )
+        }
+    }
 
     fun normalizeCodepointKey(rawEmoji: String): String? =
         normalizeCodepointKeyRange(rawEmoji, 0, rawEmoji.length)
