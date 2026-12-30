@@ -87,6 +87,10 @@ import im.yunluo7.hikaria.protocol.AddFriendValidation
 import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.protocol.BridgeCallbacks
 import im.yunluo7.hikaria.protocol.BridgeClient
+import im.yunluo7.hikaria.protocol.BridgeSendAck
+import im.yunluo7.hikaria.protocol.BridgeSendAckStatus
+import im.yunluo7.hikaria.protocol.BridgeSendStatus
+import im.yunluo7.hikaria.protocol.BridgeSendStatusResult
 import im.yunluo7.hikaria.protocol.ChatCalendarDaySummary
 import im.yunluo7.hikaria.protocol.ChatCalendarLoadResult
 import im.yunluo7.hikaria.protocol.ChatCalendarPolicy
@@ -524,6 +528,9 @@ class AppStore(
     var supportsBridgeScheduledMessages by mutableStateOf(false)
         private set
 
+    var supportsBridgeSendMessageDedup by mutableStateOf(false)
+        private set
+
     var scheduledMessagesByRoom by mutableStateOf<Map<Long, List<ScheduledMessageItem>>>(emptyMap())
         private set
 
@@ -835,6 +842,8 @@ class AppStore(
     internal var plusOneMessageSenderForTest: ((Long, Message, String?, (() -> Unit)?) -> Boolean)? = null
     internal var imageMessageSenderForTest: (suspend (Long, ByteArray, String, String, Message?, List<AtMention>, Boolean, String?, Boolean, ((String) -> Unit)?, (() -> Unit)?) -> Result<Unit>)? = null
     internal var fetchMessagesForRetryOverrideForTest: (suspend (Long) -> Result<List<Message>>)? = null
+    internal var querySendStatusForRetryOverrideForTest: (suspend (String) -> Result<BridgeSendStatusResult>)? = null
+    internal var lastSentClientMsgIdForTest: String? = null
     internal var pendingTimeoutMsOverrideForTest: Long? = null
     internal var retryStallGraceMsOverrideForTest: Long? = null
     private var manuallyDisconnected = false
@@ -1099,31 +1108,135 @@ class AppStore(
         }
     }
 
+    private fun handleBridgeSendAck(
+        roomId: Long,
+        pendingId: String,
+        attemptToken: Long,
+        ack: BridgeSendAck,
+    ) {
+        onMain {
+            if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+            if (!outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)) return@onMain
+            when (ack.status) {
+                BridgeSendAckStatus.IN_FLIGHT -> {
+                    outgoingSendTracker.markStillInFlightOnBridge(pendingId, attemptToken)
+                    updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
+                    schedulePendingTimeout(
+                        roomId,
+                        pendingId,
+                        IN_FLIGHT_BRIDGE_WAIT_MS,
+                        attemptToken = attemptToken,
+                    )
+                    emitToast("消息仍在服务端排队发送中，请稍候")
+                }
+                BridgeSendAckStatus.ALREADY_SENT -> {
+                    ioScope.launch {
+                        val res = fetchMessagesForRetryOverrideForTest?.invoke(roomId)
+                            ?: bridgeClient.fetchMessages(roomId, timeoutMs = 8_000L)
+                        val fetched = res.getOrNull() ?: return@launch
+                        if (fetched.isNotEmpty()) {
+                            onMain { reconcileFetchedMessagesIntoRoom(roomId, fetched) }
+                        }
+                    }
+                }
+                BridgeSendAckStatus.FAILED -> {
+                    handleSendMessageFailed(
+                        roomId = roomId,
+                        fileHash = null,
+                        error = ack.error.orEmpty(),
+                        clientMsgId = pendingId,
+                    )
+                }
+                BridgeSendAckStatus.ACCEPTED,
+                BridgeSendAckStatus.UNKNOWN -> Unit
+            }
+        }
+    }
+
+    private fun resumeWaitingForInFlightBridgeSend(
+        roomId: Long,
+        pendingId: String,
+        attemptToken: Long,
+    ) {
+        onMain {
+            if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
+            if (!outgoingSendTracker.markStillInFlightOnBridge(pendingId, attemptToken)) return@onMain
+            pendingVideoProgress = pendingVideoProgress - pendingId
+            pendingFileProgress = pendingFileProgress - pendingId
+            updatePendingStatus(roomId, pendingId, SendStatus.SENDING)
+            schedulePendingTimeout(
+                roomId,
+                pendingId,
+                IN_FLIGHT_BRIDGE_WAIT_MS,
+                attemptToken = attemptToken,
+            )
+            emitToast("消息仍在服务端排队发送中，请稍候")
+        }
+    }
+
     private fun sendTextViaBridge(
         roomId: Long,
         content: String,
         replyTo: Message?,
         atMentions: List<AtMention>,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onRejected: (() -> Unit)? = null,
-    ): Boolean = textMessageSenderForTest?.invoke(roomId, content, replyTo, atMentions, onRejected)
-        ?: bridgeClient.sendTextMessage(roomId, content, replyTo, atMentions, onRejected = onRejected)
+    ): Boolean {
+        lastSentClientMsgIdForTest = clientMsgId
+        return textMessageSenderForTest?.invoke(roomId, content, replyTo, atMentions, onRejected)
+            ?: bridgeClient.sendTextMessage(
+                roomId = roomId,
+                content = content,
+                replyTo = replyTo,
+                atMentions = atMentions,
+                clientMsgId = clientMsgId,
+                onAck = onAck,
+                onRejected = onRejected,
+            )
+    }
 
     private fun sendStickerViaBridge(
         roomId: Long,
         stickerUrl: String,
         replyTo: Message?,
         imageSummary: String?,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onRejected: (() -> Unit)? = null,
-    ): Boolean = stickerMessageSenderForTest?.invoke(roomId, stickerUrl, replyTo, imageSummary, onRejected)
-        ?: bridgeClient.sendStickerMessage(roomId, stickerUrl, replyTo, imageSummary, onRejected = onRejected)
+    ): Boolean {
+        lastSentClientMsgIdForTest = clientMsgId
+        return stickerMessageSenderForTest?.invoke(roomId, stickerUrl, replyTo, imageSummary, onRejected)
+            ?: bridgeClient.sendStickerMessage(
+                roomId = roomId,
+                stickerUrl = stickerUrl,
+                replyTo = replyTo,
+                imageSummary = imageSummary,
+                clientMsgId = clientMsgId,
+                onAck = onAck,
+                onRejected = onRejected,
+            )
+    }
 
     private fun sendPlusOneViaBridge(
         roomId: Long,
         message: Message,
         imageSummary: String?,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onRejected: (() -> Unit)? = null,
-    ): Boolean = plusOneMessageSenderForTest?.invoke(roomId, message, imageSummary, onRejected)
-        ?: bridgeClient.sendPlusOneMessage(roomId, message, imageSummary, onRejected = onRejected)
+    ): Boolean {
+        lastSentClientMsgIdForTest = clientMsgId
+        return plusOneMessageSenderForTest?.invoke(roomId, message, imageSummary, onRejected)
+            ?: bridgeClient.sendPlusOneMessage(
+                roomId = roomId,
+                message = message,
+                imageSummary = imageSummary,
+                clientMsgId = clientMsgId,
+                onAck = onAck,
+                onRejected = onRejected,
+            )
+    }
 
     private suspend fun sendImageViaBridge(
         roomId: Long,
@@ -1135,33 +1248,40 @@ class AppStore(
         sticker: Boolean = false,
         imageSummary: String? = null,
         original: Boolean = false,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onFileHashReady: ((String) -> Unit)? = null,
         onHttpPostStarted: (() -> Unit)? = null,
-    ): Result<Unit> = imageMessageSenderForTest?.invoke(
-        roomId,
-        imageBytes,
-        mimeType,
-        caption,
-        replyTo,
-        atMentions,
-        sticker,
-        imageSummary,
-        original,
-        onFileHashReady,
-        onHttpPostStarted,
-    ) ?: bridgeClient.sendImageMessage(
-        roomId = roomId,
-        imageBytes = imageBytes,
-        mimeType = mimeType,
-        caption = caption,
-        replyTo = replyTo,
-        atMentions = atMentions,
-        sticker = sticker,
-        imageSummary = imageSummary,
-        original = original,
-        onFileHashReady = onFileHashReady,
-        onHttpPostStarted = onHttpPostStarted,
-    )
+    ): Result<Unit> {
+        lastSentClientMsgIdForTest = clientMsgId
+        return imageMessageSenderForTest?.invoke(
+            roomId,
+            imageBytes,
+            mimeType,
+            caption,
+            replyTo,
+            atMentions,
+            sticker,
+            imageSummary,
+            original,
+            onFileHashReady,
+            onHttpPostStarted,
+        ) ?: bridgeClient.sendImageMessage(
+            roomId = roomId,
+            imageBytes = imageBytes,
+            mimeType = mimeType,
+            caption = caption,
+            replyTo = replyTo,
+            atMentions = atMentions,
+            sticker = sticker,
+            imageSummary = imageSummary,
+            original = original,
+            clientMsgId = clientMsgId,
+            onAck = onAck,
+            onFileHashReady = onFileHashReady,
+            onHttpPostStarted = onHttpPostStarted,
+        )
+    }
 
     private fun onVolatileEmitRejected(
         roomId: Long,
@@ -1182,6 +1302,7 @@ class AppStore(
     private enum class RetryVerificationOutcome {
         PROCEED_TO_SEND,
         ALREADY_SETTLED,
+        STILL_IN_FLIGHT,
         LINK_UNAVAILABLE,
     }
 
@@ -1227,6 +1348,40 @@ class AppStore(
         ) {
             return RetryVerificationOutcome.ALREADY_SETTLED
         }
+
+        val canQueryDedupStatus = querySendStatusForRetryOverrideForTest != null ||
+            supportsBridgeSendMessageDedup ||
+            bridgeClient.supportsSendMessageDedupCapability
+        if (canQueryDedupStatus) {
+            val statusRes = querySendStatusForRetryOverrideForTest?.invoke(pendingId)
+                ?: bridgeClient.querySendMessageStatus(pendingId)
+            if (!currentCoroutineContext().isActive ||
+                !pendingOutgoingMeta.containsKey(pendingId) ||
+                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+            ) {
+                return RetryVerificationOutcome.ALREADY_SETTLED
+            }
+            if (statusRes.isFailure) {
+                return RetryVerificationOutcome.LINK_UNAVAILABLE
+            }
+            when (statusRes.getOrThrow().status) {
+                BridgeSendStatus.IN_FLIGHT -> return RetryVerificationOutcome.STILL_IN_FLIGHT
+                BridgeSendStatus.SENT -> {
+                    fetchAndReconcile()
+                    if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
+                        return RetryVerificationOutcome.ALREADY_SETTLED
+                    }
+                    // Bridge confirmed this clientMsgId already went out, even if the echo hasn't
+                    // materialized in local history yet — keep waiting rather than sending a duplicate.
+                    return RetryVerificationOutcome.STILL_IN_FLIGHT
+                }
+                BridgeSendStatus.FAILED -> return RetryVerificationOutcome.PROCEED_TO_SEND
+                BridgeSendStatus.UNKNOWN -> Unit
+            }
+        }
+
         val (firstRes, firstElapsedMs) = fetchAndReconcile()
         if (!pendingOutgoingMeta.containsKey(pendingId) ||
             !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
@@ -1689,6 +1844,7 @@ class AppStore(
                     supportsBridgeDraftSync = bridgeClient.supportsDraftSync
                     supportsBridgeScheduledMessages = bridgeClient.supportsScheduledMessages
                     supportsBridgeHistorySyncProgress = bridgeClient.supportsHistorySyncProgressCapability
+                    supportsBridgeSendMessageDedup = bridgeClient.supportsSendMessageDedupCapability
                     if (prefsState.bridgeStickerSync && supportsBridgeStickerSync) {
                         scheduleStickerSync(300L)
                     }
@@ -1960,8 +2116,17 @@ class AppStore(
                     }
                 }
 
-                override fun onSendMessageFailed(roomId: Long, fileHash: String?, error: String) = onMain {
-                    handleSendMessageFailed(roomId, fileHash, error)
+                override fun onSendMessageFailed(
+                    roomId: Long,
+                    fileHash: String?,
+                    error: String,
+                    clientMsgId: String?,
+                ) = onMain {
+                    handleSendMessageFailed(roomId, fileHash, error, clientMsgId)
+                }
+
+                override fun onSendMessageDedupCapabilityChanged(supported: Boolean) = onMain {
+                    supportsBridgeSendMessageDedup = supported
                 }
 
                 override fun onSystemRequestReceived(request: SystemRequest) = onMain {
@@ -2124,6 +2289,7 @@ class AppStore(
                     supportsBridgeDraftSync = false
                     supportsBridgeScheduledMessages = false
                     supportsBridgeHistorySyncProgress = false
+                    supportsBridgeSendMessageDedup = false
                     scheduledMessagesRefreshJob?.cancel()
                     scheduledMessagesRefreshJob = null
                     stickerSyncDebounceJob?.cancel()
@@ -5649,6 +5815,8 @@ class AppStore(
                 content = text,
                 replyTo = replyMsg,
                 atMentions = activeMentions,
+                clientMsgId = pendingId,
+                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                 onRejected = {
                     onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，消息发送失败")
                 },
@@ -6331,6 +6499,10 @@ class AppStore(
                     if (needsServerVerification) {
                         when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
                             RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.STILL_IN_FLIGHT -> {
+                                resumeWaitingForInFlightBridgeSend(roomId, pendingId, attemptToken)
+                                return@launch
+                            }
                             RetryVerificationOutcome.LINK_UNAVAILABLE -> {
                                 abortOnLinkUnavailable()
                                 return@launch
@@ -6368,6 +6540,8 @@ class AppStore(
                         sticker = meta.asSticker,
                         imageSummary = prefsState.effectiveCustomMessageSummary,
                         original = meta.sendOriginal,
+                        clientMsgId = pendingId,
+                        onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                         onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                         onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
                     )
@@ -6407,6 +6581,10 @@ class AppStore(
                     if (needsServerVerification) {
                         when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
                             RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.STILL_IN_FLIGHT -> {
+                                resumeWaitingForInFlightBridgeSend(roomId, pendingId, attemptToken)
+                                return@launch
+                            }
                             RetryVerificationOutcome.LINK_UNAVAILABLE -> {
                                 abortOnLinkUnavailable()
                                 return@launch
@@ -6425,6 +6603,8 @@ class AppStore(
                         stickerUrl = meta.stickerUrl,
                         replyTo = replyMsg,
                         imageSummary = prefsState.effectiveCustomMessageSummary,
+                        clientMsgId = pendingId,
+                        onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                         onRejected = {
                             onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，表情重试发送失败")
                         },
@@ -6454,6 +6634,10 @@ class AppStore(
                     if (needsServerVerification) {
                         when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
                             RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.STILL_IN_FLIGHT -> {
+                                resumeWaitingForInFlightBridgeSend(roomId, pendingId, attemptToken)
+                                return@launch
+                            }
                             RetryVerificationOutcome.LINK_UNAVAILABLE -> {
                                 abortOnLinkUnavailable()
                                 return@launch
@@ -6491,6 +6675,8 @@ class AppStore(
                         audioBytes = bytes,
                         mimeType = meta.mimeType,
                         replyTo = replyMsg,
+                        clientMsgId = pendingId,
+                        onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                         onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                         onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
                     )
@@ -6522,6 +6708,10 @@ class AppStore(
                     if (needsServerVerification) {
                         when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
                             RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.STILL_IN_FLIGHT -> {
+                                resumeWaitingForInFlightBridgeSend(roomId, pendingId, attemptToken)
+                                return@launch
+                            }
                             RetryVerificationOutcome.LINK_UNAVAILABLE -> {
                                 abortOnLinkUnavailable()
                                 return@launch
@@ -6544,6 +6734,10 @@ class AppStore(
                     if (needsServerVerification) {
                         when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
                             RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.STILL_IN_FLIGHT -> {
+                                resumeWaitingForInFlightBridgeSend(roomId, pendingId, attemptToken)
+                                return@launch
+                            }
                             RetryVerificationOutcome.LINK_UNAVAILABLE -> {
                                 abortOnLinkUnavailable()
                                 return@launch
@@ -6576,6 +6770,8 @@ class AppStore(
                                 fileName = meta.fileName,
                                 fileBytes = meta.bytes,
                                 mimeType = meta.mimeType,
+                                clientMsgId = pendingId,
+                                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                                 onCacheHit = onCacheHit,
                                 onSendMessageDispatched = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
@@ -6592,6 +6788,8 @@ class AppStore(
                                     fileName = meta.fileName,
                                     file = localFile,
                                     mimeType = meta.mimeType,
+                                    clientMsgId = pendingId,
+                                    onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                                     onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                                     onCacheHit = onCacheHit,
                                     onSendMessageDispatched = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
@@ -6629,6 +6827,10 @@ class AppStore(
                     if (needsServerVerification) {
                         when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
                             RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.STILL_IN_FLIGHT -> {
+                                resumeWaitingForInFlightBridgeSend(roomId, pendingId, attemptToken)
+                                return@launch
+                            }
                             RetryVerificationOutcome.LINK_UNAVAILABLE -> {
                                 abortOnLinkUnavailable()
                                 return@launch
@@ -6646,6 +6848,8 @@ class AppStore(
                         roomId = roomId,
                         message = meta.sourceMessage,
                         imageSummary = prefsState.effectiveCustomMessageSummary,
+                        clientMsgId = pendingId,
+                        onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                         onRejected = {
                             onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，复读重试发送失败")
                         },
@@ -6680,6 +6884,10 @@ class AppStore(
                     val job = ioScope.launch(start = CoroutineStart.LAZY) {
                         when (verifyAmbiguousPendingBeforeRetry(roomId, pendingId, attemptToken)) {
                             RetryVerificationOutcome.ALREADY_SETTLED -> return@launch
+                            RetryVerificationOutcome.STILL_IN_FLIGHT -> {
+                                resumeWaitingForInFlightBridgeSend(roomId, pendingId, attemptToken)
+                                return@launch
+                            }
                             RetryVerificationOutcome.LINK_UNAVAILABLE -> {
                                 abortOnLinkUnavailable()
                                 return@launch
@@ -6697,6 +6905,8 @@ class AppStore(
                             content = text,
                             replyTo = replyMsg,
                             atMentions = mentions,
+                            clientMsgId = pendingId,
+                            onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                             onRejected = {
                                 onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，重试发送失败")
                             },
@@ -6726,6 +6936,8 @@ class AppStore(
                         content = text,
                         replyTo = replyMsg,
                         atMentions = mentions,
+                        clientMsgId = pendingId,
+                        onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                         onRejected = {
                             onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，重试发送失败")
                         },
@@ -6761,19 +6973,32 @@ class AppStore(
         pendingUploadHashes.register(fileHash, roomId, pendingId)
     }
 
-    internal fun handleSendMessageFailed(roomId: Long, fileHash: String?, @Suppress("UNUSED_PARAMETER") error: String) {
+    internal fun handleSendMessageFailed(
+        roomId: Long,
+        fileHash: String?,
+        @Suppress("UNUSED_PARAMETER") error: String,
+        clientMsgId: String? = null,
+    ) {
+        val cleanClientMsgId = clientMsgId?.trim()?.takeIf { it.isNotEmpty() }
+        val matchedByClientId = cleanClientMsgId != null && (
+            pendingOutgoingMeta.containsKey(cleanClientMsgId) ||
+                messagesByRoom[roomId].orEmpty().any { it.id == cleanClientMsgId }
+            )
         val hasExplicitHash = !fileHash.isNullOrBlank()
         val mapped = pendingUploadHashes.consume(roomId, fileHash)
-        val targetPendingId = mapped ?: if (!hasExplicitHash) {
-            messagesByRoom[roomId].orEmpty().firstOrNull { msg ->
-                msg.id.startsWith("pending-") &&
-                    msg.isSelf &&
-                    msg.sendStatus == SendStatus.SENDING &&
-                    msg.files.any { !it.isImage && !it.isAudio } &&
-                    outgoingSendTracker.hasDispatchedCurrentAttempt(msg.id)
-            }?.id
-        } else {
-            null
+        val targetPendingId = when {
+            matchedByClientId -> cleanClientMsgId
+            mapped != null -> mapped
+            !hasExplicitHash && cleanClientMsgId == null -> {
+                messagesByRoom[roomId].orEmpty().firstOrNull { msg ->
+                    msg.id.startsWith("pending-") &&
+                        msg.isSelf &&
+                        msg.sendStatus == SendStatus.SENDING &&
+                        msg.files.any { !it.isImage && !it.isAudio } &&
+                        outgoingSendTracker.hasDispatchedCurrentAttempt(msg.id)
+                }?.id
+            }
+            else -> null
         } ?: return
         if (outgoingSendTracker.isUndispatchedRetryInFlight(targetPendingId)) {
             if (mapped != null && !fileHash.isNullOrBlank()) {
@@ -6781,7 +7006,10 @@ class AppStore(
             }
             return
         }
-        outgoingSendTracker.markExplicitServerFailure(targetPendingId)
+        outgoingSendTracker.markExplicitServerFailure(
+            targetPendingId,
+            authoritativeClientMsgId = matchedByClientId,
+        )
         pendingSendJobs.remove(targetPendingId)?.cancel()
         removePendingUploadHashesFor(targetPendingId)
         pendingTimeoutJobs.remove(targetPendingId)?.cancel()
@@ -6839,7 +7067,7 @@ class AppStore(
     private fun schedulePendingTimeout(
         roomId: Long,
         pendingId: String,
-        timeoutMs: Long = 15_000L,
+        timeoutMs: Long = DEFAULT_PENDING_SEND_TIMEOUT_MS,
         attemptToken: Long? = null,
     ) {
         val effectiveTimeoutMs = pendingTimeoutMsOverrideForTest ?: timeoutMs
@@ -8228,6 +8456,8 @@ class AppStore(
                                 atMentions = task.mentions,
                                 imageSummary = prefsState.effectiveCustomMessageSummary,
                                 original = effectiveSendOriginal,
+                                clientMsgId = task.pendingId,
+                                onAck = { ack -> handleBridgeSendAck(roomId, task.pendingId, task.attemptToken, ack) },
                                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, task.pendingId) },
                                 onHttpPostStarted = { outgoingSendTracker.markDispatched(task.pendingId, task.attemptToken) },
                             )
@@ -8432,6 +8662,8 @@ class AppStore(
                 atMentions = activeMentions,
                 sticker = asSticker,
                 imageSummary = prefsState.effectiveCustomMessageSummary,
+                clientMsgId = pendingId,
+                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                 onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
             )
@@ -8597,6 +8829,8 @@ class AppStore(
                 audioBytes = audioBytes,
                 mimeType = mimeType,
                 replyTo = replyMsg,
+                clientMsgId = pendingId,
+                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                 onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
             )
@@ -8695,6 +8929,8 @@ class AppStore(
                 fileName = fileName,
                 fileBytes = fileBytes,
                 mimeType = mimeType,
+                clientMsgId = pendingId,
+                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                 onCacheHit = {
                     onMain {
@@ -8847,6 +9083,8 @@ class AppStore(
                         fileName = task.fileName,
                         file = task.file,
                         mimeType = task.mimeType,
+                        clientMsgId = task.pendingId,
+                        onAck = { ack -> handleBridgeSendAck(roomId, task.pendingId, task.attemptToken, ack) },
                         onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, task.pendingId) },
                         onCacheHit = {
                             onMain {
@@ -9366,6 +9604,8 @@ class AppStore(
                 fileName = uploadName,
                 file = uploadFile,
                 mimeType = uploadMime,
+                clientMsgId = pendingId,
+                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                 onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
                 asVideo = sendAsNativeVideo,
                 videoWidth = outW.takeIf { it > 0 },
@@ -11042,6 +11282,8 @@ class AppStore(
                 roomId = roomId,
                 message = normalizedSourceMessage,
                 imageSummary = prefsState.effectiveCustomMessageSummary,
+                clientMsgId = pendingId,
+                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                 onRejected = {
                     onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，复读发送失败")
                 },
@@ -12211,6 +12453,8 @@ class AppStore(
             content = text,
             replyTo = null,
             atMentions = emptyList(),
+            clientMsgId = pendingId,
+            onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
             onRejected = {
                 onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，消息发送失败")
             },
@@ -12336,6 +12580,8 @@ class AppStore(
                 stickerUrl = stickerUrl,
                 replyTo = replyMsg,
                 imageSummary = prefsState.effectiveCustomMessageSummary,
+                clientMsgId = pendingId,
+                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                 onRejected = {
                     onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，表情发送失败")
                 },
@@ -15148,6 +15394,8 @@ class AppStore(
         const val ENDPOINT_MONITOR_BACKGROUND_INTERVAL_MS = 120_000L
         const val ENDPOINT_PROBE_MIN_INTERVAL_MS = 15_000L
         const val AUTO_SWITCH_COOLDOWN_MS = 60_000L
+        const val DEFAULT_PENDING_SEND_TIMEOUT_MS = 20_000L
+        const val IN_FLIGHT_BRIDGE_WAIT_MS = 25_000L
         val HH_MM_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
         val ROOM_DISPLAY_ORDER: Comparator<Room> = Comparator { a, b ->
             val pinCmp = b.isPinned.compareTo(a.isPinned)

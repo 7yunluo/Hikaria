@@ -151,7 +151,10 @@ class OutgoingSendTracker(
         }
     }
 
-    fun markExplicitServerFailure(pendingId: String): Boolean {
+    fun markExplicitServerFailure(
+        pendingId: String,
+        authoritativeClientMsgId: Boolean = false,
+    ): Boolean {
         if (pendingId.isBlank()) return false
         synchronized(lock) {
             val record = records[pendingId] ?: return false
@@ -164,13 +167,35 @@ class OutgoingSendTracker(
             }
             record.inFlight = false
             record.dispatchedToBridge = false
-            // Only clear deliveryAmbiguous if no prior attempt had already timed out ambiguously,
-            // protecting against a stale sendMessageFailed from Attempt #1 arriving during Attempt #2.
-            if (!record.hadTimedOutAmbiguousDispatch) {
+            // When the server identifies the exact clientMsgId via sendMessageDedup, its terminal
+            // FAILED state is authoritative even if a prior local client timeout fired first.
+            // Otherwise (legacy fileHash matching), preserve deliveryAmbiguous after a prior
+            // timeout to protect against a stale Attempt #1 failure arriving during Attempt #2.
+            if (authoritativeClientMsgId || !record.hadTimedOutAmbiguousDispatch) {
                 record.deliveryAmbiguous = false
+                record.hadTimedOutAmbiguousDispatch = false
                 record.firstAmbiguousDispatchAtMs = 0L
                 record.lastAmbiguousDispatchAtMs = 0L
             }
+            return true
+        }
+    }
+
+    fun markStillInFlightOnBridge(
+        pendingId: String,
+        attemptToken: Long,
+        nowMs: Long = clockMs(),
+    ): Boolean {
+        if (pendingId.isBlank() || attemptToken <= 0L) return false
+        synchronized(lock) {
+            val record = records[pendingId] ?: return false
+            if (record.attemptToken != attemptToken || !record.inFlight) return false
+            record.dispatchedToBridge = true
+            record.deliveryAmbiguous = true
+            if (record.firstAmbiguousDispatchAtMs == 0L) {
+                record.firstAmbiguousDispatchAtMs = nowMs
+            }
+            record.lastAmbiguousDispatchAtMs = nowMs
             return true
         }
     }

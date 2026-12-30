@@ -235,4 +235,32 @@ class OutgoingSendTrackerTest {
         tracker.remove("pending-a")
         assertTrue(tracker.roomsWithAmbiguousPending().isEmpty())
     }
+
+    @Test
+    fun markStillInFlightOnBridgeKeepsRetryLockedAndAuthoritativeClientMsgIdClearsAmbiguity() {
+        var now = 1_700_000_600_000L
+        val tracker = OutgoingSendTracker(clockMs = { now })
+        val roomId = -6006L
+        val pendingId = "pending-qsign-stall"
+
+        val t1 = tracker.registerInitial(roomId, pendingId, emptyList())
+        assertTrue(tracker.markDispatched(pendingId, t1, nowMs = now))
+        now += 15_000L
+        assertTrue(tracker.markAmbiguousFailure(pendingId, t1, nowMs = now))
+
+        // Retry probe finds Bridge still has this clientMsgId in-flight -> stay locked & dispatched
+        val retryTicket = tracker.beginRetry(roomId, pendingId)!!
+        assertTrue(retryTicket.needsServerVerification)
+        now += 1_000L
+        assertTrue(tracker.markStillInFlightOnBridge(pendingId, retryTicket.attemptToken, nowMs = now))
+        assertTrue(tracker.hasDispatchedCurrentAttempt(pendingId))
+        assertNull("Concurrent retry must be blocked while Bridge still holds message in-flight", tracker.beginRetry(roomId, pendingId))
+
+        // Bridge eventually rejects with authoritative clientMsgId -> unlocks & clears ambiguity cleanly
+        assertTrue(tracker.markExplicitServerFailure(pendingId, authoritativeClientMsgId = true))
+        assertFalse(tracker.isDeliveryAmbiguous(pendingId))
+        val cleanRetry = tracker.beginRetry(roomId, pendingId)
+        assertNotNull(cleanRetry)
+        assertFalse("Authoritative clientMsgId server failure needs no extra history probe", cleanRetry!!.needsServerVerification)
+    }
 }

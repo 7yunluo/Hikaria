@@ -10,6 +10,8 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.SendStatus
+import im.yunluo7.hikaria.protocol.BridgeSendStatus
+import im.yunluo7.hikaria.protocol.BridgeSendStatusResult
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -487,6 +489,214 @@ class OutgoingRetryDedupTest {
             probeGate.complete(Result.success(emptyList()))
             waitUntil { sendCount.get() == 2 }
             assertEquals(2, sendCount.get())
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun retryWhenBridgeReportsStillInFlightResumesWaitingWithoutDuplicateSend() {
+        var now = 1_795_748_500_000L
+        val store = createStore { now }
+        try {
+            val sendCount = AtomicInteger(0)
+            val statusQueryCount = AtomicInteger(0)
+            val fetchCount = AtomicInteger(0)
+            val queriedIds = mutableListOf<String>()
+            store.pendingTimeoutMsOverrideForTest = 30L
+            store.textMessageSenderForTest = { _, _, _, _, _ ->
+                sendCount.incrementAndGet()
+                true
+            }
+            store.fetchMessagesForRetryOverrideForTest = {
+                fetchCount.incrementAndGet()
+                Result.success(emptyList())
+            }
+
+            val pendingId = store.sendMessageReturningPendingId(roomId, "签名拥堵中的消息")!!
+            assertEquals(pendingId, store.lastSentClientMsgIdForTest)
+            assertEquals(1, sendCount.get())
+            waitUntil {
+                store.messagesFor(roomId).any { it.id == pendingId && it.sendStatus == SendStatus.FAILED }
+            }
+
+            // Bridge reports the original attempt is still IN_FLIGHT (e.g. waiting on QSign).
+            store.pendingTimeoutMsOverrideForTest = 60_000L
+            store.querySendStatusForRetryOverrideForTest = { cid ->
+                statusQueryCount.incrementAndGet()
+                queriedIds.add(cid)
+                Result.success(
+                    BridgeSendStatusResult(
+                        status = BridgeSendStatus.IN_FLIGHT,
+                        clientMsgId = cid,
+                    ),
+                )
+            }
+
+            store.retryPendingMessage(roomId, pendingId)
+            waitUntil {
+                statusQueryCount.get() == 1 &&
+                    store.messagesFor(roomId).any { it.id == pendingId && it.sendStatus == SendStatus.SENDING }
+            }
+            Thread.sleep(60L)
+            assertEquals(listOf(pendingId), queriedIds)
+            assertEquals("Must NOT emit a duplicate send while Bridge reports IN_FLIGHT", 1, sendCount.get())
+            assertEquals("IN_FLIGHT status should skip history fetch fallback", 0, fetchCount.get())
+
+            // When the original in-flight send finally finishes, the late echo settles the pending bubble cleanly.
+            now += 1_000L
+            val lateEcho = Message(
+                id = "srv-inflight-settled-1",
+                roomId = roomId,
+                senderId = selfUin,
+                username = "我",
+                content = "签名拥堵中的消息",
+                timestamp = "10:56",
+                time = now,
+                isSelf = true,
+            )
+            val reconciled = store.reconcileIncomingMessage(roomId, store.messagesFor(roomId), lateEcho)
+            store.seedStateForTest(rooms = store.rooms, messagesByRoom = mapOf(roomId to reconciled))
+            assertFalse(store.messagesFor(roomId).any { it.id == pendingId })
+            assertTrue(store.messagesFor(roomId).any { it.id == "srv-inflight-settled-1" })
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun retryWhenBridgeReportsSentReconcilesFromHistoryWithoutDuplicateSend() {
+        val now = 1_795_748_500_000L
+        val store = createStore { now }
+        try {
+            val sendCount = AtomicInteger(0)
+            val fetchCount = AtomicInteger(0)
+            store.pendingTimeoutMsOverrideForTest = 30L
+            store.textMessageSenderForTest = { _, _, _, _, _ ->
+                sendCount.incrementAndGet()
+                true
+            }
+            val pendingId = store.sendMessageReturningPendingId(roomId, "服务端已发出的消息")!!
+            waitUntil {
+                store.messagesFor(roomId).any { it.id == pendingId && it.sendStatus == SendStatus.FAILED }
+            }
+
+            store.pendingTimeoutMsOverrideForTest = 60_000L
+            store.querySendStatusForRetryOverrideForTest = { cid ->
+                Result.success(
+                    BridgeSendStatusResult(
+                        status = BridgeSendStatus.SENT,
+                        clientMsgId = cid,
+                        messageId = "srv-sent-99",
+                    ),
+                )
+            }
+            store.fetchMessagesForRetryOverrideForTest = {
+                fetchCount.incrementAndGet()
+                Result.success(
+                    listOf(
+                        Message(
+                            id = "srv-sent-99",
+                            roomId = roomId,
+                            senderId = selfUin,
+                            username = "我",
+                            content = "服务端已发出的消息",
+                            timestamp = "10:56",
+                            time = now + 500L,
+                            isSelf = true,
+                        ),
+                    ),
+                )
+            }
+
+            store.retryPendingMessage(roomId, pendingId)
+            waitUntil {
+                store.messagesFor(roomId).any { it.id == "srv-sent-99" } &&
+                    store.messagesFor(roomId).none { it.id == pendingId }
+            }
+            assertEquals(1, fetchCount.get())
+            assertEquals("Must NOT resend when Bridge reports SENT", 1, sendCount.get())
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun retryWhenBridgeReportsFailedResendsOnceWithSameClientMsgId() {
+        val store = createStore()
+        try {
+            val sendCount = AtomicInteger(0)
+            val fetchCount = AtomicInteger(0)
+            store.pendingTimeoutMsOverrideForTest = 30L
+            store.textMessageSenderForTest = { _, _, _, _, _ ->
+                sendCount.incrementAndGet()
+                true
+            }
+            store.fetchMessagesForRetryOverrideForTest = {
+                fetchCount.incrementAndGet()
+                Result.success(emptyList())
+            }
+
+            val pendingId = store.sendMessageReturningPendingId(roomId, "服务端明确失败消息")!!
+            waitUntil {
+                store.messagesFor(roomId).any { it.id == pendingId && it.sendStatus == SendStatus.FAILED }
+            }
+
+            store.pendingTimeoutMsOverrideForTest = 60_000L
+            store.lastSentClientMsgIdForTest = null
+            store.querySendStatusForRetryOverrideForTest = { cid ->
+                Result.success(
+                    BridgeSendStatusResult(
+                        status = BridgeSendStatus.FAILED,
+                        clientMsgId = cid,
+                        error = "QSign timeout",
+                    ),
+                )
+            }
+
+            store.retryPendingMessage(roomId, pendingId)
+            waitUntil { sendCount.get() == 2 }
+            assertEquals("Retry must reuse the exact same pendingId as clientMsgId", pendingId, store.lastSentClientMsgIdForTest)
+            assertEquals("Authoritative FAILED status skips fallback history probe", 0, fetchCount.get())
+        } finally {
+            store.close()
+        }
+    }
+
+    @Test
+    fun authoritativeClientMsgIdFailureMarksTextPendingFailedAndAllowsImmediateRetry() {
+        val store = createStore()
+        try {
+            val sendCount = AtomicInteger(0)
+            val statusQueryCount = AtomicInteger(0)
+            val fetchCount = AtomicInteger(0)
+            store.pendingTimeoutMsOverrideForTest = 60_000L
+            store.textMessageSenderForTest = { _, _, _, _, _ ->
+                sendCount.incrementAndGet()
+                true
+            }
+            store.querySendStatusForRetryOverrideForTest = { cid ->
+                statusQueryCount.incrementAndGet()
+                Result.success(BridgeSendStatusResult(status = BridgeSendStatus.UNKNOWN, clientMsgId = cid))
+            }
+            store.fetchMessagesForRetryOverrideForTest = {
+                fetchCount.incrementAndGet()
+                Result.success(emptyList())
+            }
+
+            val pendingId = store.sendMessageReturningPendingId(roomId, "文本发送失败回调测试")!!
+            assertEquals(SendStatus.SENDING, store.messagesFor(roomId).first { it.id == pendingId }.sendStatus)
+
+            // Bridge emits sendMessageFailed with clientMsgId (no fileHash for text messages)
+            store.handleSendMessageFailed(roomId, null, "签名超时", clientMsgId = pendingId)
+            assertEquals(SendStatus.FAILED, store.messagesFor(roomId).first { it.id == pendingId }.sendStatus)
+
+            // Because clientMsgId failure is authoritative, retry dispatches immediately with zero extra probes
+            store.retryPendingMessage(roomId, pendingId)
+            assertEquals(2, sendCount.get())
+            assertEquals(pendingId, store.lastSentClientMsgIdForTest)
+            assertEquals(0, statusQueryCount.get())
+            assertEquals(0, fetchCount.get())
         } finally {
             store.close()
         }

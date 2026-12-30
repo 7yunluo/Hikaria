@@ -795,9 +795,13 @@ object BridgeJsonMapper {
         videoDurationSec: Int? = null,
         imageSummary: String? = null,
         originalImage: Boolean = false,
+        clientMsgId: String? = null,
     ): JSONObject = JSONObject().apply {
         put("roomId", roomId)
         put("content", content)
+        if (!clientMsgId.isNullOrBlank()) {
+            put("clientMsgId", clientMsgId)
+        }
         val atArray = JSONArray()
         for (mention in atMentions) {
             atArray.put(
@@ -1066,9 +1070,13 @@ object BridgeJsonMapper {
         sticker: Boolean = false,
         messageType: String? = null,
         imageSummary: String? = null,
+        clientMsgId: String? = null,
     ): JSONObject = JSONObject().apply {
         put("roomId", roomId)
         put("content", content)
+        if (!clientMsgId.isNullOrBlank()) {
+            put("clientMsgId", clientMsgId)
+        }
         put("at", JSONArray())
         if (!messageType.isNullOrBlank()) {
             put("messageType", messageType)
@@ -1120,6 +1128,7 @@ object BridgeJsonMapper {
         roomId: Long,
         message: Message,
         imageSummary: String? = null,
+        clientMsgId: String? = null,
     ): JSONObject = JSONObject().apply {
         val cleanCode = message.code?.trim().orEmpty()
         val useCardMode = cleanCode.isNotEmpty()
@@ -1134,6 +1143,9 @@ object BridgeJsonMapper {
         }
         put("roomId", roomId)
         put("content", effectiveContent)
+        if (!clientMsgId.isNullOrBlank()) {
+            put("clientMsgId", clientMsgId)
+        }
         val atArray = JSONArray()
         for (mention in extractedMentions) {
             atArray.put(

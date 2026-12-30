@@ -103,6 +103,40 @@ data class HandleRequestAck(
     val error: String? = null,
 )
 
+enum class BridgeSendAckStatus {
+    ACCEPTED,
+    IN_FLIGHT,
+    ALREADY_SENT,
+    FAILED,
+    UNKNOWN,
+}
+
+data class BridgeSendAck(
+    val ok: Boolean,
+    val status: BridgeSendAckStatus,
+    val clientMsgId: String? = null,
+    val messageId: String? = null,
+    val startedAt: Long = 0L,
+    val error: String? = null,
+)
+
+enum class BridgeSendStatus {
+    UNKNOWN,
+    IN_FLIGHT,
+    SENT,
+    FAILED,
+}
+
+data class BridgeSendStatusResult(
+    val status: BridgeSendStatus,
+    val clientMsgId: String? = null,
+    val roomId: Long = 0L,
+    val messageId: String? = null,
+    val startedAt: Long = 0L,
+    val completedAt: Long = 0L,
+    val error: String? = null,
+)
+
 interface BridgeCallbacks {
     fun onConnecting()
     fun onSocketConnected() = Unit
@@ -137,7 +171,8 @@ interface BridgeCallbacks {
     fun onSyncRead(roomId: Long)
     fun onOnlineStateChanged(online: Boolean, offlineReason: String?)
     fun onServerNotice(text: String, isError: Boolean)
-    fun onSendMessageFailed(roomId: Long, fileHash: String?, error: String) = Unit
+    fun onSendMessageFailed(roomId: Long, fileHash: String?, error: String, clientMsgId: String? = null) = Unit
+    fun onSendMessageDedupCapabilityChanged(supported: Boolean) = Unit
     fun onSystemRequestReceived(request: SystemRequest) = Unit
     fun onNotifyEvent(event: BridgeNotifyEvent) = Unit
     fun onNotifyMessage(title: String, message: String) = Unit
@@ -303,6 +338,9 @@ class BridgeClient(
     private var supportsMessageReactionUsers: Boolean = false
 
     @Volatile
+    private var supportsSendMessageDedup: Boolean = false
+
+    @Volatile
     private var authenticated: Boolean = false
 
     private val connectionEpoch = AtomicLong(0L)
@@ -326,6 +364,7 @@ class BridgeClient(
     val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
     val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
     val supportsMessageReactionUsersCapability: Boolean get() = supportsMessageReactionUsers && isConnected
+    val supportsSendMessageDedupCapability: Boolean get() = supportsSendMessageDedup && isConnected
 
     internal fun setSocketAuthStateForTest(targetSocket: Socket?, isAuthed: Boolean) {
         socket = targetSocket
@@ -333,6 +372,10 @@ class BridgeClient(
         if (isAuthed) {
             connectionEpoch.incrementAndGet()
         }
+    }
+
+    internal fun setSendMessageDedupForTest(supported: Boolean) {
+        supportsSendMessageDedup = supported
     }
 
     /**
@@ -508,6 +551,7 @@ class BridgeClient(
         supportsAccountConfig = false
         supportsMessageCalendar = false
         supportsMessageReactionUsers = false
+        supportsSendMessageDedup = false
         if (current != null && listener != null) {
             current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
         }
@@ -587,6 +631,7 @@ class BridgeClient(
             val nextAccountConfig = cap?.optBoolean("accountConfig", false) == true
             val nextMessageCalendar = cap?.optBoolean("messageCalendar", false) == true
             val nextMessageReactionUsers = cap?.optBoolean("messageReactionUsers", false) == true
+            val nextSendMessageDedup = cap?.optBoolean("sendMessageDedup", false) == true
             val nextVoiceCall = cap?.optBoolean("voiceCall", false) == true
             val disableIdLogin = if (cap?.has("disabledFeatures") == true) {
                 val features = cap.optJSONArray("disabledFeatures")
@@ -614,9 +659,11 @@ class BridgeClient(
             supportsAccountConfig = nextAccountConfig
             supportsMessageCalendar = nextMessageCalendar
             supportsMessageReactionUsers = nextMessageReactionUsers
+            supportsSendMessageDedup = nextSendMessageDedup
             voiceCall = nextVoiceCall
             dispatchInbound(s, gen) {
                 callbacks.onAuthSucceeded(disableIdLogin)
+                callbacks.onSendMessageDedupCapabilityChanged(nextSendMessageDedup)
                 callbacks.onStickerSyncCapabilityChanged(nextStickerSync)
                 callbacks.onDraftSyncCapabilityChanged(nextDraftSync)
                 callbacks.onScheduledMessagesCapabilityChanged(nextScheduledMessages)
@@ -859,8 +906,9 @@ class BridgeClient(
                 val roomId = obj.optLong("roomId", 0L)
                 if (roomId == 0L) return@dispatchInbound
                 val fileHash = obj.optString("fileHash", "").takeIf { it.isNotBlank() && it != "null" }
+                val clientMsgId = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() && it != "null" }
                 val error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
-                callbacks.onSendMessageFailed(roomId, fileHash, error)
+                callbacks.onSendMessageFailed(roomId, fileHash, error, clientMsgId)
             }
         }
 
@@ -1123,11 +1171,49 @@ class BridgeClient(
         }
     }
 
+    private fun buildSendMessageAckCallback(onAck: ((BridgeSendAck) -> Unit)?): Ack? {
+        if (onAck == null || !supportsSendMessageDedup) return null
+        return Ack { ackArgs ->
+            val parsed = parseBridgeSendAck(ackArgs.firstOrNull() as? JSONObject)
+            if (parsed != null) {
+                onAck(parsed)
+            }
+        }
+    }
+
+    suspend fun querySendMessageStatus(
+        clientMsgId: String,
+        timeoutMs: Long = 6_000L,
+    ): Result<BridgeSendStatusResult> {
+        val cleanId = clientMsgId.trim()
+        if (cleanId.isEmpty()) {
+            return Result.success(BridgeSendStatusResult(status = BridgeSendStatus.UNKNOWN))
+        }
+        val s = socket?.takeIf { authenticated && isSocketConnected(it) }
+            ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        val respObj = withTimeoutOrNull(timeoutMs.coerceAtLeast(1_000L)) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "getSendMessageStatus",
+                    cleanId,
+                    Ack { ackArgs ->
+                        if (cont.isActive) {
+                            cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                        }
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("查询发送状态超时"))
+        return Result.success(parseBridgeSendStatusResult(respObj, fallbackClientMsgId = cleanId))
+    }
+
     fun sendTextMessage(
         roomId: Long,
         content: String,
         replyTo: Message?,
         atMentions: List<AtMention> = emptyList(),
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onRejected: (() -> Unit)? = null,
     ): Boolean {
         val payload = BridgeJsonMapper.buildSendMessagePayload(
@@ -1135,8 +1221,14 @@ class BridgeClient(
             content = content,
             replyTo = replyTo,
             atMentions = atMentions,
+            clientMsgId = clientMsgId,
         )
-        return emitVolatileIfAuthenticated("sendMessage", payload, onRejected = onRejected)
+        val ack = buildSendMessageAckCallback(onAck)
+        return if (ack != null) {
+            emitVolatileIfAuthenticated("sendMessage", payload, ack, onRejected = onRejected)
+        } else {
+            emitVolatileIfAuthenticated("sendMessage", payload, onRejected = onRejected)
+        }
     }
 
     suspend fun sendImageMessage(
@@ -1149,6 +1241,8 @@ class BridgeClient(
         sticker: Boolean = false,
         imageSummary: String? = null,
         original: Boolean = false,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onFileHashReady: ((String) -> Unit)? = null,
         onHttpPostStarted: (() -> Unit)? = null,
     ): Result<Unit> = sendMediaViaHttp(
@@ -1161,6 +1255,8 @@ class BridgeClient(
         sticker = sticker,
         imageSummary = imageSummary,
         original = original,
+        clientMsgId = clientMsgId,
+        onAck = onAck,
         onFileHashReady = onFileHashReady,
         onHttpPostStarted = onHttpPostStarted,
         tooLargeMessage = if (sticker) "表情过大，无法发送" else "图片过大，无法发送",
@@ -1172,6 +1268,8 @@ class BridgeClient(
         audioBytes: ByteArray,
         mimeType: String,
         replyTo: Message?,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onFileHashReady: ((String) -> Unit)? = null,
         onHttpPostStarted: (() -> Unit)? = null,
     ): Result<Unit> = sendMediaViaHttp(
@@ -1184,6 +1282,8 @@ class BridgeClient(
         sticker = false,
         imageSummary = null,
         original = false,
+        clientMsgId = clientMsgId,
+        onAck = onAck,
         onFileHashReady = onFileHashReady,
         onHttpPostStarted = onHttpPostStarted,
         tooLargeMessage = "语音过大，无法发送",
@@ -1200,6 +1300,8 @@ class BridgeClient(
         sticker: Boolean = false,
         imageSummary: String? = null,
         original: Boolean = false,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onFileHashReady: ((String) -> Unit)? = null,
         onHttpPostStarted: (() -> Unit)? = null,
         tooLargeMessage: String,
@@ -1239,6 +1341,7 @@ class BridgeClient(
                     },
                     imageSummary = imageSummary,
                     originalImage = original,
+                    clientMsgId = clientMsgId,
                 )
                 val request = Request.Builder()
                     .url("${baseUrl.trimEnd('/')}/api/$token/sendMessage")
@@ -1270,6 +1373,15 @@ class BridgeClient(
                     if (!res.isSuccessful) {
                         val msg = if (res.code == 413) tooLargeMessage else "HTTP ${res.code}"
                         throw IllegalStateException(msg)
+                    }
+                    if (onAck != null) {
+                        val bodyText = runCatching { res.body?.string() }.getOrNull()?.trim().orEmpty()
+                        if (bodyText.startsWith("{")) {
+                            val parsed = runCatching { parseBridgeSendAck(JSONObject(bodyText)) }.getOrNull()
+                            if (parsed != null) {
+                                onAck(parsed)
+                            }
+                        }
                     }
                 }
                 Result.success(Unit)
@@ -1468,6 +1580,8 @@ class BridgeClient(
         videoWidth: Int? = null,
         videoHeight: Int? = null,
         videoDurationSec: Int? = null,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onCacheHit: (() -> Unit)? = null,
         onSendMessageDispatched: (() -> Unit)? = null,
         onProgress: (Float) -> Unit,
@@ -1489,14 +1603,26 @@ class BridgeClient(
             videoWidth = videoWidth,
             videoHeight = videoHeight,
             videoDurationSec = videoDurationSec,
+            clientMsgId = clientMsgId,
         )
         onFileHashReady?.invoke(fileHash)
-        val emitted = emitVolatileIfAuthenticatedSuspend(
-            "sendMessage",
-            payload,
-            expectedSocket = activeSocket,
-            onBeforeEmit = onSendMessageDispatched,
-        )
+        val ack = buildSendMessageAckCallback(onAck)
+        val emitted = if (ack != null) {
+            emitVolatileIfAuthenticatedSuspend(
+                "sendMessage",
+                payload,
+                ack,
+                expectedSocket = activeSocket,
+                onBeforeEmit = onSendMessageDispatched,
+            )
+        } else {
+            emitVolatileIfAuthenticatedSuspend(
+                "sendMessage",
+                payload,
+                expectedSocket = activeSocket,
+                onBeforeEmit = onSendMessageDispatched,
+            )
+        }
         if (!emitted) {
             return Result.failure(IllegalStateException("Bifröst 连接已断开"))
         }
@@ -1625,6 +1751,8 @@ class BridgeClient(
         videoWidth: Int? = null,
         videoHeight: Int? = null,
         videoDurationSec: Int? = null,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onCacheHit: (() -> Unit)? = null,
         onSendMessageDispatched: (() -> Unit)? = null,
         onProgress: (Float) -> Unit,
@@ -1646,14 +1774,26 @@ class BridgeClient(
             videoWidth = videoWidth,
             videoHeight = videoHeight,
             videoDurationSec = videoDurationSec,
+            clientMsgId = clientMsgId,
         )
         onFileHashReady?.invoke(fileHash)
-        val emitted = emitVolatileIfAuthenticatedSuspend(
-            "sendMessage",
-            payload,
-            expectedSocket = activeSocket,
-            onBeforeEmit = onSendMessageDispatched,
-        )
+        val ack = buildSendMessageAckCallback(onAck)
+        val emitted = if (ack != null) {
+            emitVolatileIfAuthenticatedSuspend(
+                "sendMessage",
+                payload,
+                ack,
+                expectedSocket = activeSocket,
+                onBeforeEmit = onSendMessageDispatched,
+            )
+        } else {
+            emitVolatileIfAuthenticatedSuspend(
+                "sendMessage",
+                payload,
+                expectedSocket = activeSocket,
+                onBeforeEmit = onSendMessageDispatched,
+            )
+        }
         if (!emitted) {
             return Result.failure(IllegalStateException("Bifröst 连接已断开"))
         }
@@ -1960,6 +2100,8 @@ class BridgeClient(
         stickerUrl: String,
         replyTo: Message?,
         imageSummary: String? = null,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onRejected: (() -> Unit)? = null,
     ): Boolean {
         val inferredMime = QqImageUrlPolicy.inferImageMimeFromUrl(stickerUrl, fallback = "image/png")
@@ -1970,8 +2112,14 @@ class BridgeClient(
             mediaUrls = listOf(stickerUrl to inferredMime),
             sticker = true,
             imageSummary = imageSummary,
+            clientMsgId = clientMsgId,
         )
-        return emitVolatileIfAuthenticated("sendMessage", payload, onRejected = onRejected)
+        val ack = buildSendMessageAckCallback(onAck)
+        return if (ack != null) {
+            emitVolatileIfAuthenticated("sendMessage", payload, ack, onRejected = onRejected)
+        } else {
+            emitVolatileIfAuthenticated("sendMessage", payload, onRejected = onRejected)
+        }
     }
 
     fun reportRead(messageId: String) {
@@ -2465,10 +2613,22 @@ class BridgeClient(
         roomId: Long,
         message: Message,
         imageSummary: String? = null,
+        clientMsgId: String? = null,
+        onAck: ((BridgeSendAck) -> Unit)? = null,
         onRejected: (() -> Unit)? = null,
     ): Boolean {
-        val payload = BridgeJsonMapper.buildPlusOnePayload(roomId, message, imageSummary = imageSummary)
-        return emitVolatileIfAuthenticated("sendMessage", payload, onRejected = onRejected)
+        val payload = BridgeJsonMapper.buildPlusOnePayload(
+            roomId,
+            message,
+            imageSummary = imageSummary,
+            clientMsgId = clientMsgId,
+        )
+        val ack = buildSendMessageAckCallback(onAck)
+        return if (ack != null) {
+            emitVolatileIfAuthenticated("sendMessage", payload, ack, onRejected = onRejected)
+        } else {
+            emitVolatileIfAuthenticated("sendMessage", payload, onRejected = onRejected)
+        }
     }
 
     suspend fun resolveUnreadTargetMessageId(roomId: Long, unreadCount: Int): String? {
@@ -3999,6 +4159,52 @@ class BridgeClient(
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
+
+        fun parseBridgeSendAck(obj: JSONObject?): BridgeSendAck? {
+            if (obj == null) return null
+            val rawStatus = obj.optString("status", "").trim().lowercase()
+            val status = when (rawStatus) {
+                "accepted" -> BridgeSendAckStatus.ACCEPTED
+                "in_flight" -> BridgeSendAckStatus.IN_FLIGHT
+                "already_sent" -> BridgeSendAckStatus.ALREADY_SENT
+                "failed" -> BridgeSendAckStatus.FAILED
+                else -> BridgeSendAckStatus.UNKNOWN
+            }
+            return BridgeSendAck(
+                ok = obj.optBoolean("ok", status != BridgeSendAckStatus.FAILED),
+                status = status,
+                clientMsgId = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() && it != "null" },
+                messageId = obj.optString("messageId", "").takeIf { it.isNotBlank() && it != "null" },
+                startedAt = obj.optLong("startedAt", 0L),
+                error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" },
+            )
+        }
+
+        fun parseBridgeSendStatusResult(
+            obj: JSONObject?,
+            fallbackClientMsgId: String? = null,
+        ): BridgeSendStatusResult {
+            if (obj == null) {
+                return BridgeSendStatusResult(status = BridgeSendStatus.UNKNOWN, clientMsgId = fallbackClientMsgId)
+            }
+            val rawStatus = obj.optString("status", "").trim().lowercase()
+            val status = when (rawStatus) {
+                "in_flight" -> BridgeSendStatus.IN_FLIGHT
+                "sent" -> BridgeSendStatus.SENT
+                "failed" -> BridgeSendStatus.FAILED
+                else -> BridgeSendStatus.UNKNOWN
+            }
+            return BridgeSendStatusResult(
+                status = status,
+                clientMsgId = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() && it != "null" }
+                    ?: fallbackClientMsgId,
+                roomId = obj.optLong("roomId", 0L),
+                messageId = obj.optString("messageId", "").takeIf { it.isNotBlank() && it != "null" },
+                startedAt = obj.optLong("startedAt", 0L),
+                completedAt = obj.optLong("completedAt", 0L),
+                error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" },
+            )
+        }
 
         fun resolveSocketEndpoint(normalizedBaseUrl: String): BridgeSocketEndpoint? {
             val url = normalizedBaseUrl.toHttpUrlOrNull() ?: return null
