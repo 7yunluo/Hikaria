@@ -62,7 +62,7 @@ class QqEmojiAndLottieTest {
 
     @Test
     fun bundledAnimatedAndStaticQqFacesDecodeAtExpectedResolution() {
-        for (faceId in listOf(0, 14, 178, 311)) {
+        for (faceId in listOf(0, 14, 178, 311, 434, 443, 471, 508, 514, 524, 538, 539, 540)) {
             val anim = loadBundledQqFaceAnimation(faceId)
             assertNotNull("Expected animated face $faceId to decode multiple frames", anim)
             anim!!
@@ -77,6 +77,13 @@ class QqEmojiAndLottieTest {
         assertNotNull("Expected static face 358 to decode", staticBmp)
         assertEquals(128, staticBmp!!.width)
         assertEquals(128, staticBmp.height)
+
+        assertEquals("马可波罗", QqFaceCatalog.displayName(508))
+        assertEquals("王者连招", QqFaceCatalog.displayName(514))
+        assertEquals("朵莉亚", QqFaceCatalog.displayName(524))
+        assertNotNull(QqFaceCatalog.assetUri(538))
+        assertNotNull(QqFaceCatalog.assetUri(539))
+        assertNotNull(QqFaceCatalog.assetUri(540))
     }
 
     @Test
@@ -100,6 +107,7 @@ class QqEmojiAndLottieTest {
             358 to (1..6),
             359 to (1..3),
             394 to (1..6),
+            514 to (1..6),
         )
         for ((faceId, range) in variantChecks) {
             for (resultId in range) {
