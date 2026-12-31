@@ -454,10 +454,14 @@ class AiAssistantTest {
         assertNull(AiAssistantIds.parseWorkspaceFilePath("aiws:../escape.txt"))
         assertNull(AiAssistantIds.parseWorkspaceFilePath("regular_qq_fid"))
 
-        val profile = AiAssistantProfile(allowWorkspaceFilesTool = false)
+        val profile = AiAssistantProfile(
+            allowWorkspaceFilesTool = false,
+            displayStyle = im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.FULLSCREEN,
+        )
         val decodedProfile = AiAssistantCodec.decodeProfile(AiAssistantCodec.encodeProfile(profile))
         assertNotNull(decodedProfile)
         assertFalse(decodedProfile.allowWorkspaceFilesTool)
+        assertEquals(im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.FULLSCREEN, decodedProfile.displayStyle)
 
         val msg = AiAssistantMessage(
             id = "ws_m1",
@@ -508,5 +512,61 @@ class AiAssistantTest {
             unreadCount = 0,
         )
         assertEquals("[文件] data.xlsx", roomPreview.lastMessage.content)
+    }
+
+    @Test
+    fun imagePreviewMapsToNativeImageBubbleAndMultiTurnVisionMemory() {
+        val sampleB64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        val msg = AiAssistantMessage(
+            id = "img_u1",
+            role = AiAssistantMessageRole.USER,
+            content = "这张图里写了什么？",
+            imagePreviews = listOf(
+                im.yunluo7.hikaria.ai.AiAssistantImagePreview(
+                    label = "screenshot.png",
+                    mimeType = "image/png",
+                    base64Data = sampleB64,
+                    width = 1280,
+                    height = 720,
+                ),
+            ),
+        )
+        val decoded = AiAssistantCodec.decodeMessage(AiAssistantCodec.encodeMessage(msg))
+        assertNotNull(decoded)
+        assertEquals(1, decoded.imagePreviews.size)
+        assertEquals(1280, decoded.imagePreviews[0].width)
+        assertEquals(720, decoded.imagePreviews[0].height)
+
+        val chatMsg = decoded.toChatMessage(
+            roomId = AiAssistantIds.PRIMARY_ROOM_ID,
+            assistantName = "Hikaria 助手",
+            selfUin = 10001L,
+            selfName = "我",
+        )
+        assertEquals(1, chatMsg.files.size)
+        assertTrue(chatMsg.files[0].isImage)
+        assertEquals("data:image/png;base64,$sampleB64", chatMsg.files[0].url)
+        assertEquals(1280, chatMsg.files[0].width)
+        assertEquals(720, chatMsg.files[0].height)
+        assertEquals("这张图里写了什么？", chatMsg.content)
+
+        val roomPreviewWithText = AiAssistantProfile().toVirtualRoom(decoded, unreadCount = 0)
+        assertEquals("[图片] 这张图里写了什么？", roomPreviewWithText.lastMessage.content)
+
+        val imageOnlyPreview = AiAssistantProfile().toVirtualRoom(decoded.copy(content = ""), unreadCount = 0)
+        assertEquals("[图片]", imageOnlyPreview.lastMessage.content)
+
+        // Multi-turn vision memory keeps prior user image previews
+        val turns = AiAssistantAgent.buildContextTurns(
+            historyMessages = listOf(
+                decoded,
+                AiAssistantMessage(id = "img_a1", role = AiAssistantMessageRole.ASSISTANT, content = "图里是一个图表"),
+            ),
+            maxContextTokens = 16_000,
+            latestUserText = "再仔细看看右上角",
+        )
+        assertEquals(3, turns.size)
+        assertEquals(1, turns[0].images.size)
+        assertEquals(sampleB64, turns[0].images[0].base64Data)
     }
 }

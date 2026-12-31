@@ -151,8 +151,10 @@ import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalCacheRevisionProvider
+import im.yunluo7.hikaria.ai.AiAssistantDisplayStyle
 import im.yunluo7.hikaria.ui.components.AiAssistantBubbleFooter
 import im.yunluo7.hikaria.ui.components.AiAssistantBubbleHeader
+import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.LocalAiAssistantMessageBridge
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
@@ -2026,8 +2028,131 @@ internal fun MessageVisualContent(
                     null
                 }
 
+                val aiBridge = LocalAiAssistantMessageBridge.current
+                val aiMsg = aiBridge?.messageById?.invoke(message.id)
+                val isAiReply = aiBridge != null && aiMsg != null && !message.isSelf && !message.system
+                val isAiFullscreenReply = isAiReply && aiBridge.displayStyle == AiAssistantDisplayStyle.FULLSCREEN
+
+                if (isAiFullscreenReply && aiBridge != null && aiMsg != null) {
+                    val fsTitleColor = if (aiBridge.isDark) Color(0xFFF1F5F9) else Color(0xFF0F172A)
+                    val fsBodyColor = if (aiBridge.isDark) Color(0xFFE8EEF5) else Color(0xFF111827)
+                    val fsMutedColor = if (aiBridge.isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+                    Column(
+                        modifier = modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (showHighlight) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(1.5.dp, MiuixTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .then(
+                                if (!isFocusedForTextSelection) {
+                                    Modifier.combinedClickable(
+                                        onClick = onPassiveClick,
+                                        onLongClick = onLongPressAction,
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            ChatAvatar(
+                                id = message.roomId,
+                                name = aiBridge.assistantName.ifBlank { message.username },
+                                isGroup = false,
+                                size = 28.dp,
+                            )
+                            Text(
+                                text = aiBridge.assistantName.ifBlank { message.username },
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = fsTitleColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (message.timestamp.isNotBlank()) {
+                                Text(
+                                    text = message.timestamp,
+                                    fontSize = 11.sp,
+                                    color = fsMutedColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+
+                        AiAssistantBubbleHeader(
+                            aiMsg = aiMsg,
+                            statusHint = aiBridge.statusHint,
+                            isDark = aiBridge.isDark,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+
+                        attachmentsSlot?.invoke()
+
+                        if (showTextBody) {
+                            MarkdownMessageContent(
+                                content = displayBody,
+                                textColor = fsBodyColor,
+                                previewMode = previewMode,
+                                focusedForTextSelection = isFocusedForTextSelection,
+                                focusedTextSelectionHost = focusedTextSelectionHost,
+                                selectionKey = "${message.id}_md_fs",
+                                selectionColors = bubbleSelectionColors,
+                                onLinkClick = { url ->
+                                    if (!suppressBubbleInteractions) {
+                                        if (multiSelectMode) onToggleSelect() else onMarkdownLinkClick(url)
+                                    }
+                                },
+                                onImageClick = { url, alt ->
+                                    if (!suppressBubbleInteractions) {
+                                        when {
+                                            multiSelectMode -> onToggleSelect()
+                                            isSearchActive -> onLocateInContext()
+                                            else -> onPreviewImage(
+                                                MessageFile(
+                                                    type = "image/png",
+                                                    url = url,
+                                                    name = alt.ifBlank { null },
+                                                ),
+                                                false,
+                                            )
+                                        }
+                                    }
+                                },
+                                onLongClick = onLongPressAction,
+                            )
+                        }
+
+                        if (hasVisibleButtons) {
+                            MessageButtonsBlock(
+                                messageId = message.id,
+                                rows = message.buttonRows,
+                                bubbleFg = fsBodyColor,
+                                previewMode = suppressBubbleInteractions,
+                                onButtonClick = { btn ->
+                                    if (!suppressBubbleInteractions) {
+                                        if (multiSelectMode) onToggleSelect() else onButtonClick(btn)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                } else {
                 Column(
                     modifier = modifier
+                        .then(if (isAiReply) Modifier.fillMaxWidth() else Modifier)
                         .then(
                             if (isRecalled && !showHighlight) {
                                 Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, bubbleShape)
@@ -2092,11 +2217,12 @@ internal fun MessageVisualContent(
                             },
                         )
                     } else {
-                        val aiBridge = LocalAiAssistantMessageBridge.current
-                        val aiMsg = aiBridge?.messageById?.invoke(message.id)
                         val hasBodyContent = attachmentsSlot != null || showTextBody || aiMsg != null
                         val bodySlot: (@Composable () -> Unit)? = if (hasBodyContent) {
                             {
+                                Column(
+                                    modifier = if (isAiReply) Modifier.fillMaxWidth() else Modifier,
+                                ) {
                                 if (aiBridge != null && aiMsg != null) {
                                     AiAssistantBubbleHeader(
                                         aiMsg = aiMsg,
@@ -2155,6 +2281,7 @@ internal fun MessageVisualContent(
                                         }
                                     }
                                 }
+                                }
                             }
                         } else {
                             null
@@ -2181,6 +2308,7 @@ internal fun MessageVisualContent(
                             replyContent = replySlot,
                             bodyContent = bodySlot,
                             buttonsContent = buttonsSlot,
+                            modifier = if (isAiReply) Modifier.fillMaxWidth() else Modifier,
                             timestampContent = if (!isPureVoiceMessage) {
                                 {
                                     BubbleTimestampRow(
@@ -2195,6 +2323,7 @@ internal fun MessageVisualContent(
                             },
                         )
                     }
+                }
                 }
             }
         }

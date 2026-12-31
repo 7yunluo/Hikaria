@@ -184,6 +184,7 @@ import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
+import im.yunluo7.hikaria.ai.AiAssistantDisplayStyle
 import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ui.components.AiAssistantBubbleFooter
 import im.yunluo7.hikaria.ui.components.AiAssistantBubbleHeader
@@ -1471,10 +1472,14 @@ fun DesktopMessageRow(
 
         val aiBridgeRow = LocalAiAssistantMessageBridge.current
         val aiMsgRow = aiBridgeRow?.messageById?.invoke(message.id)
+        val isAiIncoming = aiBridgeRow != null && aiMsgRow != null && !message.isSelf && !message.system
+        val isAiFullscreen = aiBridgeRow?.displayStyle == AiAssistantDisplayStyle.FULLSCREEN
+        val isAiFullscreenReply = isAiIncoming && isAiFullscreen
+        val isAiFullscreenUser = aiBridgeRow != null && isAiFullscreen && message.isSelf && !message.system
         var aiFooterHeightPx by remember(message.id) { mutableIntStateOf(0) }
         val aiFooterBottomPaddingDp = with(LocalDensity.current) { aiFooterHeightPx.toDp() }
 
-        if (!message.isSelf && showLeftAvatarSlot) {
+        if (!message.isSelf && showLeftAvatarSlot && !isAiFullscreenReply) {
             if (showLeftAvatar) {
                 val incomingAvatarId = message.senderId.takeIf { it > 0L } ?: message.roomId.takeIf { it > 0L } ?: 0L
                 val isAiAvatar = AiAssistantIds.isAiAssistantRoom(incomingAvatarId)
@@ -1551,16 +1556,42 @@ fun DesktopMessageRow(
 
         Column(
             horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .chatBubbleMaxWidth(
-                    profile = ChatBubbleWidthProfile.DESKTOP,
-                    rowHorizontalPaddingDp = 10f,
-                    ownSideOccupiedDp = ownSideOccupiedDp,
-                    oppositeSideOccupiedDp = oppositeSideOccupiedDp,
-                    fontSizeSp = chatFontSizeSp,
-                ),
+            modifier = if (isAiIncoming) {
+                Modifier.weight(1f, fill = true)
+            } else {
+                Modifier
+                    .weight(1f, fill = false)
+                    .chatBubbleMaxWidth(
+                        profile = ChatBubbleWidthProfile.DESKTOP,
+                        rowHorizontalPaddingDp = 10f,
+                        ownSideOccupiedDp = ownSideOccupiedDp,
+                        oppositeSideOccupiedDp = oppositeSideOccupiedDp,
+                        fontSizeSp = chatFontSizeSp,
+                    )
+            },
         ) {
+            if (isAiFullscreenUser) {
+                Row(
+                    modifier = Modifier.padding(end = 6.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(
+                        text = resolvedSenderName.ifBlank { "我" },
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (liuli.isDark) Color(0xFFCBD5E1) else Color(0xFF334155),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    ChatAvatar(
+                        id = selfUin,
+                        name = resolvedSenderName.ifBlank { "我" },
+                        isGroup = false,
+                        size = 24.dp,
+                    )
+                }
+            }
             val openImageByFileIndex: (Int) -> Unit = { fileIdx ->
                 if (selectionMode) {
                     onToggleSelect()
@@ -1605,6 +1636,7 @@ fun DesktopMessageRow(
             )
             Box(
                 modifier = Modifier
+                    .then(if (isAiIncoming) Modifier.fillMaxWidth() else Modifier)
                     .then(bottomEnterModifier)
                     .then(
                         if (isTrackingGeometry) {
@@ -1752,11 +1784,16 @@ fun DesktopMessageRow(
                     onRegenerate = aiBridgeRow.onRegenerate,
                     onCopyMarkdown = aiBridgeRow.onCopyMarkdown,
                     onDeleteMessage = aiBridgeRow.onDeleteMessage,
+                    borderless = isAiFullscreenReply,
                     modifier = Modifier
                         .onSizeChanged { sz ->
                             if (sz.height != aiFooterHeightPx) aiFooterHeightPx = sz.height
                         }
-                        .padding(start = belowBubbleStart, end = belowBubbleEnd, top = 5.dp),
+                        .padding(
+                            start = if (isAiFullscreenReply) 6.dp else belowBubbleStart,
+                            end = if (isAiFullscreenReply) 6.dp else belowBubbleEnd,
+                            top = if (isAiFullscreenReply) 6.dp else 5.dp,
+                        ),
                 )
             } else if (aiFooterHeightPx != 0) {
                 aiFooterHeightPx = 0
@@ -1789,7 +1826,7 @@ fun DesktopMessageRow(
             )
         }
 
-        if (showRightAvatar) {
+        if (showRightAvatar && !isAiFullscreenUser) {
             Spacer(modifier = Modifier.width(4.dp))
             if (showRightAvatarImage) {
                 val rightUid = message.senderId.takeIf { it > 0L } ?: selfUin
@@ -2879,6 +2916,99 @@ private fun DesktopMessageVisualContent(
                 null
             }
 
+            val aiBridge = LocalAiAssistantMessageBridge.current
+            val aiMsg = aiBridge?.messageById?.invoke(message.id)
+            val isAiReply = aiBridge != null && aiMsg != null && !message.isSelf && !message.system
+            val isAiFullscreenReply = isAiReply && aiBridge.displayStyle == AiAssistantDisplayStyle.FULLSCREEN
+
+            if (isAiFullscreenReply && aiBridge != null && aiMsg != null) {
+                val fsTitleColor = if (aiBridge.isDark) Color(0xFFF1F5F9) else Color(0xFF0F172A)
+                val fsBodyColor = if (aiBridge.isDark) Color(0xFFE8EEF5) else Color(0xFF111827)
+                val fsMutedColor = if (aiBridge.isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isHighlighted) {
+                                Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .border(1.5.dp, liuli.brand, RoundedCornerShape(12.dp))
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ChatAvatar(
+                            id = message.roomId,
+                            name = aiBridge.assistantName.ifBlank { message.username },
+                            isGroup = false,
+                            size = 28.dp,
+                        )
+                        Text(
+                            text = aiBridge.assistantName.ifBlank { message.username },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fsTitleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (message.timestamp.isNotBlank()) {
+                            Text(
+                                text = message.timestamp,
+                                fontSize = 11.sp,
+                                color = fsMutedColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+
+                    AiAssistantBubbleHeader(
+                        aiMsg = aiMsg,
+                        statusHint = aiBridge.statusHint,
+                        isDark = aiBridge.isDark,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
+                    attachmentsSlot?.invoke()
+
+                    if (showTextBody) {
+                        CompositionLocalProvider(LocalTextSelectionColors provides bubbleSelectionColors) {
+                            MarkdownMessageContent(
+                                content = displayBody,
+                                textColor = fsBodyColor,
+                                selectable = !selectionMode,
+                                selectionState = textSelectionState,
+                                onSelectionContainerPositioned = onSelectionContainerPositioned,
+                                onLinkClick = { url -> if (selectionMode) onToggleSelect() else onHandleActionUrl(url) },
+                                onImageClick = { url, _ ->
+                                    if (selectionMode) onToggleSelect() else onOpenImageUrls(listOf(url), 0)
+                                },
+                            )
+                        }
+                    }
+
+                    if (hasVisibleButtons) {
+                        BotButtonGrid(
+                            messageId = message.id,
+                            rows = message.buttonRows,
+                            fgColor = fsBodyColor,
+                            accentColor = liuli.brand,
+                            selectionMode = selectionMode,
+                            onClickButton = { btn ->
+                                if (selectionMode) onToggleSelect() else onHandleActionUrl(btn.url)
+                            },
+                        )
+                    }
+                }
+            } else {
             val bubbleBorderColor = when {
                 isHighlighted -> liuli.brand
                 subtleHairlineColor != null -> subtleHairlineColor
@@ -2892,6 +3022,7 @@ private fun DesktopMessageVisualContent(
                 hasVisibleButtons
             Column(
                 modifier = Modifier
+                    .then(if (isAiReply) Modifier.fillMaxWidth() else Modifier)
                     .then(
                         if (isRecalled && !isHighlighted) {
                             Modifier.dashedOutlineBorder(1.5.dp, recallBorderColor, bubbleShape)
@@ -2947,11 +3078,12 @@ private fun DesktopMessageVisualContent(
                         },
                     )
                 } else {
-                    val aiBridge = LocalAiAssistantMessageBridge.current
-                    val aiMsg = aiBridge?.messageById?.invoke(message.id)
                     val hasBodyContent = attachmentsSlot != null || showTextBody || aiMsg != null
                     val bodySlot: (@Composable () -> Unit)? = if (hasBodyContent) {
                         {
+                            Column(
+                                modifier = if (isAiReply) Modifier.fillMaxWidth() else Modifier,
+                            ) {
                             if (aiBridge != null && aiMsg != null) {
                                 AiAssistantBubbleHeader(
                                     aiMsg = aiMsg,
@@ -2994,6 +3126,7 @@ private fun DesktopMessageVisualContent(
                                     )
                                 }
                             }
+                            }
                         }
                     } else {
                         null
@@ -3023,6 +3156,7 @@ private fun DesktopMessageVisualContent(
                         replyContent = replySlot,
                         bodyContent = bodySlot,
                         buttonsContent = buttonsSlot,
+                        modifier = if (isAiReply) Modifier.fillMaxWidth() else Modifier,
                         timestampContent = if (!isPureVoiceMessage) {
                             {
                                 BubbleTimestampRow(
@@ -3037,6 +3171,7 @@ private fun DesktopMessageVisualContent(
                         },
                     )
                 }
+            }
             }
         }
     }

@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
+import im.yunluo7.hikaria.ai.AiAssistantDisplayStyle
 import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ai.AiAssistantPersonaPreset
 import im.yunluo7.hikaria.ai.AiBriefingSchedulePolicy
@@ -345,6 +346,70 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                             "当前回复或工具执行完成后按序发送，不打断进行中的任务"
                         } else {
                             "工具运行中自动注入引导；输出正文时立即插话改向"
+                        },
+                        fontSize = 10.sp,
+                        lineHeight = 14.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                }
+                // 聊天显示模式（气泡模式 / 全屏显示）
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .clip(AiPanelChipShape)
+                        .background(liuli.surfaceCardSubtle)
+                        .border(1.dp, liuli.hairline, AiPanelChipShape)
+                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "消息显示模式",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.onGlass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(liuli.surfaceCard)
+                            .border(0.8.dp, liuli.hairline, RoundedCornerShape(8.dp))
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AiAssistantDisplayStyle.entries.forEach { style ->
+                            val selected = profile.displayStyle == style
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) liuli.selectedContainer else Color.Transparent)
+                                    .clickable { store.setAiAssistantDisplayStyle(style) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = style.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) liuli.onSelectedContainer else liuli.onGlassSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (profile.displayStyle == AiAssistantDisplayStyle.BUBBLE) {
+                            "全宽聊天气泡，铺满窗口宽度展示更多长文与表格信息"
+                        } else {
+                            "无边框全屏文档排版，沉浸阅读 AI 长回复与代码"
                         },
                         fontSize = 10.sp,
                         lineHeight = 14.sp,

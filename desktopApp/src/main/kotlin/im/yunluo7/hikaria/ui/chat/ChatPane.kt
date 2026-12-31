@@ -1645,14 +1645,24 @@ fun WindowScope.ChatPane(
                     },
             ) {
                 val isAiAssistantRoom = AiAssistantIds.isAiAssistantRoom(room.roomId)
+                val aiDisplayStyle = if (isAiAssistantRoom) {
+                    store.aiAssistantProfile.displayStyle
+                } else {
+                    im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.BUBBLE
+                }
+                val isAiFullscreenMode = isAiAssistantRoom &&
+                    aiDisplayStyle == im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.FULLSCREEN
                 val aiMessageBridge = if (isAiAssistantRoom) {
                     val statusHint = store.aiAssistantStatusHint
                     val isDark = liuli.isDark
-                    remember(store, statusHint, isDark) {
+                    val assistantName = store.aiAssistantProfile.name
+                    remember(store, statusHint, isDark, aiDisplayStyle, assistantName) {
                         AiAssistantMessageBridge(
                             messageById = store::aiAssistantMessageById,
                             statusHint = statusHint,
                             isDark = isDark,
+                            displayStyle = aiDisplayStyle,
+                            assistantName = assistantName,
                             onJumpToRef = { targetRoomId, targetMsgId ->
                                 store.openRoomAndJumpToMessage(targetRoomId, targetMsgId)
                             },
@@ -1676,6 +1686,15 @@ fun WindowScope.ChatPane(
                     reverseLayout = true,
                     modifier = Modifier
                         .fillMaxSize()
+                        .then(
+                            if (isAiFullscreenMode) {
+                                Modifier.background(
+                                    if (liuli.isDark) Color(0xC20D111A) else Color(0xD8F8FAFC),
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
                         .graphicsLayer {
                             val p = contentReveal.value
                             val panelShiftY = computeAllBottomPanelsListTranslationPx()

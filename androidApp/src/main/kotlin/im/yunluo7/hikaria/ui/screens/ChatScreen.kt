@@ -3125,13 +3125,23 @@ fun ChatScreen(
                         listState.isScrollInProgress
                     val isAiAssistantRoom = AiAssistantIds.isAiAssistantRoom(room.roomId)
                     val isDarkTheme = LocalChatColors.current.isDark
+                    val aiDisplayStyle = if (isAiAssistantRoom) {
+                        store.aiAssistantProfile.displayStyle
+                    } else {
+                        im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.BUBBLE
+                    }
+                    val isAiFullscreenMode = isAiAssistantRoom &&
+                        aiDisplayStyle == im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.FULLSCREEN
                     val aiMessageBridge = if (isAiAssistantRoom) {
                         val statusHint = store.aiAssistantStatusHint
-                        remember(store, statusHint, isDarkTheme, clipboard, context) {
+                        val assistantName = store.aiAssistantProfile.name
+                        remember(store, statusHint, isDarkTheme, aiDisplayStyle, assistantName, clipboard, context) {
                             AiAssistantMessageBridge(
                                 messageById = store::aiAssistantMessageById,
                                 statusHint = statusHint,
                                 isDark = isDarkTheme,
+                                displayStyle = aiDisplayStyle,
+                                assistantName = assistantName,
                                 onJumpToRef = { targetRoomId, targetMsgId ->
                                     store.openRoomAndJumpToMessage(targetRoomId, targetMsgId)
                                 },
@@ -3155,6 +3165,15 @@ fun ChatScreen(
                         userScrollEnabled = !messageFocusController.isActive,
                         modifier = Modifier
                             .fillMaxSize()
+                            .then(
+                                if (isAiFullscreenMode) {
+                                    Modifier.background(
+                                        if (isDarkTheme) Color(0xC20D111A) else Color(0xD8F8FAFC),
+                                    )
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .graphicsLayer {
                                 val p = contentReveal.value
                                 val panelShiftY = computeAllComposerPanelsListTranslationPx()
@@ -7535,7 +7554,14 @@ internal fun MessageRow(
                 message.username.ifBlank { message.senderId.toString() }
             }
         }
-        if (!message.isSelf) {
+        val aiBridgeRow = LocalAiAssistantMessageBridge.current
+        val aiMsgRow = aiBridgeRow?.messageById?.invoke(message.id)
+        val isAiIncoming = aiBridgeRow != null && aiMsgRow != null && !message.isSelf && !message.system
+        val isAiFullscreen = aiBridgeRow?.displayStyle == im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.FULLSCREEN
+        val isAiFullscreenReply = isAiIncoming && isAiFullscreen
+        val isAiFullscreenUser = aiBridgeRow != null && isAiFullscreen && message.isSelf && !message.system
+
+        if (!message.isSelf && !isAiFullscreenReply) {
             if (showSenderAvatarSlot) {
                 if (showSenderAvatar) {
                     val incomingAvatarId = message.senderId.takeIf { it > 0L } ?: message.roomId.takeIf { it > 0L } ?: 0L
@@ -7641,17 +7667,44 @@ internal fun MessageRow(
         val chatFontSizeSp = LocalChatFontSizeSp.current
 
         Column(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .chatBubbleMaxWidth(
-                    profile = ChatBubbleWidthProfile.MOBILE,
-                    rowHorizontalPaddingDp = 12f,
-                    ownSideOccupiedDp = ownSideOccupiedDp,
-                    oppositeSideOccupiedDp = oppositeSideOccupiedDp,
-                    fontSizeSp = chatFontSizeSp,
-                ),
+            modifier = if (isAiIncoming) {
+                Modifier.weight(1f, fill = true)
+            } else {
+                Modifier
+                    .weight(1f, fill = false)
+                    .chatBubbleMaxWidth(
+                        profile = ChatBubbleWidthProfile.MOBILE,
+                        rowHorizontalPaddingDp = 12f,
+                        ownSideOccupiedDp = ownSideOccupiedDp,
+                        oppositeSideOccupiedDp = oppositeSideOccupiedDp,
+                        fontSizeSp = chatFontSizeSp,
+                    )
+            },
             horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
         ) {
+            if (isAiFullscreenUser) {
+                val isDarkFs = LocalChatColors.current.isDark
+                Row(
+                    modifier = Modifier.padding(end = 6.dp, bottom = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Text(
+                        text = resolvedSenderName.ifBlank { "我" },
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isDarkFs) Color(0xFFCBD5E1) else Color(0xFF334155),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    ChatAvatar(
+                        id = selfUin,
+                        name = resolvedSenderName.ifBlank { "我" },
+                        isGroup = false,
+                        size = 24.dp,
+                    )
+                }
+            }
             val bubbleSenderHeader = if (showSenderHeader) {
                 val senderBadge = remember(message.role, message.title, senderMember?.role, senderMember?.title) {
                     resolveSenderBadge(
@@ -7831,7 +7884,12 @@ internal fun MessageRow(
                     onRegenerate = aiBridgeBelow.onRegenerate,
                     onCopyMarkdown = aiBridgeBelow.onCopyMarkdown,
                     onDeleteMessage = aiBridgeBelow.onDeleteMessage,
-                    modifier = Modifier.padding(start = belowBubbleStart, end = belowBubbleEnd, top = 5.dp),
+                    borderless = isAiFullscreenReply,
+                    modifier = Modifier.padding(
+                        start = if (isAiFullscreenReply) 6.dp else belowBubbleStart,
+                        end = if (isAiFullscreenReply) 6.dp else belowBubbleEnd,
+                        top = if (isAiFullscreenReply) 6.dp else 5.dp,
+                    ),
                 )
             }
 
@@ -8026,7 +8084,7 @@ internal fun MessageRow(
                 modifier = Modifier.padding(bottom = if (message.reactions.isNotEmpty()) 28.dp else 2.dp),
             )
         }
-        if (message.isSelf && showSelfAvatar) {
+        if (message.isSelf && showSelfAvatar && !isAiFullscreenUser) {
             Spacer(modifier = Modifier.width(4.dp))
             if (showSelfAvatarImage) {
                 val avatarId = message.senderId.takeIf { it > 0L } ?: selfUin

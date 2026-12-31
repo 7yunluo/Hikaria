@@ -822,14 +822,38 @@ class AiAssistantAgent(
 
             val selectedReversed = ArrayList<AiChatTurn>()
             var usedHistoryTokens = 0
+            var remainingHistoryImages = (4 - latestUserImages.size).coerceAtLeast(0)
             for (i in afterDivider.lastIndex downTo 0) {
                 val msg = afterDivider[i]
                 val candidate = when (msg.role) {
                     AiAssistantMessageRole.USER -> {
                         if (msg.content.isNotBlank() || msg.imagePreviews.isNotEmpty()) {
+                            val histImages = if (msg.imagePreviews.isNotEmpty() && remainingHistoryImages > 0) {
+                                val take = msg.imagePreviews.take(remainingHistoryImages).map { p ->
+                                    AiChatImageAttachment(
+                                        label = p.label,
+                                        mimeType = p.mimeType,
+                                        base64Data = p.base64Data,
+                                        width = p.width,
+                                        height = p.height,
+                                    )
+                                }
+                                remainingHistoryImages -= take.size
+                                take
+                            } else {
+                                emptyList()
+                            }
+                            val text = msg.content.ifBlank {
+                                if (msg.imagePreviews.isNotEmpty() && histImages.isEmpty()) {
+                                    "[用户曾发送 ${msg.imagePreviews.size} 张图片]"
+                                } else {
+                                    ""
+                                }
+                            }
                             AiChatTurn(
                                 role = AiChatTurnRole.USER,
-                                text = msg.content,
+                                text = text,
+                                images = histImages,
                             )
                         } else {
                             null

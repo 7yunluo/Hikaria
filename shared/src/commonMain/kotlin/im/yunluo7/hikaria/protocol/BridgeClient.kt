@@ -4301,12 +4301,14 @@ class BridgeClient(
                 put(
                     "images",
                     JSONArray().apply {
-                        images.take(4).forEach { img ->
+                        images.take(6).forEach { img ->
                             put(
                                 JSONObject().apply {
                                     put("label", img.label)
                                     put("mimeType", img.mimeType)
                                     put("base64Data", img.base64Data)
+                                    if (img.width > 0) put("width", img.width)
+                                    if (img.height > 0) put("height", img.height)
                                 },
                             )
                         }

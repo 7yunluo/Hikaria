@@ -23,6 +23,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import im.yunluo7.hikaria.ai.AiAssistantAgent
+import im.yunluo7.hikaria.ai.AiAssistantDisplayStyle
 import im.yunluo7.hikaria.ai.AiAssistantFileAttachment
 import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ai.AiAssistantImagePreview
@@ -8683,6 +8684,9 @@ class AppStore(
         order: Int?,
     ): BridgeJsonMapper.ForwardMediaItem? {
         val resolved = BridgeJsonMapper.resolveBridgeAssetUrl(img.url, currentBridgeBaseUrl, img.type)
+        if (resolved.startsWith("data:", ignoreCase = true)) {
+            return BridgeJsonMapper.ForwardMediaItem(type = img.type, b64 = resolved, order = order)
+        }
         if (isHttpAssetUrl(resolved)) {
             return BridgeJsonMapper.ForwardMediaItem(type = img.type, url = resolved, order = order)
         }
@@ -9140,28 +9144,66 @@ class AppStore(
         var anySent = false
         var lastError: Throwable? = null
 
+        val aiTargets = resolvedTargets.filter { AiAssistantIds.isAiAssistantRoom(it.first) }
+        val qqTargets = resolvedTargets.filterNot { AiAssistantIds.isAiAssistantRoom(it.first) }
+
         if (plan.images.isNotEmpty()) {
-            val resolvedMedia = buildList {
-                plan.images.forEachIndexed { idx, img ->
-                    val item = resolveForwardImageItem(msg, img, plan.imageOrders.getOrNull(idx))
-                    if (item != null) add(item)
-                }
-            }
-            if (resolvedMedia.isNotEmpty() || plan.textContent.isNotEmpty()) {
-                for ((targetId, _) in resolvedTargets) {
-                    if (bridgeClient.sendForwardCopy(
-                            targetRoomId = targetId,
-                            content = plan.textContent,
-                            mediaItems = resolvedMedia,
-                            sticker = plan.isSticker && resolvedMedia.isNotEmpty(),
-                            imageSummary = prefsState.effectiveCustomMessageSummary,
+            if (aiTargets.isNotEmpty()) {
+                val aiAttachments = ArrayList<AiChatImageAttachment>()
+                for ((idx, img) in plan.images.take(6).withIndex()) {
+                    withPreparedForwardAttachmentFile(msg, img) { localFile ->
+                        val encoded = encodeFileAsVisionJpegWithSizeAndroid(
+                            sourceFile = localFile,
+                            maxDimensionPx = 1536,
+                            quality = 84,
                         )
-                    ) {
-                        anySent = true
+                        if (encoded != null) {
+                            aiAttachments.add(
+                                AiChatImageAttachment(
+                                    label = img.name?.take(40)?.ifBlank { null } ?: "图片 ${idx + 1}",
+                                    mimeType = "image/jpeg",
+                                    base64Data = Base64.getEncoder().encodeToString(encoded.first),
+                                    width = encoded.second,
+                                    height = encoded.third,
+                                ),
+                            )
+                        }
+                        Result.success(1)
                     }
                 }
-            } else {
-                lastError = IllegalStateException("图片加载失败，无法转发")
+                if (aiAttachments.isNotEmpty() || plan.textContent.isNotEmpty()) {
+                    onMain {
+                        sendAiAssistantMessage(
+                            rawText = plan.textContent.trim(),
+                            images = aiAttachments,
+                        )
+                    }
+                    anySent = true
+                }
+            }
+            if (qqTargets.isNotEmpty()) {
+                val resolvedMedia = buildList {
+                    plan.images.forEachIndexed { idx, img ->
+                        val item = resolveForwardImageItem(msg, img, plan.imageOrders.getOrNull(idx))
+                        if (item != null) add(item)
+                    }
+                }
+                if (resolvedMedia.isNotEmpty() || plan.textContent.isNotEmpty()) {
+                    for ((targetId, _) in qqTargets) {
+                        if (bridgeClient.sendForwardCopy(
+                                targetRoomId = targetId,
+                                content = plan.textContent,
+                                mediaItems = resolvedMedia,
+                                sticker = plan.isSticker && resolvedMedia.isNotEmpty(),
+                                imageSummary = prefsState.effectiveCustomMessageSummary,
+                            )
+                        ) {
+                            anySent = true
+                        }
+                    }
+                } else if (!anySent) {
+                    lastError = IllegalStateException("图片加载失败，无法转发")
+                }
             }
         }
 
@@ -9191,7 +9233,11 @@ class AppStore(
         }
 
         if (plan.images.isEmpty() && plan.textContent.isNotEmpty()) {
-            for ((targetId, _) in resolvedTargets) {
+            if (aiTargets.isNotEmpty()) {
+                onMain { sendAiAssistantMessage(rawText = plan.textContent.trim()) }
+                anySent = true
+            }
+            for ((targetId, _) in qqTargets) {
                 if (bridgeClient.sendForwardCopy(targetId, plan.textContent, mediaItems = emptyList())) {
                     anySent = true
                 }
@@ -9243,7 +9289,8 @@ class AppStore(
             return false
         }
         val targetLabel = formatForwardTargetLabel(resolvedTargets)
-        val needsAsync = planned.any { (_, plan) -> plan.requiresAsyncPreparation(currentBridgeBaseUrl) }
+        val hasAiTarget = resolvedTargets.any { AiAssistantIds.isAiAssistantRoom(it.first) }
+        val needsAsync = hasAiTarget || planned.any { (_, plan) -> plan.requiresAsyncPreparation(currentBridgeBaseUrl) }
         if (!needsAsync) {
             var sentCount = 0
             for ((_, plan) in planned) {
@@ -9764,6 +9811,26 @@ class AppStore(
                         ""
                     }
                     for ((targetRoomId, _) in resolvedTargets) {
+                        if (AiAssistantIds.isAiAssistantRoom(targetRoomId)) {
+                            val encoded = encodeBytesAsVisionJpegWithSizeAndroid(
+                                rawBytes = prepared.bytes,
+                                maxDimensionPx = 1536,
+                                quality = 84,
+                            )
+                            if (encoded != null) {
+                                val att = AiChatImageAttachment(
+                                    label = item.displayName.take(40).ifBlank { "图片" },
+                                    mimeType = "image/jpeg",
+                                    base64Data = Base64.getEncoder().encodeToString(encoded.first),
+                                    width = encoded.second,
+                                    height = encoded.third,
+                                )
+                                onMain { sendAiAssistantMessage(rawText = caption, images = listOf(att)) }
+                            } else {
+                                onMain { emitToast("无法处理分享图片：${item.displayName}") }
+                            }
+                            continue
+                        }
                         bridgeClient.sendImageMessage(
                             roomId = targetRoomId,
                             imageBytes = prepared.bytes,
@@ -9836,23 +9903,33 @@ class AppStore(
                 cleanupFiles.forEach { it?.delete() }
                 return
             }
+            val effectiveCaption = caption.trim().ifBlank {
+                val draft = draftFor(roomId).trim()
+                if (draft.isNotEmpty()) clearDraftAfterSend(roomId, clearText = true, clearReply = true)
+                draft
+            }
             ioScope.launch {
                 val attachments = ArrayList<AiChatImageAttachment>()
                 val tmpDir = appContext?.cacheDir
                 try {
-                    for ((idx, uri) in uris.take(4).withIndex()) {
+                    for ((idx, uri) in uris.take(6).withIndex()) {
                         val tmpFile = File.createTempFile("ai_img_", ".tmp", tmpDir)
                         try {
                             resolver.openInputStream(uri)?.use { input ->
                                 tmpFile.outputStream().use { output -> input.copyTo(output) }
                             }
-                            val bytes = encodeFileAsVisionJpegAndroid(tmpFile, maxDimensionPx = 768, quality = 78)
-                                ?: continue
+                            val encoded = encodeFileAsVisionJpegWithSizeAndroid(
+                                sourceFile = tmpFile,
+                                maxDimensionPx = 1536,
+                                quality = 84,
+                            ) ?: continue
                             attachments.add(
                                 AiChatImageAttachment(
                                     label = "图片 ${idx + 1}",
                                     mimeType = "image/jpeg",
-                                    base64Data = Base64.getEncoder().encodeToString(bytes),
+                                    base64Data = Base64.getEncoder().encodeToString(encoded.first),
+                                    width = encoded.second,
+                                    height = encoded.third,
                                 ),
                             )
                         } finally {
@@ -9867,7 +9944,7 @@ class AppStore(
                         emitToast("无法读取所选图片")
                     } else {
                         sendAiAssistantMessage(
-                            rawText = caption.trim().ifBlank { "请帮我看看这些图片" },
+                            rawText = effectiveCaption,
                             images = attachments,
                         )
                     }
@@ -10161,6 +10238,39 @@ class AppStore(
         mentions: List<AtMention> = emptyList(),
         asSticker: Boolean = false,
     ) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            val effectiveCaption = caption.trim().ifBlank {
+                val draft = draftFor(roomId).trim()
+                if (draft.isNotEmpty()) clearDraftAfterSend(roomId, clearText = true, clearReply = true)
+                draft
+            }
+            ioScope.launch {
+                val encoded = encodeBytesAsVisionJpegWithSizeAndroid(
+                    rawBytes = imageBytes,
+                    maxDimensionPx = 1536,
+                    quality = 84,
+                )
+                onMain {
+                    if (encoded == null) {
+                        emitToast("无法读取图片数据")
+                    } else {
+                        sendAiAssistantMessage(
+                            rawText = effectiveCaption,
+                            images = listOf(
+                                AiChatImageAttachment(
+                                    label = "图片",
+                                    mimeType = "image/jpeg",
+                                    base64Data = Base64.getEncoder().encodeToString(encoded.first),
+                                    width = encoded.second,
+                                    height = encoded.third,
+                                ),
+                            ),
+                        )
+                    }
+                }
+            }
+            return
+        }
         if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法发送图片")
             return
@@ -13733,6 +13843,10 @@ class AppStore(
         updateAiAssistantProfile(pushRemote = true) { it.copy(followUpMode = mode) }
     }
 
+    fun setAiAssistantDisplayStyle(style: AiAssistantDisplayStyle) {
+        updateAiAssistantProfile(pushRemote = true) { it.copy(displayStyle = style) }
+    }
+
     fun removeQueuedAiAssistantMessage(id: String) {
         if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
             ioScope.launch { bridgeClient.performAiAssistantQueueAction("remove", id) }
@@ -14717,14 +14831,20 @@ class AppStore(
         val now = System.currentTimeMillis()
         val userMsgId = "ai_u_${now}_${(Math.random() * 10000).toInt()}"
         val assistantMsgId = "ai_a_${now + 1}_${(Math.random() * 10000).toInt()}"
-        val previewItems = images.take(4).map { img ->
-            AiAssistantImagePreview(label = img.label, mimeType = img.mimeType, base64Data = img.base64Data)
+        val previewItems = images.take(6).map { img ->
+            AiAssistantImagePreview(
+                label = img.label,
+                mimeType = img.mimeType,
+                base64Data = img.base64Data,
+                width = img.width,
+                height = img.height,
+            )
         }
         val userMessage = AiAssistantMessage(
             id = userMsgId,
             assistantId = profile.assistantId,
             role = AiAssistantMessageRole.USER,
-            content = text.ifBlank { "[图片]" },
+            content = text,
             imagePreviews = previewItems,
             createdAt = now,
             updatedAt = now,
@@ -16739,12 +16859,80 @@ class AppStore(
         attachments
     }
 
-    private fun encodeFileAsVisionJpegAndroid(
+    private fun encodeBitmapAsVisionJpegWithSizeAndroid(
+        decoded: Bitmap,
+        maxDimensionPx: Int = 1536,
+        quality: Int = 84,
+        maxOutputBytes: Int = 680_000,
+    ): Triple<ByteArray, Int, Int>? {
+        val w = decoded.width
+        val h = decoded.height
+        if (w <= 0 || h <= 0) return null
+        val longest = maxOf(w, h)
+        var cap = maxDimensionPx.coerceAtLeast(256)
+        var q = quality.coerceIn(50, 95)
+        repeat(3) {
+            val (targetW, targetH) = if (longest > cap) {
+                val scale = cap.toFloat() / longest.toFloat()
+                (w * scale).toInt().coerceAtLeast(1) to (h * scale).toInt().coerceAtLeast(1)
+            } else {
+                w to h
+            }
+            val flattened = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val bytes = try {
+                val canvas = Canvas(flattened)
+                canvas.drawColor(AndroidColor.WHITE)
+                val srcRect = android.graphics.Rect(0, 0, w, h)
+                val dstRect = android.graphics.Rect(0, 0, targetW, targetH)
+                val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(decoded, srcRect, dstRect, paint)
+                val baos = ByteArrayOutputStream(32 * 1024)
+                if (!flattened.compress(Bitmap.CompressFormat.JPEG, q, baos)) null else baos.toByteArray()
+            } finally {
+                flattened.recycle()
+            } ?: return null
+            if (bytes.size <= maxOutputBytes || cap <= 768) {
+                return Triple(bytes, targetW, targetH)
+            }
+            cap = (cap * 3 / 4).coerceAtLeast(768)
+            q = (q - 8).coerceAtLeast(68)
+        }
+        return null
+    }
+
+    private fun encodeBytesAsVisionJpegWithSizeAndroid(
+        rawBytes: ByteArray,
+        maxDimensionPx: Int = 1536,
+        quality: Int = 84,
+    ): Triple<ByteArray, Int, Int>? = runCatching {
+        if (rawBytes.isEmpty()) return null
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOpts)
+        val srcW = boundsOpts.outWidth
+        val srcH = boundsOpts.outHeight
+        if (srcW <= 0 || srcH <= 0) return null
+        var sampleSize = 1
+        while (maxOf(srcW / sampleSize, srcH / sampleSize) > maxDimensionPx * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOpts) ?: return null
+        try {
+            encodeBitmapAsVisionJpegWithSizeAndroid(decoded, maxDimensionPx, quality)
+        } finally {
+            decoded.recycle()
+        }
+    }.getOrNull()
+
+    private fun encodeFileAsVisionJpegWithSizeAndroid(
         sourceFile: File,
-        maxDimensionPx: Int = 768,
-        quality: Int = 78,
-        maxSourceBytes: Long = 16L * 1024L * 1024L,
-    ): ByteArray? = runCatching {
+        maxDimensionPx: Int = 1536,
+        quality: Int = 84,
+        maxSourceBytes: Long = 20L * 1024L * 1024L,
+    ): Triple<ByteArray, Int, Int>? = runCatching {
         if (!sourceFile.exists() || !sourceFile.isFile) return null
         val len = sourceFile.length()
         if (len <= 0L || len > maxSourceBytes) return null
@@ -16765,34 +16953,23 @@ class AppStore(
         }
         val decoded = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts) ?: return null
         try {
-            val w = decoded.width
-            val h = decoded.height
-            if (w <= 0 || h <= 0) return null
-            val longest = maxOf(w, h)
-            val (targetW, targetH) = if (longest > maxDimensionPx) {
-                val scale = maxDimensionPx.toFloat() / longest.toFloat()
-                (w * scale).toInt().coerceAtLeast(1) to (h * scale).toInt().coerceAtLeast(1)
-            } else {
-                w to h
-            }
-            val flattened = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-            try {
-                val canvas = Canvas(flattened)
-                canvas.drawColor(AndroidColor.WHITE)
-                val srcRect = android.graphics.Rect(0, 0, w, h)
-                val dstRect = android.graphics.Rect(0, 0, targetW, targetH)
-                val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
-                canvas.drawBitmap(decoded, srcRect, dstRect, paint)
-                val baos = ByteArrayOutputStream(32 * 1024)
-                if (!flattened.compress(Bitmap.CompressFormat.JPEG, quality, baos)) return null
-                baos.toByteArray()
-            } finally {
-                flattened.recycle()
-            }
+            encodeBitmapAsVisionJpegWithSizeAndroid(decoded, maxDimensionPx, quality)
         } finally {
             decoded.recycle()
         }
     }.getOrNull()
+
+    private fun encodeFileAsVisionJpegAndroid(
+        sourceFile: File,
+        maxDimensionPx: Int = 1536,
+        quality: Int = 84,
+        maxSourceBytes: Long = 20L * 1024L * 1024L,
+    ): ByteArray? = encodeFileAsVisionJpegWithSizeAndroid(
+        sourceFile = sourceFile,
+        maxDimensionPx = maxDimensionPx,
+        quality = quality,
+        maxSourceBytes = maxSourceBytes,
+    )?.first
 
     fun aiSummaryUnreadContextFor(roomId: Long): AiSummaryUnreadContext? {
         val entry = roomEntryUnreadByRoom[roomId]

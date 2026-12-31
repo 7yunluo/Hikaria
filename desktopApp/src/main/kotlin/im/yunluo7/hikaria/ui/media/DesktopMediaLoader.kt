@@ -1243,7 +1243,45 @@ private fun DefaultMediaErrorBox(
     }
 }
 
+private val dataUriImageCacheDir: File by lazy {
+    File(System.getProperty("java.io.tmpdir"), "hikaria_data_images").apply { mkdirs() }
+}
+
 internal fun resolveLocalMediaFile(url: String): File? {
+    if (url.startsWith("data:image/", ignoreCase = true)) {
+        val commaIdx = url.indexOf(',')
+        if (commaIdx <= 0 || commaIdx >= url.lastIndex) return null
+        val header = url.substring(5, commaIdx).lowercase(Locale.ROOT)
+        if (!header.contains(";base64")) return null
+        val ext = when {
+            header.startsWith("image/png") -> "png"
+            header.startsWith("image/webp") -> "webp"
+            header.startsWith("image/gif") -> "gif"
+            else -> "jpg"
+        }
+        val b64 = url.substring(commaIdx + 1).trim()
+        if (b64.isEmpty()) return null
+        val hash = runCatching {
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(b64.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(32)
+        }.getOrNull() ?: return null
+        val target = File(dataUriImageCacheDir, "img_$hash.$ext")
+        if (target.exists() && target.isFile && target.length() > 0L) return target
+        val decoded = runCatching { java.util.Base64.getMimeDecoder().decode(b64) }.getOrNull()
+            ?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching {
+            dataUriImageCacheDir.mkdirs()
+            val tmp = File(dataUriImageCacheDir, "img_${hash}_${System.nanoTime()}.tmp")
+            tmp.writeBytes(decoded)
+            if (!tmp.renameTo(target) && !target.exists()) {
+                target.writeBytes(decoded)
+            }
+            tmp.delete()
+            target.takeIf { it.exists() && it.length() > 0L }
+        }.getOrNull()
+    }
     if (!url.startsWith("file:/", ignoreCase = true)) return null
     if (url.startsWith("file://", ignoreCase = true)) {
         val rawPath = url.substring("file://".length)
@@ -1331,7 +1369,8 @@ fun CachedMediaImage(
             loadFailed = true
             return@LaunchedEffect
         }
-        val isFileUri = url.startsWith("file:/", ignoreCase = true)
+        val isFileUri = url.startsWith("file:/", ignoreCase = true) ||
+            url.startsWith("data:image/", ignoreCase = true)
         if (!isFileUri && mediaCache == null) return@LaunchedEffect
 
         val resolved = localFileResolveFlights.execute("$logicalKey@$localRetryNonce") {
@@ -1569,7 +1608,7 @@ fun CachedMediaImage(
         }
         if (decodedAnimKey != aKey && decodedStaticKey != sKey) {
             resolvedFileIndex.remove(logicalKey)
-            if (!corruptRetryUsed && !url.startsWith("file://") && url.isNotBlank() && mediaCache != null) {
+            if (!corruptRetryUsed && !url.startsWith("file://") && !url.startsWith("data:", ignoreCase = true) && url.isNotBlank() && mediaCache != null) {
                 corruptRetryUsed = true
                 withContext(mediaFileIoDispatcher) {
                     val keyToInvalidate = if (effectiveUseThumb && !mediaCache.hasCachedOriginal(cacheKey, url)) {

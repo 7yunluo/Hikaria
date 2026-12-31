@@ -131,6 +131,34 @@ class CachedMediaImageFetcher(
                     )
                 }
 
+                if (data.url.startsWith("data:image/", ignoreCase = true)) {
+                    val commaIdx = data.url.indexOf(',')
+                    val header = if (commaIdx > 5) data.url.substring(5, commaIdx) else ""
+                    val b64 = if (commaIdx > 0 && commaIdx < data.url.lastIndex) data.url.substring(commaIdx + 1).trim() else ""
+                    if (header.contains(";base64", ignoreCase = true) && b64.isNotEmpty()) {
+                        val decodedBytes = runCatching {
+                            android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                        }.getOrNull()?.takeIf { it.isNotEmpty() }
+                            ?: throw IOException("Failed to decode inline image data URI")
+                        val declaredMime = header.substringBefore(';').trim().ifBlank { data.mimeType }
+                        val stored = mediaCache.putBytes(
+                            cacheKey = data.cacheKey,
+                            roomId = data.roomId,
+                            messageId = data.messageId,
+                            category = data.category,
+                            bytes = decodedBytes,
+                            suggestedName = data.fileName,
+                            mimeType = declaredMime,
+                        ) ?: throw IOException("Failed to cache inline image data URI")
+                        val resolvedMime = CachedMediaFetchCoordinator.sniffMimeCached(stored, declaredMime)
+                        return@withContext ResolvedCachedMedia(
+                            file = stored,
+                            mimeType = resolvedMime,
+                            dataSource = DataSource.MEMORY,
+                        )
+                    }
+                }
+
                 val knownOversizedGif = data.autoDownloadGifMaxBytes != null &&
                     mediaCache.getProbeInfo(data.url)?.exceedsAutoDownloadGifLimitFor(data.autoDownloadGifMaxBytes) == true
                 val canReturnCachedThumb = data.preferThumbnail || knownOversizedGif

@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.ai.AiAssistantDisplayStyle
 import im.yunluo7.hikaria.ai.AiAssistantMessage
 import im.yunluo7.hikaria.ai.AiAssistantMessageRole
 import im.yunluo7.hikaria.ai.AiFollowUpMode
@@ -66,6 +67,8 @@ data class AiAssistantMessageBridge(
     val messageById: (String) -> AiAssistantMessage?,
     val statusHint: String,
     val isDark: Boolean,
+    val displayStyle: AiAssistantDisplayStyle = AiAssistantDisplayStyle.BUBBLE,
+    val assistantName: String = "Hikaria 助手",
     val onJumpToRef: (roomId: Long, messageId: String) -> Unit,
     val onRegenerate: (messageId: String) -> Unit,
     val onCopyMarkdown: (content: String) -> Unit,
@@ -276,13 +279,26 @@ fun AiAssistantBubbleFooter(
     onRegenerate: (String) -> Unit,
     onCopyMarkdown: (String) -> Unit = {},
     onDeleteMessage: (String) -> Unit = {},
+    borderless: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (aiMsg.isStreaming || aiMsg.role == AiAssistantMessageRole.USER || aiMsg.role == AiAssistantMessageRole.DIVIDER) {
         return
     }
-    val pillBg = if (isDark) Color(0xB8141822) else Color(0xE6FFFFFF)
-    val pillBorder = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
+    val pillBg = if (borderless) {
+        Color.Transparent
+    } else if (isDark) {
+        Color(0xB8141822)
+    } else {
+        Color(0xE6FFFFFF)
+    }
+    val pillBorder = if (borderless) {
+        Color.Transparent
+    } else if (isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.Black.copy(alpha = 0.09f)
+    }
     val actionFg = if (isDark) Color(0xFFD6DEE9) else Color(0xFF334155)
     val mutedColor = if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
     val dotColor = if (isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.18f)
@@ -294,6 +310,144 @@ fun AiAssistantBubbleFooter(
     val hasSpeed = aiMsg.tokensPerSecond > 0.05
     val hasTokenIo = aiMsg.inputTokens > 0 || aiMsg.outputTokens > 0
     val hasMetrics = hasContext || hasSpeed || hasTokenIo
+
+    if (borderless) {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (aiMsg.content.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .semantics { contentDescription = "复制回复" }
+                            .clickable(role = Role.Button) { onCopyMarkdown(aiMsg.content) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AiCopyIcon(
+                            color = mutedColor,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .semantics { contentDescription = "重新生成" }
+                        .clickable(role = Role.Button) { onRegenerate(aiMsg.id) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AiRegenerateIcon(
+                        color = mutedColor,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                if (aiMsg.modelLabel.isNotBlank()) {
+                    AiText(
+                        text = "✦ ${aiMsg.modelLabel}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = mutedColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (hasMetrics) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (hasSpeed) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                        ) {
+                            AiSpeedBoltIcon(
+                                color = speedColor,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            AiText(
+                                text = formatTokensPerSecond(aiMsg.tokensPerSecond),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = mutedColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (hasContext) {
+                        val ratio = (aiMsg.contextUsedTokens.toFloat() / aiMsg.contextLimitTokens.toFloat()).coerceIn(0f, 1f)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            AiContextRingIcon(
+                                ratio = ratio,
+                                trackColor = mutedColor.copy(alpha = 0.28f),
+                                modifier = Modifier.size(11.dp),
+                            )
+                            AiText(
+                                text = "${formatCompactTokenCount(aiMsg.contextUsedTokens)}/${formatCompactTokenCount(aiMsg.contextLimitTokens)}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = mutedColor,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (hasTokenIo) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                            ) {
+                                AiTokenArrowIcon(
+                                    up = true,
+                                    color = inputArrowColor,
+                                    modifier = Modifier.size(9.5.dp),
+                                )
+                                AiText(
+                                    text = formatCompactTokenCount(aiMsg.inputTokens),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = mutedColor,
+                                    maxLines = 1,
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                            ) {
+                                AiTokenArrowIcon(
+                                    up = false,
+                                    color = outputArrowColor,
+                                    modifier = Modifier.size(9.5.dp),
+                                )
+                                AiText(
+                                    text = formatCompactTokenCount(aiMsg.outputTokens),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = mutedColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
 
     // 悬浮在气泡下方的紧凑胶囊：模型标签 + 图标化指标（上下文用量 / 生成速度 / 输入输出 tokens）+ 重新生成图标按钮
     FlowRow(
@@ -563,6 +717,40 @@ private fun AiRegenerateIcon(
         }
         drawPath(
             path = arrow,
+            color = color,
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        )
+    }
+}
+
+@Composable
+private fun AiCopyIcon(
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val strokePx = 1.4.dp.toPx()
+        val w = size.width
+        val h = size.height
+        val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+        // Back sheet
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.30f, h * 0.12f),
+            size = Size(w * 0.56f, h * 0.62f),
+            cornerRadius = r,
+            style = Stroke(width = strokePx),
+        )
+        // Front sheet (L-shape outline)
+        val front = Path().apply {
+            moveTo(w * 0.28f, h * 0.30f)
+            lineTo(w * 0.18f, h * 0.30f)
+            lineTo(w * 0.18f, h * 0.86f)
+            lineTo(w * 0.68f, h * 0.86f)
+            lineTo(w * 0.68f, h * 0.76f)
+        }
+        drawPath(
+            path = front,
             color = color,
             style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )

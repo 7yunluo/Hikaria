@@ -33,6 +33,8 @@ data class AiChatImageAttachment(
     val label: String,
     val mimeType: String,
     val base64Data: String,
+    val width: Int = 0,
+    val height: Int = 0,
 )
 
 enum class AiChatTurnRole {

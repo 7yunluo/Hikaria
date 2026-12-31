@@ -314,41 +314,88 @@ object DesktopImageProcessor {
         }
     }.getOrDefault(false)
 
-    fun encodeFileAsVisionJpeg(
-        sourceFile: File,
-        maxDimensionPx: Int = 768,
-        quality: Int = 78,
-        maxSourceBytes: Long = 16L * 1024L * 1024L,
-    ): ByteArray? = runCatching {
-        if (!sourceFile.exists() || !sourceFile.isFile) return null
-        val len = sourceFile.length()
-        if (len <= 0L || len > maxSourceBytes) return null
-        val rawBytes = sourceFile.readBytes()
+    data class EncodedVisionImage(
+        val bytes: ByteArray,
+        val width: Int,
+        val height: Int,
+        val mimeType: String = "image/jpeg",
+    )
+
+    fun encodeBytesAsVisionJpegWithSize(
+        rawBytes: ByteArray,
+        maxDimensionPx: Int = 1536,
+        quality: Int = 84,
+        maxOutputBytes: Int = 680_000,
+    ): EncodedVisionImage? = runCatching {
         if (rawBytes.isEmpty()) return null
         Image.makeFromEncoded(rawBytes).use { img ->
             val w = img.width
             val h = img.height
             if (w <= 0 || h <= 0) return null
             val longest = maxOf(w, h)
-            val (targetW, targetH) = if (longest > maxDimensionPx) {
-                val scale = maxDimensionPx.toFloat() / longest.toFloat()
-                (w * scale).roundToInt().coerceAtLeast(1) to
-                    (h * scale).roundToInt().coerceAtLeast(1)
-            } else {
-                w to h
+            var cap = maxDimensionPx.coerceAtLeast(256)
+            var q = quality.coerceIn(50, 95)
+            repeat(3) {
+                val (targetW, targetH) = if (longest > cap) {
+                    val scale = cap.toFloat() / longest.toFloat()
+                    (w * scale).roundToInt().coerceAtLeast(1) to
+                        (h * scale).roundToInt().coerceAtLeast(1)
+                } else {
+                    w to h
+                }
+                val encoded = encodeImageAsJpeg(
+                    image = img,
+                    srcLeft = 0f,
+                    srcTop = 0f,
+                    srcRight = w.toFloat(),
+                    srcBottom = h.toFloat(),
+                    targetW = targetW,
+                    targetH = targetH,
+                    quality = q,
+                ) ?: return null
+                if (encoded.size <= maxOutputBytes || cap <= 768) {
+                    return EncodedVisionImage(
+                        bytes = encoded,
+                        width = targetW,
+                        height = targetH,
+                        mimeType = "image/jpeg",
+                    )
+                }
+                cap = (cap * 3 / 4).coerceAtLeast(768)
+                q = (q - 8).coerceAtLeast(68)
             }
-            encodeImageAsJpeg(
-                image = img,
-                srcLeft = 0f,
-                srcTop = 0f,
-                srcRight = w.toFloat(),
-                srcBottom = h.toFloat(),
-                targetW = targetW,
-                targetH = targetH,
-                quality = quality,
-            )
+            null
         }
     }.getOrNull()
+
+    fun encodeFileAsVisionJpegWithSize(
+        sourceFile: File,
+        maxDimensionPx: Int = 1536,
+        quality: Int = 84,
+        maxSourceBytes: Long = 20L * 1024L * 1024L,
+    ): EncodedVisionImage? = runCatching {
+        if (!sourceFile.exists() || !sourceFile.isFile) return null
+        val len = sourceFile.length()
+        if (len <= 0L || len > maxSourceBytes) return null
+        val rawBytes = sourceFile.readBytes()
+        encodeBytesAsVisionJpegWithSize(
+            rawBytes = rawBytes,
+            maxDimensionPx = maxDimensionPx,
+            quality = quality,
+        )
+    }.getOrNull()
+
+    fun encodeFileAsVisionJpeg(
+        sourceFile: File,
+        maxDimensionPx: Int = 1536,
+        quality: Int = 84,
+        maxSourceBytes: Long = 20L * 1024L * 1024L,
+    ): ByteArray? = encodeFileAsVisionJpegWithSize(
+        sourceFile = sourceFile,
+        maxDimensionPx = maxDimensionPx,
+        quality = quality,
+        maxSourceBytes = maxSourceBytes,
+    )?.bytes
 
     private fun encodeImageAsJpeg(
         image: Image,

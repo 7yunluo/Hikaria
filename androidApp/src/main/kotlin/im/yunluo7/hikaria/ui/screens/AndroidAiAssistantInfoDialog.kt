@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import im.yunluo7.hikaria.ai.AiAssistantDisplayStyle
 import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ai.AiAssistantPersonaPreset
 import im.yunluo7.hikaria.ai.AiBriefingSchedulePolicy
@@ -346,6 +347,51 @@ fun AndroidAiAssistantInfoDialog(
                                 "当前回复或工具完成后按序发送，不打断进行中的任务"
                             } else {
                                 "工具执行中自动注入引导；输出正文时立即插话改向"
+                            },
+                            fontSize = 11.5.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+
+                    // 聊天显示模式（气泡模式 / 全屏显示）
+                    AndroidAssistantSection("消息显示模式") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AiAssistantDisplayStyle.entries.forEach { style ->
+                                val selected = profile.displayStyle == style
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) MiuixTheme.colorScheme.primary else Color.Transparent)
+                                        .clickable { store.setAiAssistantDisplayStyle(style) }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = style.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) Color.White else MiuixTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (profile.displayStyle == AiAssistantDisplayStyle.BUBBLE) {
+                                "全宽聊天气泡，铺满屏幕宽度展示更多长文与表格信息"
+                            } else {
+                                "无边框全屏文档排版，沉浸阅读 AI 长回复与代码"
                             },
                             fontSize = 11.5.sp,
                             color = MiuixTheme.colorScheme.onBackgroundVariant,

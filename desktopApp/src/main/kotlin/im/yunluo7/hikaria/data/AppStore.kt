@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import im.yunluo7.hikaria.ai.AiAssistantAgent
+import im.yunluo7.hikaria.ai.AiAssistantDisplayStyle
 import im.yunluo7.hikaria.ai.AiAssistantFileAttachment
 import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ai.AiAssistantImagePreview
@@ -7460,6 +7461,9 @@ class AppStore(
         order: Int?,
     ): BridgeJsonMapper.ForwardMediaItem? {
         val resolved = BridgeJsonMapper.resolveBridgeAssetUrl(img.url, currentBridgeBaseUrl, img.type)
+        if (resolved.startsWith("data:", ignoreCase = true)) {
+            return BridgeJsonMapper.ForwardMediaItem(type = img.type, b64 = resolved, order = order)
+        }
         if (isHttpAssetUrl(resolved)) {
             return BridgeJsonMapper.ForwardMediaItem(type = img.type, url = resolved, order = order)
         }
@@ -7883,28 +7887,66 @@ class AppStore(
         var anySent = false
         var lastError: Throwable? = null
 
+        val aiTargets = resolvedTargets.filter { AiAssistantIds.isAiAssistantRoom(it.first) }
+        val qqTargets = resolvedTargets.filterNot { AiAssistantIds.isAiAssistantRoom(it.first) }
+
         if (plan.images.isNotEmpty()) {
-            val resolvedMedia = buildList {
-                plan.images.forEachIndexed { idx, img ->
-                    val item = resolveForwardImageItem(msg, img, plan.imageOrders.getOrNull(idx))
-                    if (item != null) add(item)
-                }
-            }
-            if (resolvedMedia.isNotEmpty() || plan.textContent.isNotEmpty()) {
-                for ((targetId, _) in resolvedTargets) {
-                    if (bridgeClient.sendForwardCopy(
-                            targetRoomId = targetId,
-                            content = plan.textContent,
-                            mediaItems = resolvedMedia,
-                            sticker = plan.isSticker && resolvedMedia.isNotEmpty(),
-                            imageSummary = prefsState.effectiveCustomMessageSummary,
+            if (aiTargets.isNotEmpty()) {
+                val aiAttachments = ArrayList<AiChatImageAttachment>()
+                for ((idx, img) in plan.images.take(6).withIndex()) {
+                    withPreparedForwardAttachmentFile(msg, img) { localFile ->
+                        val encoded = DesktopImageProcessor.encodeFileAsVisionJpegWithSize(
+                            sourceFile = localFile,
+                            maxDimensionPx = 1536,
+                            quality = 84,
                         )
-                    ) {
-                        anySent = true
+                        if (encoded != null) {
+                            aiAttachments.add(
+                                AiChatImageAttachment(
+                                    label = img.name?.take(40)?.ifBlank { null } ?: "图片 ${idx + 1}",
+                                    mimeType = encoded.mimeType,
+                                    base64Data = Base64.getEncoder().encodeToString(encoded.bytes),
+                                    width = encoded.width,
+                                    height = encoded.height,
+                                ),
+                            )
+                        }
+                        Result.success(1)
                     }
                 }
-            } else {
-                lastError = IllegalStateException("图片加载失败，无法转发")
+                if (aiAttachments.isNotEmpty() || plan.textContent.isNotEmpty()) {
+                    onMain {
+                        sendAiAssistantMessage(
+                            rawText = plan.textContent.trim(),
+                            images = aiAttachments,
+                        )
+                    }
+                    anySent = true
+                }
+            }
+            if (qqTargets.isNotEmpty()) {
+                val resolvedMedia = buildList {
+                    plan.images.forEachIndexed { idx, img ->
+                        val item = resolveForwardImageItem(msg, img, plan.imageOrders.getOrNull(idx))
+                        if (item != null) add(item)
+                    }
+                }
+                if (resolvedMedia.isNotEmpty() || plan.textContent.isNotEmpty()) {
+                    for ((targetId, _) in qqTargets) {
+                        if (bridgeClient.sendForwardCopy(
+                                targetRoomId = targetId,
+                                content = plan.textContent,
+                                mediaItems = resolvedMedia,
+                                sticker = plan.isSticker && resolvedMedia.isNotEmpty(),
+                                imageSummary = prefsState.effectiveCustomMessageSummary,
+                            )
+                        ) {
+                            anySent = true
+                        }
+                    }
+                } else if (!anySent) {
+                    lastError = IllegalStateException("图片加载失败，无法转发")
+                }
             }
         }
 
@@ -7934,7 +7976,11 @@ class AppStore(
         }
 
         if (plan.images.isEmpty() && plan.textContent.isNotEmpty()) {
-            for ((targetId, _) in resolvedTargets) {
+            if (aiTargets.isNotEmpty()) {
+                onMain { sendAiAssistantMessage(rawText = plan.textContent.trim()) }
+                anySent = true
+            }
+            for ((targetId, _) in qqTargets) {
                 if (bridgeClient.sendForwardCopy(targetId, plan.textContent, mediaItems = emptyList())) {
                     anySent = true
                 }
@@ -7986,7 +8032,8 @@ class AppStore(
             return false
         }
         val targetLabel = formatForwardTargetLabel(resolvedTargets)
-        val needsAsync = planned.any { (_, plan) -> plan.requiresAsyncPreparation(currentBridgeBaseUrl) }
+        val hasAiTarget = resolvedTargets.any { AiAssistantIds.isAiAssistantRoom(it.first) }
+        val needsAsync = hasAiTarget || planned.any { (_, plan) -> plan.requiresAsyncPreparation(currentBridgeBaseUrl) }
         if (!needsAsync) {
             var sentCount = 0
             for ((_, plan) in planned) {
@@ -8503,6 +8550,26 @@ class AppStore(
                     } else {
                         ""
                     }
+                    if (AiAssistantIds.isAiAssistantRoom(targetRoomId)) {
+                        val encoded = DesktopImageProcessor.encodeBytesAsVisionJpegWithSize(
+                            rawBytes = bytes,
+                            maxDimensionPx = 1536,
+                            quality = 84,
+                        )
+                        if (encoded != null) {
+                            val att = AiChatImageAttachment(
+                                label = item.displayName.take(40).ifBlank { "图片" },
+                                mimeType = encoded.mimeType,
+                                base64Data = Base64.getEncoder().encodeToString(encoded.bytes),
+                                width = encoded.width,
+                                height = encoded.height,
+                            )
+                            onMain { sendAiAssistantMessage(rawText = caption, images = listOf(att)) }
+                        } else {
+                            onMain { emitToast("无法处理分享图片：${item.displayName}") }
+                        }
+                        continue
+                    }
                     bridgeClient.sendImageMessage(
                         roomId = targetRoomId,
                         imageBytes = prepared.bytes,
@@ -8571,20 +8638,27 @@ class AppStore(
                 cleanupFiles.forEach { it?.delete() }
                 return
             }
+            val effectiveCaption = caption.trim().ifBlank {
+                val draft = draftFor(roomId).trim()
+                if (draft.isNotEmpty()) clearDraftAfterSend(roomId, clearText = true, clearReply = true)
+                draft
+            }
             ioScope.launch {
                 val attachments = ArrayList<AiChatImageAttachment>()
                 try {
-                    for ((idx, file) in files.take(4).withIndex()) {
-                        val bytes = DesktopImageProcessor.encodeFileAsVisionJpeg(
+                    for ((idx, file) in files.take(6).withIndex()) {
+                        val encoded = DesktopImageProcessor.encodeFileAsVisionJpegWithSize(
                             sourceFile = file,
-                            maxDimensionPx = 768,
-                            quality = 78,
+                            maxDimensionPx = 1536,
+                            quality = 84,
                         ) ?: continue
                         attachments.add(
                             AiChatImageAttachment(
                                 label = file.name.take(40).ifBlank { "图片 ${idx + 1}" },
-                                mimeType = "image/jpeg",
-                                base64Data = Base64.getEncoder().encodeToString(bytes),
+                                mimeType = encoded.mimeType,
+                                base64Data = Base64.getEncoder().encodeToString(encoded.bytes),
+                                width = encoded.width,
+                                height = encoded.height,
                             ),
                         )
                     }
@@ -8596,7 +8670,7 @@ class AppStore(
                         emitLocalToast("无法读取所选图片")
                     } else {
                         sendAiAssistantMessage(
-                            rawText = caption.trim().ifBlank { "请帮我看看这些图片" },
+                            rawText = effectiveCaption,
                             images = attachments,
                         )
                     }
@@ -8882,6 +8956,39 @@ class AppStore(
         mentions: List<AtMention> = emptyList(),
         asSticker: Boolean = false,
     ) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            val effectiveCaption = caption.trim().ifBlank {
+                val draft = draftFor(roomId).trim()
+                if (draft.isNotEmpty()) clearDraftAfterSend(roomId, clearText = true, clearReply = true)
+                draft
+            }
+            ioScope.launch {
+                val encoded = DesktopImageProcessor.encodeBytesAsVisionJpegWithSize(
+                    rawBytes = imageBytes,
+                    maxDimensionPx = 1536,
+                    quality = 84,
+                )
+                onMain {
+                    if (encoded == null) {
+                        emitLocalToast("无法读取图片数据")
+                    } else {
+                        sendAiAssistantMessage(
+                            rawText = effectiveCaption,
+                            images = listOf(
+                                AiChatImageAttachment(
+                                    label = "图片",
+                                    mimeType = encoded.mimeType,
+                                    base64Data = Base64.getEncoder().encodeToString(encoded.bytes),
+                                    width = encoded.width,
+                                    height = encoded.height,
+                                ),
+                            ),
+                        )
+                    }
+                }
+            }
+            return
+        }
         if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法发送图片")
             return
@@ -12584,6 +12691,10 @@ class AppStore(
         updateAiAssistantProfile(pushRemote = true) { it.copy(followUpMode = mode) }
     }
 
+    fun setAiAssistantDisplayStyle(style: AiAssistantDisplayStyle) {
+        updateAiAssistantProfile(pushRemote = true) { it.copy(displayStyle = style) }
+    }
+
     fun removeQueuedAiAssistantMessage(id: String) {
         if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
             ioScope.launch { bridgeClient.performAiAssistantQueueAction("remove", id) }
@@ -13556,14 +13667,20 @@ class AppStore(
         val now = System.currentTimeMillis()
         val userMsgId = "ai_u_${now}_${(Math.random() * 10000).toInt()}"
         val assistantMsgId = "ai_a_${now + 1}_${(Math.random() * 10000).toInt()}"
-        val previewItems = images.take(4).map { img ->
-            AiAssistantImagePreview(label = img.label, mimeType = img.mimeType, base64Data = img.base64Data)
+        val previewItems = images.take(6).map { img ->
+            AiAssistantImagePreview(
+                label = img.label,
+                mimeType = img.mimeType,
+                base64Data = img.base64Data,
+                width = img.width,
+                height = img.height,
+            )
         }
         val userMessage = AiAssistantMessage(
             id = userMsgId,
             assistantId = profile.assistantId,
             role = AiAssistantMessageRole.USER,
-            content = text.ifBlank { "[图片]" },
+            content = text,
             imagePreviews = previewItems,
             createdAt = now,
             updatedAt = now,

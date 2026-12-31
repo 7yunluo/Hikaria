@@ -101,6 +101,8 @@ data class AiAssistantImagePreview(
     val label: String = "",
     val mimeType: String = "image/jpeg",
     val base64Data: String,
+    val width: Int = 0,
+    val height: Int = 0,
 )
 
 @Immutable
@@ -179,6 +181,19 @@ enum class AiFollowUpMode(val wireValue: String, val label: String) {
         fun fromWire(raw: String?): AiFollowUpMode = when (raw?.trim()?.lowercase(Locale.ROOT)) {
             "steer", "interrupt", "immediate" -> STEER
             else -> QUEUE
+        }
+    }
+}
+
+enum class AiAssistantDisplayStyle(val wireValue: String, val label: String) {
+    BUBBLE("bubble", "气泡模式"),
+    FULLSCREEN("fullscreen", "全屏显示"),
+    ;
+
+    companion object {
+        fun fromWire(raw: String?): AiAssistantDisplayStyle = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "fullscreen", "full", "document", "immersive" -> FULLSCREEN
+            else -> BUBBLE
         }
     }
 }
@@ -278,6 +293,7 @@ data class AiAssistantProfile(
     val maxContextMessages: Int = 20,
     val customPersonas: List<AiAssistantPersonaPreset> = emptyList(),
     val followUpMode: AiFollowUpMode = AiFollowUpMode.QUEUE,
+    val displayStyle: AiAssistantDisplayStyle = AiAssistantDisplayStyle.BUBBLE,
     val pinned: Boolean = true,
     val muted: Boolean = false,
     val allowListChatsTool: Boolean = true,
@@ -301,13 +317,19 @@ data class AiAssistantProfile(
             latestMessage.role == AiAssistantMessageRole.DIVIDER -> "—— 已开启新对话 ——"
             latestMessage.role == AiAssistantMessageRole.BRIEFING ->
                 "📰 ${latestMessage.briefingTitle.ifBlank { "AI 简报" }}：${flattenMarkdownPreview(latestMessage.content)}"
-            latestMessage.content.isNotBlank() -> flattenMarkdownPreview(latestMessage.content)
+            latestMessage.content.isNotBlank() -> {
+                val flat = flattenMarkdownPreview(latestMessage.content)
+                if (latestMessage.imagePreviews.isNotEmpty()) "[图片] $flat" else flat
+            }
             latestMessage.fileAttachments.isNotEmpty() -> {
                 val first = latestMessage.fileAttachments.first().name
                 if (latestMessage.fileAttachments.size == 1) "[文件] $first"
                 else "[${latestMessage.fileAttachments.size} 个文件] $first"
             }
-            latestMessage.imagePreviews.isNotEmpty() -> "[图片]"
+            latestMessage.imagePreviews.isNotEmpty() -> {
+                if (latestMessage.imagePreviews.size == 1) "[图片]"
+                else "[${latestMessage.imagePreviews.size} 张图片]"
+            }
             else -> ""
         }
         val tsLabel = if (latestMessage != null) {
@@ -409,7 +431,27 @@ data class AiAssistantMessage(
             isStreaming && content.isBlank() -> "正在思考…"
             else -> content
         }
-        val mappedFiles = fileAttachments.map { att ->
+        val mappedImages = imagePreviews.mapIndexedNotNull { idx, img ->
+            val b64 = img.base64Data.trim()
+            if (b64.isEmpty()) return@mapIndexedNotNull null
+            val safeMime = img.mimeType.trim().takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/jpeg"
+            val ext = when (safeMime.lowercase(Locale.ROOT)) {
+                "image/png" -> "png"
+                "image/webp" -> "webp"
+                "image/gif" -> "gif"
+                else -> "jpg"
+            }
+            MessageFile(
+                type = safeMime,
+                url = "data:$safeMime;base64,$b64",
+                order = idx,
+                name = img.label.trim().takeIf { it.isNotEmpty() } ?: "image_${idx + 1}.$ext",
+                width = img.width.takeIf { it > 0 },
+                height = img.height.takeIf { it > 0 },
+                isFace = false,
+            )
+        }
+        val mappedFiles = fileAttachments.mapIndexed { idx, att ->
             val rawMime = att.mimeType.trim().lowercase(Locale.ROOT)
             val cardType = if (
                 rawMime.isEmpty() ||
@@ -424,6 +466,7 @@ data class AiAssistantMessage(
             MessageFile(
                 type = cardType,
                 url = "",
+                order = mappedImages.size + idx,
                 size = att.size.takeIf { it > 0L },
                 name = att.name.ifBlank { att.path.substringAfterLast('/') },
                 fid = AiAssistantIds.buildWorkspaceFileFid(att.path),
@@ -438,7 +481,7 @@ data class AiAssistantMessage(
             timestamp = MessageFormatter.formatMessageTimestamp("", createdAt, showSeconds = false),
             date = ChatDateFormatter.formatChatDayLabel(createdAt, nowMs = nowMs),
             time = createdAt,
-            files = mappedFiles,
+            files = mappedImages + mappedFiles,
             isSelf = isUser,
             system = isDivider,
             isMarkdown = !isUser && !isDivider,
@@ -611,6 +654,7 @@ object AiAssistantCodec {
             put("maxContextTokens", clean.maxContextTokens)
             put("maxContextMessages", clean.maxContextMessages)
             put("followUpMode", clean.followUpMode.wireValue)
+            put("displayStyle", clean.displayStyle.wireValue)
             put(
                 "customPersonas",
                 JSONArray().apply {
@@ -689,6 +733,7 @@ object AiAssistantCodec {
             maxContextMessages = obj.optInt("maxContextMessages", 20),
             customPersonas = customPersonas,
             followUpMode = AiFollowUpMode.fromWire(obj.optString("followUpMode", "queue")),
+            displayStyle = AiAssistantDisplayStyle.fromWire(obj.optString("displayStyle", "bubble")),
             pinned = obj.optBoolean("pinned", true),
             muted = obj.optBoolean("muted", false),
             allowListChatsTool = obj.optBoolean("allowListChatsTool", true),
@@ -827,12 +872,14 @@ object AiAssistantCodec {
     }
 
     fun encodeImagePreviews(items: List<AiAssistantImagePreview>): JSONArray = JSONArray().apply {
-        items.forEach { item ->
+        items.take(6).forEach { item ->
             put(
                 JSONObject().apply {
                     put("label", item.label)
                     put("mimeType", item.mimeType)
                     put("base64Data", item.base64Data)
+                    if (item.width > 0) put("width", item.width)
+                    if (item.height > 0) put("height", item.height)
                 },
             )
         }
@@ -850,6 +897,8 @@ object AiAssistantCodec {
                         label = obj.optString("label", ""),
                         mimeType = obj.optString("mimeType", "image/jpeg").ifBlank { "image/jpeg" },
                         base64Data = b64,
+                        width = obj.optInt("width", 0).coerceAtLeast(0),
+                        height = obj.optInt("height", 0).coerceAtLeast(0),
                     ),
                 )
             }
