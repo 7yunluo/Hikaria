@@ -140,6 +140,34 @@ data class AiWorkspaceUpdateEvent(
     val updatedAt: Long = 0L,
 )
 
+@Immutable
+data class AiTerminalCommandRecord(
+    val id: String,
+    val assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+    val command: String,
+    val cwd: String = "",
+    val shell: String = "bash",
+    val source: String = "assistant",
+    val status: String = "done",
+    val exitCode: Int? = null,
+    val stdout: String = "",
+    val stderr: String = "",
+    val truncated: Boolean = false,
+    val startedAt: Long = 0L,
+    val finishedAt: Long = 0L,
+    val durationMs: Long = 0L,
+)
+
+@Immutable
+data class AiTerminalState(
+    val assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+    val shell: String = "bash",
+    val availableTools: List<String> = emptyList(),
+    val running: Boolean = false,
+    val runningCommandId: String? = null,
+    val records: List<AiTerminalCommandRecord> = emptyList(),
+)
+
 fun formatAiWorkspaceFileSize(bytes: Long): String {
     val safe = bytes.coerceAtLeast(0L)
     return when {
@@ -301,6 +329,7 @@ data class AiAssistantProfile(
     val allowSearchHistoryTool: Boolean = true,
     val allowSummarizeTool: Boolean = true,
     val allowWorkspaceFilesTool: Boolean = true,
+    val allowWorkspaceShellTool: Boolean = true,
     val excludedRoomIds: List<Long> = emptyList(),
     val preferredModelId: String = "",
     val lastReadTime: Long = 0L,
@@ -679,6 +708,7 @@ object AiAssistantCodec {
             put("allowSearchHistoryTool", clean.allowSearchHistoryTool)
             put("allowSummarizeTool", clean.allowSummarizeTool)
             put("allowWorkspaceFilesTool", clean.allowWorkspaceFilesTool)
+            put("allowWorkspaceShellTool", clean.allowWorkspaceShellTool)
             put("excludedRoomIds", JSONArray().apply { clean.excludedRoomIds.forEach { put(it) } })
             put("preferredModelId", clean.preferredModelId)
             put("lastReadTime", clean.lastReadTime)
@@ -741,6 +771,7 @@ object AiAssistantCodec {
             allowSearchHistoryTool = obj.optBoolean("allowSearchHistoryTool", true),
             allowSummarizeTool = obj.optBoolean("allowSummarizeTool", true),
             allowWorkspaceFilesTool = obj.optBoolean("allowWorkspaceFilesTool", true),
+            allowWorkspaceShellTool = obj.optBoolean("allowWorkspaceShellTool", true),
             excludedRoomIds = excluded,
             preferredModelId = obj.optString("preferredModelId", ""),
             lastReadTime = obj.optLong("lastReadTime", 0L),
@@ -976,6 +1007,72 @@ object AiAssistantCodec {
             totalBytes = obj.optLong("totalBytes", 0L).coerceAtLeast(0L),
             maxBytes = obj.optLong("maxBytes", 500L * 1024L * 1024L).coerceAtLeast(1L),
             entries = entries,
+        )
+    }
+
+    fun decodeTerminalCommandRecord(obj: JSONObject?): AiTerminalCommandRecord? {
+        if (obj == null) return null
+        val id = obj.optString("id", "").trim()
+        val command = obj.optString("command", "")
+        if (id.isEmpty() && command.isEmpty()) return null
+        val exitCode = if (obj.has("exitCode") && !obj.isNull("exitCode")) obj.optInt("exitCode") else null
+        return AiTerminalCommandRecord(
+            id = id.ifEmpty { "term_${obj.optLong("startedAt", System.currentTimeMillis())}" },
+            assistantId = obj.optString("assistantId", AiAssistantIds.PRIMARY_ASSISTANT_ID)
+                .trim().ifEmpty { AiAssistantIds.PRIMARY_ASSISTANT_ID },
+            command = command,
+            cwd = obj.optString("cwd", "").trim(),
+            shell = obj.optString("shell", "bash").trim().ifEmpty { "bash" },
+            source = obj.optString("source", "assistant").trim().ifEmpty { "assistant" },
+            status = obj.optString("status", "done").trim().ifEmpty { "done" },
+            exitCode = exitCode,
+            stdout = obj.optString("stdout", ""),
+            stderr = obj.optString("stderr", ""),
+            truncated = obj.optBoolean("truncated", false),
+            startedAt = obj.optLong("startedAt", 0L),
+            finishedAt = obj.optLong("finishedAt", 0L),
+            durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+        )
+    }
+
+    fun decodeTerminalState(
+        obj: JSONObject?,
+        previous: AiTerminalState? = null,
+    ): AiTerminalState {
+        if (obj == null) return previous ?: AiTerminalState()
+        val tools = buildList {
+            val arr = obj.optJSONArray("availableTools")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val t = arr.optString(i, "").trim()
+                    if (t.isNotEmpty()) add(t)
+                }
+            } else if (previous != null) {
+                addAll(previous.availableTools)
+            }
+        }
+        val records = buildList {
+            val arr = obj.optJSONArray("records")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    decodeTerminalCommandRecord(arr.optJSONObject(i))?.let { add(it) }
+                }
+            }
+        }
+        val shell = obj.optString("shell", "").trim().ifEmpty { previous?.shell ?: "bash" }
+        val runningCmdId = if (obj.has("runningCommandId") && !obj.isNull("runningCommandId")) {
+            obj.optString("runningCommandId", "").trim().ifEmpty { null }
+        } else {
+            records.lastOrNull { it.status == "running" }?.id
+        }
+        return AiTerminalState(
+            assistantId = obj.optString("assistantId", AiAssistantIds.PRIMARY_ASSISTANT_ID)
+                .trim().ifEmpty { AiAssistantIds.PRIMARY_ASSISTANT_ID },
+            shell = shell,
+            availableTools = tools,
+            running = obj.optBoolean("running", records.any { it.status == "running" }),
+            runningCommandId = runningCmdId,
+            records = records,
         )
     }
 

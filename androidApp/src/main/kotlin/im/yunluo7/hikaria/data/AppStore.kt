@@ -32,6 +32,8 @@ import im.yunluo7.hikaria.ai.AiAssistantMessageRole
 import im.yunluo7.hikaria.ai.AiAssistantProfile
 import im.yunluo7.hikaria.ai.AiAssistantRuntimeNotification
 import im.yunluo7.hikaria.ai.AiAssistantRuntimeStateSnapshot
+import im.yunluo7.hikaria.ai.AiTerminalCommandRecord
+import im.yunluo7.hikaria.ai.AiTerminalState
 import im.yunluo7.hikaria.ai.AiWorkspaceEntry
 import im.yunluo7.hikaria.ai.AiWorkspaceSummary
 import im.yunluo7.hikaria.ai.AiWorkspaceUpdateEvent
@@ -2529,6 +2531,25 @@ class AppStore(
                     }
                 }
 
+                override fun onAiWorkspaceTerminalCapabilityChanged(supported: Boolean) = onMain {
+                    supportsBridgeAiWorkspaceTerminal = supported
+                    if (supported) {
+                        refreshAiWorkspaceTerminal(silent = true)
+                    } else {
+                        aiWorkspaceTerminalState = null
+                    }
+                }
+
+                override fun onAiWorkspaceTerminalUpdated(state: AiTerminalState) = onMain {
+                    if (state.assistantId == aiAssistantProfile.assistantId) {
+                        val prev = aiWorkspaceTerminalState
+                        aiWorkspaceTerminalState = state.copy(
+                            shell = state.shell.ifBlank { prev?.shell ?: "bash" },
+                            availableTools = state.availableTools.ifEmpty { prev?.availableTools.orEmpty() },
+                        )
+                    }
+                }
+
                 override fun onAiConfigUpdated(config: AiConfig) = onMain {
                     val clean = config.sanitized()
                     if (clean != prefsState.aiConfig.sanitized()) {
@@ -2647,6 +2668,8 @@ class AppStore(
                         supportsBridgeAiRuntime = false
                         supportsBridgeAiWorkspace = false
                         aiWorkspaceSummary = null
+                        supportsBridgeAiWorkspaceTerminal = false
+                        aiWorkspaceTerminalState = null
                         scheduledMessagesRefreshJob?.cancel()
                         scheduledMessagesRefreshJob = null
                         stickerSyncDebounceJob?.cancel()
@@ -13810,6 +13833,12 @@ class AppStore(
         private set
     var aiWorkspaceUploadingCount by mutableIntStateOf(0)
         private set
+    var supportsBridgeAiWorkspaceTerminal by mutableStateOf(false)
+        private set
+    var aiWorkspaceTerminalState by mutableStateOf<AiTerminalState?>(null)
+        private set
+    var aiWorkspaceTerminalLoading by mutableStateOf(false)
+        private set
     private var activeServerAiSearchId: String? = null
     var aiAssistantProfile by mutableStateOf(AiAssistantProfile())
         private set
@@ -14562,6 +14591,87 @@ class AppStore(
                     refreshAiWorkspace(silent = true)
                 }.onFailure { err ->
                     emitToast(err.message ?: "清空工作区失败")
+                }
+            }
+        }
+    }
+
+    fun refreshAiWorkspaceTerminal(silent: Boolean = false) {
+        if (!bridgeClient.isConnected || !supportsBridgeAiWorkspaceTerminal) {
+            if (!silent) emitToast("当前 Bifröst 暂不支持工作区终端")
+            return
+        }
+        aiWorkspaceTerminalLoading = true
+        val aid = aiAssistantProfile.assistantId
+        ioScope.launch {
+            val res = bridgeClient.getAiWorkspaceTerminalHistory(assistantId = aid)
+            onMain {
+                aiWorkspaceTerminalLoading = false
+                res.onSuccess { state ->
+                    aiWorkspaceTerminalState = state
+                }.onFailure { err ->
+                    if (!silent) emitToast(err.message ?: "拉取终端记录失败")
+                }
+            }
+        }
+    }
+
+    fun execAiWorkspaceTerminalCommand(
+        command: String,
+        cwd: String = "",
+        onComplete: ((Result<AiTerminalCommandRecord>) -> Unit)? = null,
+    ) {
+        val clean = command.trim()
+        if (clean.isEmpty()) return
+        if (!bridgeClient.isConnected || !supportsBridgeAiWorkspaceTerminal) {
+            val err = IllegalStateException("当前 Bifröst 暂不支持工作区终端")
+            emitToast(err.message!!)
+            onComplete?.invoke(Result.failure(err))
+            return
+        }
+        val aid = aiAssistantProfile.assistantId
+        ioScope.launch {
+            val res = bridgeClient.execAiWorkspaceTerminalCommand(
+                command = clean,
+                cwd = cwd,
+                assistantId = aid,
+            )
+            onMain {
+                res.onFailure { err ->
+                    emitToast(err.message ?: "终端执行失败")
+                }
+                refreshAiWorkspace(silent = true)
+                onComplete?.invoke(res)
+            }
+        }
+    }
+
+    fun killAiWorkspaceTerminalCommand() {
+        if (!bridgeClient.isConnected || !supportsBridgeAiWorkspaceTerminal) return
+        val aid = aiAssistantProfile.assistantId
+        ioScope.launch {
+            val res = bridgeClient.killAiWorkspaceTerminalCommand(assistantId = aid)
+            onMain {
+                res.onSuccess { killed ->
+                    if (killed) emitToast("已中止正在运行的终端命令")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "中止命令失败")
+                }
+            }
+        }
+    }
+
+    fun clearAiWorkspaceTerminalHistory() {
+        if (!bridgeClient.isConnected || !supportsBridgeAiWorkspaceTerminal) return
+        val aid = aiAssistantProfile.assistantId
+        ioScope.launch {
+            val res = bridgeClient.clearAiWorkspaceTerminalHistory(assistantId = aid)
+            onMain {
+                res.onSuccess { state ->
+                    aiWorkspaceTerminalState = state
+                    emitToast("已清空终端记录")
+                }.onFailure { err ->
+                    emitToast(err.message ?: "清空终端记录失败")
                 }
             }
         }

@@ -3381,6 +3381,16 @@ private fun AiSettingsTab(
                     store.updateAiAssistantProfile { it.copy(allowWorkspaceFilesTool = checked) }
                 },
             )
+            SettingsGroupDivider()
+            SettingsSwitchRow(
+                title = "工作区终端执行（Bash）",
+                summary = "允许 AI 助手在隔离工作区内使用专属 Bash 终端执行或组合执行命令（如 python3 / node / jq / ffmpeg）",
+                icon = MiuixIcons.Tune,
+                checked = assistantProfile.allowWorkspaceShellTool,
+                onCheckedChange = { checked ->
+                    store.updateAiAssistantProfile { it.copy(allowWorkspaceShellTool = checked) }
+                },
+            )
             Text(
                 text = "更多个性化设置（头像、人设提示词、定时早晚报与隐私排除会话）可在 AI 助手窗口右侧面板中配置。",
                 fontSize = 11.sp,

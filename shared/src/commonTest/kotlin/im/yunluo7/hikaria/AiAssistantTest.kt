@@ -569,4 +569,48 @@ class AiAssistantTest {
         assertEquals(1, turns[0].images.size)
         assertEquals(sampleB64, turns[0].images[0].base64Data)
     }
+
+    @Test
+    fun terminalPermissionAndStateCodecRoundTripsCleanly() {
+        val profile = AiAssistantProfile(allowWorkspaceShellTool = false)
+        val decodedProfile = AiAssistantCodec.decodeProfile(AiAssistantCodec.encodeProfile(profile))
+        assertNotNull(decodedProfile)
+        assertFalse(decodedProfile!!.allowWorkspaceShellTool)
+
+        val stateJson = JSONObject(
+            """
+            {
+              "assistantId": "primary",
+              "shell": "bash",
+              "availableTools": ["bash", "python3", "jq", "ffmpeg"],
+              "running": false,
+              "records": [
+                {
+                  "id": "term_1",
+                  "assistantId": "primary",
+                  "command": "ls -la && echo ok",
+                  "cwd": "",
+                  "shell": "bash",
+                  "source": "assistant",
+                  "status": "done",
+                  "exitCode": 0,
+                  "stdout": "ok\n",
+                  "stderr": "",
+                  "truncated": false,
+                  "startedAt": 1000,
+                  "finishedAt": 1042,
+                  "durationMs": 42
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        val decodedState = AiAssistantCodec.decodeTerminalState(stateJson)
+        assertEquals("bash", decodedState.shell)
+        assertEquals(listOf("bash", "python3", "jq", "ffmpeg"), decodedState.availableTools)
+        assertEquals(1, decodedState.records.size)
+        assertEquals(0, decodedState.records[0].exitCode)
+        assertEquals("ok\n", decodedState.records[0].stdout)
+        assertEquals(42L, decodedState.records[0].durationMs)
+    }
 }

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -123,6 +125,8 @@ fun WindowScope.DesktopAiAssistantSidePanel(
     var privacyFilter by remember { mutableStateOf("") }
     var showWorkspaceFiles by remember { mutableStateOf(false) }
     var confirmClearWorkspace by remember { mutableStateOf(false) }
+    var showWorkspaceTerminal by remember { mutableStateOf(false) }
+    var terminalCmdDraft by remember { mutableStateOf("") }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var editingBriefingTask by remember { mutableStateOf<AiBriefingTask?>(null) }
     var showCreateBriefingDialog by remember { mutableStateOf(false) }
@@ -130,6 +134,11 @@ fun WindowScope.DesktopAiAssistantSidePanel(
     LaunchedEffect(store.supportsBridgeAiWorkspace, showWorkspaceFiles) {
         if (store.supportsBridgeAiWorkspace && (showWorkspaceFiles || store.aiWorkspaceSummary == null)) {
             store.refreshAiWorkspace(silent = true)
+        }
+    }
+    LaunchedEffect(store.supportsBridgeAiWorkspaceTerminal, showWorkspaceTerminal) {
+        if (store.supportsBridgeAiWorkspaceTerminal && (showWorkspaceTerminal || store.aiWorkspaceTerminalState == null)) {
+            store.refreshAiWorkspaceTerminal(silent = true)
         }
     }
 
@@ -897,6 +906,9 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                 AiPermissionRow("工作区文件读写（隔离沙盒）", profile.allowWorkspaceFilesTool) { v ->
                     store.updateAiAssistantProfile { it.copy(allowWorkspaceFilesTool = v) }
                 }
+                AiPermissionRow("工作区终端执行（Bash）", profile.allowWorkspaceShellTool) { v ->
+                    store.updateAiAssistantProfile { it.copy(allowWorkspaceShellTool = v) }
+                }
 
                 Row(
                     modifier = Modifier
@@ -1150,6 +1162,192 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                                         }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5.6 隔离工作区 Bash 终端
+            val termState = store.aiWorkspaceTerminalState
+            val termRecords = termState?.records.orEmpty()
+            AiSideCard(
+                title = "工作区终端 (Bash)",
+                trailing = when {
+                    !store.supportsBridgeAiWorkspaceTerminal -> "需升级"
+                    termState?.running == true -> "运行中…"
+                    showWorkspaceTerminal -> "收起"
+                    else -> "展开 (${termRecords.size})"
+                },
+                onHeaderClick = {
+                    if (store.supportsBridgeAiWorkspaceTerminal) {
+                        showWorkspaceTerminal = !showWorkspaceTerminal
+                        if (showWorkspaceTerminal) store.refreshAiWorkspaceTerminal(silent = true)
+                    }
+                },
+            ) {
+                if (!store.supportsBridgeAiWorkspaceTerminal) {
+                    Text(
+                        text = "连接最新版 Bifröst 后启用：AI 助手可在隔离工作区内使用专属 Bash 终端组合执行命令与脚本。",
+                        fontSize = 10.5.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                } else {
+                    val shellLabel = termState?.shell?.ifBlank { "bash" } ?: "bash"
+                    val toolsSummary = termState?.availableTools?.take(8)?.joinToString(" · ").orEmpty()
+                    Text(
+                        text = if (toolsSummary.isNotEmpty()) {
+                            "Shell: $shellLabel · 可用：$toolsSummary"
+                        } else {
+                            "Shell: $shellLabel · 工作目录隔离于助手沙盒工作区"
+                        },
+                        fontSize = 10.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AiChoiceTag(
+                            text = if (showWorkspaceTerminal) "收起终端" else "打开终端",
+                            selected = showWorkspaceTerminal,
+                            onClick = {
+                                showWorkspaceTerminal = !showWorkspaceTerminal
+                                if (showWorkspaceTerminal) store.refreshAiWorkspaceTerminal(silent = true)
+                            },
+                        )
+                        if (termState?.running == true) {
+                            AiChoiceTag(
+                                text = "中止运行",
+                                selected = true,
+                                onClick = { store.killAiWorkspaceTerminalCommand() },
+                            )
+                        }
+                        if (termRecords.isNotEmpty()) {
+                            AiChoiceTag(
+                                text = "清空记录",
+                                selected = false,
+                                onClick = { store.clearAiWorkspaceTerminalHistory() },
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = showWorkspaceTerminal) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val termScroll = rememberScrollState()
+                            LaunchedEffect(termRecords.size, termRecords.lastOrNull()?.status) {
+                                termScroll.scrollTo(termScroll.maxValue)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 96.dp, max = 230.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Color(0xFF0D1117))
+                                    .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(9.dp))
+                                    .verticalScroll(termScroll)
+                                    .padding(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (termRecords.isEmpty()) {
+                                    Text(
+                                        text = "$ 终端就绪。可直接让 AI 在聊天中用 bash 执行任务，或在下方输入命令测试。",
+                                        fontSize = 10.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Color(0xFF8B949E),
+                                    )
+                                } else {
+                                    SelectionContainer {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            termRecords.takeLast(20).forEach { rec ->
+                                                val statusColor = when (rec.status) {
+                                                    "done" -> Color(0xFF3FB950)
+                                                    "running" -> Color(0xFF38BDF8)
+                                                    else -> Color(0xFFF85149)
+                                                }
+                                                val statusText = when (rec.status) {
+                                                    "running" -> "运行中…"
+                                                    "timeout" -> "超时"
+                                                    "killed" -> "已中止"
+                                                    else -> "exit ${rec.exitCode ?: -1}"
+                                                }
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = if (rec.source == "user") "我" else "AI",
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = if (rec.source == "user") Color(0xFF7DD3FC) else Color(0xFFC4B5FD),
+                                                        )
+                                                        Text(
+                                                            text = "$ ${rec.command}",
+                                                            fontSize = 10.5.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = Color(0xFFE6EDF3),
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        Text(
+                                                            text = if (rec.durationMs > 0L) "$statusText · ${rec.durationMs}ms" else statusText,
+                                                            fontSize = 9.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = statusColor,
+                                                        )
+                                                    }
+                                                    if (rec.stdout.isNotBlank()) {
+                                                        Text(
+                                                            text = rec.stdout.trimEnd().take(1600),
+                                                            fontSize = 10.sp,
+                                                            lineHeight = 14.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = Color(0xFFC9D1D9),
+                                                        )
+                                                    }
+                                                    if (rec.stderr.isNotBlank()) {
+                                                        Text(
+                                                            text = rec.stderr.trimEnd().take(1000),
+                                                            fontSize = 10.sp,
+                                                            lineHeight = 14.sp,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            color = Color(0xFFFF7B72),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                DesktopCompactTextField(
+                                    value = terminalCmdDraft,
+                                    onValueChange = { terminalCmdDraft = it },
+                                    placeholder = "$ 输入 bash 命令…",
+                                    modifier = Modifier.weight(1f),
+                                )
+                                AiSmallActionPill(
+                                    text = if (termState?.running == true) "运行中" else "运行",
+                                    accent = terminalCmdDraft.isNotBlank() && termState?.running != true,
+                                    onClick = {
+                                        val cmd = terminalCmdDraft.trim()
+                                        if (cmd.isNotEmpty() && termState?.running != true) {
+                                            terminalCmdDraft = ""
+                                            store.execAiWorkspaceTerminalCommand(cmd)
+                                        }
+                                    },
+                                )
                             }
                         }
                     }

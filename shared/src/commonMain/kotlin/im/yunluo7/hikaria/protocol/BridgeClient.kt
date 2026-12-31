@@ -12,6 +12,8 @@ import im.yunluo7.hikaria.ai.AiAssistantRuntimeNotification
 import im.yunluo7.hikaria.ai.AiAssistantRuntimeStateSnapshot
 import im.yunluo7.hikaria.ai.AiAssistantSyncEvent
 import im.yunluo7.hikaria.ai.AiAssistantSyncSnapshot
+import im.yunluo7.hikaria.ai.AiTerminalCommandRecord
+import im.yunluo7.hikaria.ai.AiTerminalState
 import im.yunluo7.hikaria.ai.AiWorkspaceSummary
 import im.yunluo7.hikaria.ai.AiWorkspaceUpdateEvent
 import im.yunluo7.hikaria.ai.AiBriefingClaimResult
@@ -222,6 +224,8 @@ interface BridgeCallbacks {
     fun onAiRuntimeCapabilityChanged(supported: Boolean) = Unit
     fun onAiWorkspaceCapabilityChanged(supported: Boolean) = Unit
     fun onAiWorkspaceUpdated(event: AiWorkspaceUpdateEvent) = Unit
+    fun onAiWorkspaceTerminalCapabilityChanged(supported: Boolean) = Unit
+    fun onAiWorkspaceTerminalUpdated(state: AiTerminalState) = Unit
     fun onAiConfigUpdated(config: AiConfig) = Unit
     fun onAiAssistantRuntimeStateUpdated(state: AiAssistantRuntimeStateSnapshot) = Unit
     fun onAiAssistantNotificationReceived(notification: AiAssistantRuntimeNotification) = Unit
@@ -410,6 +414,9 @@ class BridgeClient(
     private var aiWorkspace: Boolean = false
 
     @Volatile
+    private var aiWorkspaceTerminal: Boolean = false
+
+    @Volatile
     private var supportsNotifyMode: Boolean = false
 
     @Volatile
@@ -454,6 +461,7 @@ class BridgeClient(
     val supportsAiAssistantSync: Boolean get() = aiAssistantSync && isConnected
     val supportsAiRuntime: Boolean get() = aiRuntime && isConnected
     val supportsAiWorkspace: Boolean get() = aiWorkspace && isConnected
+    val supportsAiWorkspaceTerminal: Boolean get() = aiWorkspaceTerminal && isConnected
     val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
     val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
     val supportsMessageReactionUsersCapability: Boolean get() = supportsMessageReactionUsers && isConnected
@@ -642,6 +650,7 @@ class BridgeClient(
         aiAssistantSync = false
         aiRuntime = false
         aiWorkspace = false
+        aiWorkspaceTerminal = false
         supportsNotifyMode = false
         supportsNotificationSync = false
         supportsHistorySyncProgress = false
@@ -726,6 +735,7 @@ class BridgeClient(
             val nextAiAssistantSync = cap?.optBoolean("aiAssistantSync", false) == true
             val nextAiRuntime = cap?.optBoolean("aiRuntime", false) == true
             val nextAiWorkspace = cap?.optBoolean("aiWorkspace", false) == true
+            val nextAiWorkspaceTerminal = cap?.optBoolean("aiWorkspaceTerminal", false) == true
             val nextNotifyMode = cap?.optBoolean("notifyMode", false) == true
             val nextNotificationSync = cap?.optBoolean("syncNotificationSettings", false) == true
             val nextHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
@@ -758,6 +768,7 @@ class BridgeClient(
             aiAssistantSync = nextAiAssistantSync
             aiRuntime = nextAiRuntime
             aiWorkspace = nextAiWorkspace
+            aiWorkspaceTerminal = nextAiWorkspaceTerminal
             supportsNotifyMode = nextNotifyMode
             supportsNotificationSync = nextNotificationSync
             supportsHistorySyncProgress = nextHistorySyncProgress
@@ -775,6 +786,7 @@ class BridgeClient(
                 callbacks.onAiAssistantSyncCapabilityChanged(nextAiAssistantSync)
                 callbacks.onAiRuntimeCapabilityChanged(nextAiRuntime)
                 callbacks.onAiWorkspaceCapabilityChanged(nextAiWorkspace)
+                callbacks.onAiWorkspaceTerminalCapabilityChanged(nextAiWorkspaceTerminal)
                 callbacks.onNotificationCapabilitiesChanged(nextNotifyMode, nextNotificationSync)
                 callbacks.onHistorySyncCapabilityChanged(nextHistorySyncProgress)
                 callbacks.onVoiceCallCapabilityChanged(nextVoiceCall)
@@ -1128,6 +1140,14 @@ class BridgeClient(
                         updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
                     ),
                 )
+            }
+        }
+
+        s.on("aiWorkspaceTerminalUpdated") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                callbacks.onAiWorkspaceTerminalUpdated(AiAssistantCodec.decodeTerminalState(obj))
             }
         }
 
@@ -4515,6 +4535,105 @@ class BridgeClient(
             "${baseUrl.trimEnd('/')}/${downloadPath.trimStart('/')}"
         }
         return Result.success(fullUrl)
+    }
+
+    suspend fun getAiWorkspaceTerminalHistory(
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+    ): Result<AiTerminalState> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiWorkspaceTerminal) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持工作区终端"))
+        val payload = JSONObject().apply {
+            put("assistantId", assistantId.ifBlank { AiAssistantIds.PRIMARY_ASSISTANT_ID })
+        }
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiWorkspaceTerminalHistory",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取终端历史超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "拉取终端历史失败")))
+        }
+        return Result.success(AiAssistantCodec.decodeTerminalState(obj))
+    }
+
+    suspend fun execAiWorkspaceTerminalCommand(
+        command: String,
+        cwd: String = "",
+        timeoutSec: Int = 20,
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+    ): Result<AiTerminalCommandRecord> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiWorkspaceTerminal) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持工作区终端"))
+        val payload = JSONObject().apply {
+            put("assistantId", assistantId.ifBlank { AiAssistantIds.PRIMARY_ASSISTANT_ID })
+            put("command", command)
+            if (cwd.isNotBlank()) put("cwd", cwd)
+            put("timeoutSec", timeoutSec.coerceIn(1, 60))
+        }
+        val obj = withTimeoutOrNull((timeoutSec.coerceIn(1, 60) + 10) * 1000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiWorkspaceTerminalExec",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("终端命令请求超时"))
+        val rec = AiAssistantCodec.decodeTerminalCommandRecord(obj.optJSONObject("record"))
+        if (rec != null) {
+            return Result.success(rec)
+        }
+        return Result.failure(IllegalStateException(obj.optString("error", "执行命令失败")))
+    }
+
+    suspend fun killAiWorkspaceTerminalCommand(
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+    ): Result<Boolean> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiWorkspaceTerminal) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持工作区终端"))
+        val payload = JSONObject().apply {
+            put("assistantId", assistantId.ifBlank { AiAssistantIds.PRIMARY_ASSISTANT_ID })
+        }
+        val obj = withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiWorkspaceTerminalKill",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("中止命令超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "中止命令失败")))
+        }
+        return Result.success(obj.optBoolean("killed", false))
+    }
+
+    suspend fun clearAiWorkspaceTerminalHistory(
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+    ): Result<AiTerminalState> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiWorkspaceTerminal) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持工作区终端"))
+        val payload = JSONObject().apply {
+            put("assistantId", assistantId.ifBlank { AiAssistantIds.PRIMARY_ASSISTANT_ID })
+        }
+        val obj = withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiWorkspaceTerminalClear",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("清空终端记录超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "清空终端记录失败")))
+        }
+        return Result.success(AiAssistantCodec.decodeTerminalState(obj))
     }
 
     suspend fun regenerateAiAssistantRuntimeReply(messageId: String): Result<Unit> {
