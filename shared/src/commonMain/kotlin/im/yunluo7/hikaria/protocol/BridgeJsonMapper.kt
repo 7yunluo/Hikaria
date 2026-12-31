@@ -1913,7 +1913,72 @@ object BridgeJsonMapper {
         return decoded.trim()
     }
 
-    fun extractNtPicParams(url: String, defaultAppId: String = "1407"): NtPicUrlParams? {
+    fun isNtImageAppId(appid: String?): Boolean = appid == "1406" || appid == "1407"
+
+    fun isNtVideoAppId(appid: String?): Boolean = appid == "1413" || appid == "1415"
+
+    fun isNtMultimediaDownloadUrl(url: String): Boolean {
+        val clean = url.trim()
+        if (clean.length < 30) return false
+        return clean.startsWith("https://multimedia.nt.qq.com.cn/download", ignoreCase = true) ||
+            clean.startsWith("http://multimedia.nt.qq.com.cn/download", ignoreCase = true) ||
+            clean.startsWith("https://gchat.qpic.cn/download", ignoreCase = true) ||
+            clean.startsWith("http://gchat.qpic.cn/download", ignoreCase = true) ||
+            clean.startsWith("https://c2cpicdw.qpic.cn/download", ignoreCase = true) ||
+            clean.startsWith("http://c2cpicdw.qpic.cn/download", ignoreCase = true)
+    }
+
+    fun extractNtAppId(url: String): String? {
+        val clean = url.trim()
+        if (!isNtMultimediaDownloadUrl(clean)) return null
+        val qIdx = clean.indexOf('?')
+        if (qIdx < 0 || qIdx + 1 >= clean.length) return null
+        val hashIdx = clean.indexOf('#', qIdx + 1)
+        val queryEnd = if (hashIdx >= 0) hashIdx else clean.length
+        var cursor = qIdx + 1
+        while (cursor < queryEnd) {
+            val amp = clean.indexOf('&', cursor)
+            val pairEnd = if (amp in 0 until queryEnd) amp else queryEnd
+            val eq = clean.indexOf('=', cursor)
+            if (eq in (cursor + 1) until pairEnd &&
+                eq - cursor == 5 &&
+                clean.regionMatches(cursor, "appid", 0, 5, ignoreCase = true)
+            ) {
+                val decoded = decodeQueryParamValue(clean.substring(eq + 1, pairEnd))
+                if (decoded.isNotEmpty()) return decoded
+            }
+            cursor = pairEnd + 1
+        }
+        return null
+    }
+
+    fun hasNtRkey(url: String): Boolean {
+        val clean = url.trim()
+        val qIdx = clean.indexOf('?')
+        if (qIdx < 0 || qIdx + 1 >= clean.length) return false
+        val hashIdx = clean.indexOf('#', qIdx + 1)
+        val queryEnd = if (hashIdx >= 0) hashIdx else clean.length
+        var cursor = qIdx + 1
+        while (cursor < queryEnd) {
+            val amp = clean.indexOf('&', cursor)
+            val pairEnd = if (amp in 0 until queryEnd) amp else queryEnd
+            val eq = clean.indexOf('=', cursor)
+            if (eq in (cursor + 1) until pairEnd &&
+                eq - cursor == 4 &&
+                clean.regionMatches(cursor, "rkey", 0, 4, ignoreCase = true)
+            ) {
+                val decoded = decodeQueryParamValue(clean.substring(eq + 1, pairEnd))
+                if (decoded.isNotEmpty()) return true
+            }
+            cursor = pairEnd + 1
+        }
+        return false
+    }
+
+    fun isMissingNtDownloadRkey(url: String): Boolean =
+        isNtMultimediaDownloadUrl(url) && !hasNtRkey(url)
+
+    fun extractNtDownloadParams(url: String, defaultAppId: String = "1407"): NtPicUrlParams? {
         val clean = url.trim()
         if (clean.length < 30) return null
         val isNtDownload = clean.startsWith("https://multimedia.nt.qq.com.cn/download", ignoreCase = true) ||
@@ -1948,6 +2013,11 @@ object BridgeJsonMapper {
         val resolvedFileId = fileId?.takeIf { it.isNotBlank() } ?: return null
         val resolvedAppId = appId?.takeIf { it.isNotBlank() } ?: defaultAppId.ifBlank { "1407" }
         return NtPicUrlParams(fileId = resolvedFileId, appid = resolvedAppId)
+    }
+
+    fun extractNtPicParams(url: String, defaultAppId: String = "1407"): NtPicUrlParams? {
+        val params = extractNtDownloadParams(url, defaultAppId = defaultAppId) ?: return null
+        return if (isNtImageAppId(params.appid)) params else null
     }
 
     fun extractNtFileId(url: String): String? {

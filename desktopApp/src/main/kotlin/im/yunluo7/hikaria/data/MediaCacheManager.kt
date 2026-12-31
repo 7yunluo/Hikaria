@@ -751,7 +751,10 @@ class MediaCacheManager(
         }
         return try {
             val fresh = refresher(fileId, appid)?.trim()?.takeIf {
-                it.isNotBlank() && it != "error" && it != "null"
+                it.isNotBlank() &&
+                    it != "error" &&
+                    it != "null" &&
+                    !BridgeJsonMapper.isMissingNtDownloadRkey(it)
             }
             if (fresh != null) {
                 if (resolvedNtUrlCache.size > 200) {
@@ -779,6 +782,7 @@ class MediaCacheManager(
         suggestedName: String? = null,
         mimeType: String = "",
         preferThumbnail: Boolean = false,
+        refreshUrlOnFailure: (suspend (failedUrl: String, error: Throwable) -> String?)? = null,
         onProgress: ((Float) -> Unit)? = null,
     ): Result<File> {
         val existing = getCachedFile(cacheKey, touchAccess = true)
@@ -820,9 +824,12 @@ class MediaCacheManager(
             loadOriginalByDefault = false,
         )
         val defaultAppId = if (roomId > 0L) "1406" else "1407"
+        val isImageCategory = category == MediaCacheCategory.PHOTOS ||
+            category == MediaCacheCategory.STICKERS ||
+            category == MediaCacheCategory.AVATARS
         if (!useThumb) {
-            val initialUrl = lookupFreshNtUrl(url, roomId)
-            val originalUrl = if (QqImageUrlPolicy.supportsThumbnailVariant(initialUrl)) {
+            val initialUrl = if (isImageCategory) lookupFreshNtUrl(url, roomId) else url
+            val originalUrl = if (isImageCategory && QqImageUrlPolicy.supportsThumbnailVariant(initialUrl)) {
                 QqImageUrlPolicy.toOriginalUrl(initialUrl)
             } else {
                 initialUrl
@@ -861,7 +868,7 @@ class MediaCacheManager(
                             listeners = listeners,
                         )
                     }
-                    if (result.isFailure && ntPicUrlRefresher != null) {
+                    if (result.isFailure && isImageCategory && ntPicUrlRefresher != null) {
                         val ntParams = BridgeJsonMapper.extractNtPicParams(initialUrl, defaultAppId = defaultAppId)
                             ?: BridgeJsonMapper.extractNtPicParams(url, defaultAppId = defaultAppId)
                         if (ntParams != null) {
@@ -889,6 +896,37 @@ class MediaCacheManager(
                         }
                     } else if (result.isSuccess && originalUrl != url) {
                         onMediaUrlRefreshed?.invoke(roomId, messageId, url, originalUrl)
+                    }
+                    if (result.isFailure && refreshUrlOnFailure != null) {
+                        val failedErr = result.exceptionOrNull()
+                        if (failedErr != null) {
+                            val freshUrl = runCatching { refreshUrlOnFailure(initialUrl, failedErr) }
+                                .getOrNull()
+                                ?.trim()
+                                ?.takeIf {
+                                    it.isNotBlank() &&
+                                        it != "error" &&
+                                        it != "null" &&
+                                        it != initialUrl &&
+                                        it != url &&
+                                        !BridgeJsonMapper.isMissingNtDownloadRkey(it)
+                                }
+                            if (freshUrl != null) {
+                                result = executeDownload(
+                                    cacheKey = cacheKey,
+                                    roomId = roomId,
+                                    messageId = messageId,
+                                    category = category,
+                                    url = freshUrl,
+                                    suggestedName = suggestedName,
+                                    mimeType = mimeType,
+                                    listeners = listeners,
+                                )
+                                if (result.isSuccess) {
+                                    onMediaUrlRefreshed?.invoke(roomId, messageId, url, freshUrl)
+                                }
+                            }
+                        }
                     }
                     result
                 } finally {
@@ -1218,6 +1256,9 @@ class MediaCacheManager(
                 .orEmpty()
             if (isImageCategory && isLikelyInvalidImageContentType(headerMime)) {
                 throw IOException("非图片响应 ($headerMime)")
+            }
+            if (category == MediaCacheCategory.VIDEOS && isLikelyInvalidImageContentType(headerMime)) {
+                throw IOException("非视频响应 ($headerMime)")
             }
             val effectiveMime = mimeType.takeIf { it.isNotBlank() && it != "application/octet-stream" }
                 ?: headerMime.ifBlank { mimeType.ifBlank { "application/octet-stream" } }

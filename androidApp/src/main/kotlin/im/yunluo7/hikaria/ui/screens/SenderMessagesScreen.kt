@@ -1159,6 +1159,15 @@ internal fun SenderMessagesSubScreen(
                 file = videoFile,
                 mediaCache = store.mediaCache,
                 onRefreshUrl = { store.renewMessage(effRoomId, videoMsg) },
+                onResolveFreshUrl = { failedUrl ->
+                    store.refreshRemoteMediaUrl(
+                        roomId = effRoomId,
+                        messageId = videoMsg.id,
+                        file = videoFile,
+                        previousUrl = failedUrl,
+                        persistToMessage = false,
+                    )
+                },
                 onForward = { forwardMessage = buildVideoForwardMessage(videoMsg, videoFile, videoUrl) },
                 onDismiss = { activeVideo = null },
             )

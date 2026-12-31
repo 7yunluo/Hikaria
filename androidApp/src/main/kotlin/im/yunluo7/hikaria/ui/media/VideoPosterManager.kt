@@ -211,6 +211,7 @@ object VideoPosterManager {
         file: MessageFile,
         mediaCache: MediaCacheManager?,
         resolveRemoteUrl: (suspend () -> String?)? = null,
+        resolveFreshUrl: (suspend (failedUrl: String) -> String?)? = null,
     ): VideoPosterMeta? {
         val videoKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
         val diskOrMem = withContext(Dispatchers.IO) {
@@ -319,7 +320,8 @@ object VideoPosterManager {
 
                 // 3) Remote HTTP URL probe (throttled + bounded timeout)
                 val targetUrl = rawUrl.takeIf {
-                    it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                    (it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)) &&
+                        !im.yunluo7.hikaria.protocol.BridgeJsonMapper.isMissingNtDownloadRkey(it)
                 } ?: resolveRemoteUrl?.invoke()?.trim()?.takeIf {
                     it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
                 }
@@ -329,9 +331,27 @@ object VideoPosterManager {
                     return@withContext null
                 }
 
-                val extracted = remoteSemaphore.withPermit {
+                var effectiveRemoteUrl = targetUrl
+                var extracted = remoteSemaphore.withPermit {
                     withTimeoutOrNull(REMOTE_PROBE_TIMEOUT_MS) {
                         probeFromRemoteUrl(targetUrl)
+                    }
+                }
+                if (extracted == null && resolveFreshUrl != null) {
+                    val freshUrl = runCatching { resolveFreshUrl(targetUrl) }
+                        .getOrNull()
+                        ?.trim()
+                        ?.takeIf {
+                            (it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)) &&
+                                it != targetUrl
+                        }
+                    if (freshUrl != null) {
+                        effectiveRemoteUrl = freshUrl
+                        extracted = remoteSemaphore.withPermit {
+                            withTimeoutOrNull(REMOTE_PROBE_TIMEOUT_MS) {
+                                probeFromRemoteUrl(freshUrl)
+                            }
+                        }
                     }
                 }
                 if (extracted == null) {
@@ -363,7 +383,7 @@ object VideoPosterManager {
                 if (extracted.width > 0 && extracted.height > 0) {
                     MediaVisualMetaCache.put(
                         cacheKey = videoKey,
-                        url = file.url.ifBlank { targetUrl },
+                        url = effectiveRemoteUrl.ifBlank { file.url },
                         meta = DecodedMediaMeta(
                             width = extracted.width,
                             height = extracted.height,

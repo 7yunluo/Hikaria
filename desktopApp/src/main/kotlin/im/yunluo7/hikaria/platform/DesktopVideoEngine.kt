@@ -885,6 +885,7 @@ object DesktopVideoPosterManager {
         file: MessageFile,
         localFileOverride: File? = null,
         resolveUrl: (suspend () -> String?)? = null,
+        resolveFreshUrl: (suspend (failedUrl: String) -> String?)? = null,
     ): DesktopVideoPosterResult? {
         val videoKey = if (localFileOverride != null) {
             MediaCacheKey.forUrl(localFileOverride.toURI().toString())
@@ -948,8 +949,9 @@ object DesktopVideoPosterManager {
                     localVideo.absolutePath
                 } else {
                     val candidateUrl = file.url.takeIf {
-                        it.startsWith("http://", ignoreCase = true) ||
-                            it.startsWith("https://", ignoreCase = true)
+                        (it.startsWith("http://", ignoreCase = true) ||
+                            it.startsWith("https://", ignoreCase = true)) &&
+                            !im.yunluo7.hikaria.protocol.BridgeJsonMapper.isMissingNtDownloadRkey(it)
                     } ?: resolveUrl?.invoke()
                     candidateUrl?.takeIf { it.isNotBlank() }
                 } ?: return@withContext null
@@ -957,11 +959,11 @@ object DesktopVideoPosterManager {
                 val isRemote = source.startsWith("http://", ignoreCase = true) ||
                     source.startsWith("https://", ignoreCase = true)
 
-                suspend fun runExtract(): DesktopVideoPosterResult? {
+                suspend fun runExtract(targetSource: String): DesktopVideoPosterResult? {
                     val tempFile = File.createTempFile("hikaria_vposter_", ".jpg")
                     try {
-                        val info = DesktopVideoEngine.probeVideo(source)
-                        val ok = DesktopVideoEngine.extractPosterJpeg(source, tempFile, maxEdge = 720)
+                        val info = DesktopVideoEngine.probeVideo(targetSource)
+                        val ok = DesktopVideoEngine.extractPosterJpeg(targetSource, tempFile, maxEdge = 720)
                         if (!ok) return null
                         val persisted = if (mediaCache != null) {
                             mediaCache.putFile(
@@ -985,7 +987,7 @@ object DesktopVideoPosterManager {
                         val dur = info?.durationMs ?: 0L
                         MediaVisualMetaCache.put(
                             cacheKey = videoKey,
-                            url = file.url,
+                            url = if (isRemote) targetSource else file.url,
                             meta = DecodedMediaMeta(
                                 width = w,
                                 height = h,
@@ -1005,9 +1007,28 @@ object DesktopVideoPosterManager {
                 }
 
                 if (isRemote) {
-                    remoteSemaphore.withPermit { runExtract() }
+                    val first = remoteSemaphore.withPermit { runExtract(source) }
+                    if (first != null) {
+                        first
+                    } else if (resolveFreshUrl != null) {
+                        val freshUrl = runCatching { resolveFreshUrl(source) }
+                            .getOrNull()
+                            ?.trim()
+                            ?.takeIf {
+                                (it.startsWith("http://", ignoreCase = true) ||
+                                    it.startsWith("https://", ignoreCase = true)) &&
+                                    it != source
+                            }
+                        if (freshUrl != null) {
+                            remoteSemaphore.withPermit { runExtract(freshUrl) }
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
                 } else {
-                    runExtract()
+                    runExtract(source)
                 }
             }
             if (result == null) {

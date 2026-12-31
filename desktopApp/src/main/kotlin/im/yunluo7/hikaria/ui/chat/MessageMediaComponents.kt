@@ -4523,6 +4523,15 @@ private fun DesktopChatVideoTile(
                     messageId = message.id,
                     file = file,
                     resolveUrl = { store.resolveVideoPlaybackUrl(message.roomId, message.id, file) },
+                    resolveFreshUrl = { failedUrl ->
+                        store.refreshRemoteMediaUrl(
+                            roomId = message.roomId,
+                            messageId = message.id,
+                            file = file,
+                            previousUrl = failedUrl,
+                            persistToMessage = true,
+                        )
+                    },
                 )
             }
             if (loaded != null) {

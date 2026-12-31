@@ -867,9 +867,18 @@ fun ForwardMessagesDialog(
                 file = videoFile,
                 mediaCache = store.mediaCache,
                 onRefreshUrl = {
-                    if (videoMsg.roomId > 0L) {
+                    if (videoMsg.roomId != 0L) {
                         store.renewMessage(videoMsg.roomId, videoMsg)
                     }
+                },
+                onResolveFreshUrl = { failedUrl ->
+                    store.refreshRemoteMediaUrl(
+                        roomId = videoMsg.roomId,
+                        messageId = videoMsg.id,
+                        file = videoFile,
+                        previousUrl = failedUrl,
+                        persistToMessage = false,
+                    )
                 },
                 onForward = { forwardMessage = buildVideoForwardMessage(videoMsg, videoFile, videoUrl) },
                 onDismiss = { activeVideo = null },

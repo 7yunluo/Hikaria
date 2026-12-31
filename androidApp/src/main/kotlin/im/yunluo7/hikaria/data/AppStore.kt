@@ -8712,34 +8712,113 @@ class AppStore(
         )
     }
 
-    private suspend fun resolveFreshRemoteAttachmentUrl(
-        msg: Message,
+    suspend fun refreshRemoteMediaUrl(
+        roomId: Long,
+        messageId: String,
         file: MessageFile,
+        previousUrl: String? = null,
+        persistToMessage: Boolean = true,
     ): String? {
+        if (!bridgeClient.isConnected) return null
+        val normalizedPrevious = previousUrl?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            BridgeJsonMapper.resolveBridgeAssetUrl(it, currentBridgeBaseUrl, file.type)
+        }
+        fun acceptCandidate(raw: String?): String? {
+            val resolved = raw?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                BridgeJsonMapper.resolveBridgeAssetUrl(it, currentBridgeBaseUrl, file.type)
+            } ?: return null
+            if (!isHttpAssetUrl(resolved)) return null
+            if (BridgeJsonMapper.isMissingNtDownloadRkey(resolved)) return null
+            return resolved
+        }
+
         val fid = file.fid?.takeIf { it.isNotBlank() }
-        val canByMsgId = msg.id.isNotBlank() && !msg.id.startsWith("pending-")
-        return if (file.isVideo) {
-            (if (canByMsgId) bridgeClient.fetchMsgNewUrl(msg.id).getOrNull()?.takeIf { isHttpAssetUrl(it) } else null)
-                ?: if (fid != null && !fid.startsWith("protobuf://", ignoreCase = true)) {
-                    when {
-                        msg.roomId < 0L -> bridgeClient.fetchGroupFileUrl(-msg.roomId, fid).getOrNull()
-                        msg.roomId > 0L -> bridgeClient.fetchPrivateFileUrl(fid).getOrNull()
-                        else -> null
-                    }?.takeIf { isHttpAssetUrl(it) }
-                        ?: bridgeClient.fetchNtPicUrl(fid, if (msg.roomId > 0L) "1406" else "1407").getOrNull()
-                            ?.takeIf { isHttpAssetUrl(it) }
+        val canByMsgId = messageId.isNotBlank() && !messageId.startsWith("pending-")
+        var sameUrlFallback: String? = null
+
+        suspend fun pickPreferred(fetch: suspend () -> String?): String? {
+            val candidate = acceptCandidate(fetch()) ?: return null
+            if (normalizedPrevious == null || candidate != normalizedPrevious) {
+                return candidate
+            }
+            if (sameUrlFallback == null) sameUrlFallback = candidate
+            return null
+        }
+
+        val resolved = if (file.isVideo) {
+            (if (canByMsgId) pickPreferred { bridgeClient.fetchMsgNewUrl(messageId).getOrNull() } else null)
+                ?: run {
+                    val ntVideoId = BridgeJsonMapper.extractNtFileId(file.url)
+                        ?: fid?.takeIf { !it.startsWith("protobuf://", ignoreCase = true) }
+                    if (!ntVideoId.isNullOrBlank()) {
+                        val urlAppId = BridgeJsonMapper.extractNtAppId(file.url)
+                        val videoAppId = if (BridgeJsonMapper.isNtVideoAppId(urlAppId)) {
+                            urlAppId!!
+                        } else if (roomId > 0L) {
+                            "1413"
+                        } else {
+                            "1415"
+                        }
+                        pickPreferred { bridgeClient.fetchNtPicUrl(ntVideoId, videoAppId).getOrNull() }
+                    } else {
+                        null
+                    }
+                }
+                ?: if (fid != null && !fid.startsWith("protobuf://", ignoreCase = true) && roomId != 0L) {
+                    pickPreferred {
+                        if (roomId < 0L) {
+                            bridgeClient.fetchGroupFileUrl(-roomId, fid).getOrNull()
+                        } else {
+                            bridgeClient.fetchPrivateFileUrl(fid).getOrNull()
+                        }
+                    }
                 } else {
                     null
                 }
         } else {
-            when {
-                msg.roomId < 0L && fid != null -> bridgeClient.fetchGroupFileUrl(-msg.roomId, fid).getOrNull()
-                msg.roomId > 0L && fid != null -> bridgeClient.fetchPrivateFileUrl(fid).getOrNull()
-                else -> null
-            }?.takeIf { isHttpAssetUrl(it) }
-                ?: if (canByMsgId) bridgeClient.fetchMsgNewUrl(msg.id).getOrNull()?.takeIf { isHttpAssetUrl(it) } else null
+            (if (fid != null && roomId != 0L) {
+                pickPreferred {
+                    if (roomId < 0L) {
+                        bridgeClient.fetchGroupFileUrl(-roomId, fid).getOrNull()
+                    } else {
+                        bridgeClient.fetchPrivateFileUrl(fid).getOrNull()
+                    }
+                }
+            } else {
+                null
+            }) ?: if (canByMsgId) pickPreferred { bridgeClient.fetchMsgNewUrl(messageId).getOrNull() } else null
+        } ?: if (normalizedPrevious == null) sameUrlFallback else null
+
+        if (resolved != null && persistToMessage && roomId != 0L && canByMsgId) {
+            onMain {
+                val roomMsgs = messagesByRoom[roomId]
+                val msgIdx = if (roomMsgs != null) findMessageIndexExact(roomId, roomMsgs, messageId) else -1
+                val fileIdx = roomMsgs?.getOrNull(msgIdx)
+                    ?.files
+                    ?.indexOfFirst { it == file || (file.order != null && it.order == file.order) || (!fid.isNullOrBlank() && it.fid == fid) }
+                    ?.takeIf { it >= 0 }
+                applyRenewedUrlToMessage(roomId, messageId, resolved, fileIdx)
+            }
         }
+        return resolved
     }
+
+    private suspend fun resolveFreshRemoteAttachmentUrl(
+        msg: Message,
+        file: MessageFile,
+    ): String? = refreshRemoteMediaUrl(
+        roomId = msg.roomId,
+        messageId = msg.id,
+        file = file,
+        previousUrl = file.url.takeIf { it.isNotBlank() },
+        persistToMessage = false,
+    ) ?: refreshRemoteMediaUrl(
+        roomId = msg.roomId,
+        messageId = msg.id,
+        file = file,
+        previousUrl = null,
+        persistToMessage = false,
+    )
 
     private fun downloadUrlToTempFile(url: String, fileNameHint: String): Result<File> = runCatching {
         val dir = resolvedPaths?.mediaCacheDir?.let { File(it, "forward_tmp") }
@@ -11310,14 +11389,33 @@ class AppStore(
         file: MessageFile,
         onResolved: (String) -> Unit,
     ) {
-        if (file.url.isNotBlank()) {
-            onResolved(file.url)
+        val initial = BridgeJsonMapper.resolveBridgeAssetUrl(file.url, currentBridgeBaseUrl, file.type)
+        val isUsableDirectUri = isHttpAssetUrl(initial) ||
+            initial.startsWith("file://", ignoreCase = true) ||
+            initial.startsWith("content://", ignoreCase = true)
+        if (isUsableDirectUri && !BridgeJsonMapper.isMissingNtDownloadRkey(initial)) {
+            onResolved(initial)
             return
         }
         val fid = file.fid?.takeIf { it.isNotBlank() }
         val canFallbackByMsgId = messageId.isNotBlank() && !messageId.startsWith("pending-")
         if (bridgeClient.isConnected) {
             ioScope.launch {
+                if (file.isVideo) {
+                    val refreshed = refreshRemoteMediaUrl(
+                        roomId = roomId,
+                        messageId = messageId,
+                        file = file,
+                        previousUrl = null,
+                        persistToMessage = true,
+                    )
+                    if (!refreshed.isNullOrBlank()) {
+                        onMain { onResolved(refreshed) }
+                    } else {
+                        onMain { emitToast("获取视频链接失败") }
+                    }
+                    return@launch
+                }
                 val primaryRes = when {
                     roomId < 0L && fid != null -> bridgeClient.fetchGroupFileUrl(-roomId, fid)
                     roomId > 0L && fid != null -> bridgeClient.fetchPrivateFileUrl(fid)
@@ -11364,7 +11462,7 @@ class AppStore(
             }
             return
         }
-        emitToast("该文件暂无可下载链接")
+        emitToast(if (file.isVideo) "该视频暂无可下载链接" else "该文件暂无可下载链接")
     }
 
     fun renewMessage(roomId: Long, message: Message) {
@@ -11385,15 +11483,19 @@ class AppStore(
         ioScope.launch {
             val defaultAppId = if (roomId > 0L) "1406" else "1407"
             val ntFiles = message.files.mapIndexedNotNull { idx, f ->
-                BridgeJsonMapper.extractNtPicParams(f.url, defaultAppId = defaultAppId)?.let { params ->
-                    idx to params
+                if (!f.isImage) {
+                    null
+                } else {
+                    BridgeJsonMapper.extractNtPicParams(f.url, defaultAppId = defaultAppId)?.let { params ->
+                        idx to params
+                    }
                 }
             }
             if (ntFiles.isNotEmpty()) {
                 var anyNtUpdated = false
                 for ((idx, params) in ntFiles) {
                     val ntUrl = bridgeClient.fetchNtPicUrl(params.fileId, params.appid).getOrNull()
-                    if (!ntUrl.isNullOrBlank()) {
+                    if (!ntUrl.isNullOrBlank() && !BridgeJsonMapper.isMissingNtDownloadRkey(ntUrl)) {
                         anyNtUpdated = true
                         onMain {
                             applyRenewedUrlToMessage(roomId, message.id, ntUrl, idx)
@@ -11401,6 +11503,17 @@ class AppStore(
                     }
                 }
                 if (anyNtUpdated) return@launch
+            }
+            val firstVideo = message.files.firstOrNull { it.isVideo }
+            if (firstVideo != null) {
+                refreshRemoteMediaUrl(
+                    roomId = roomId,
+                    messageId = message.id,
+                    file = firstVideo,
+                    previousUrl = firstVideo.url.takeIf { it.isNotBlank() },
+                    persistToMessage = true,
+                )
+                return@launch
             }
             if (message.files.any { it.url.isBlank() || it.isImage || it.isAudio || it.isVideo || !it.fid.isNullOrBlank() }) {
                 val newUrl = bridgeClient.fetchMsgNewUrl(message.id).getOrNull()
@@ -18021,7 +18134,13 @@ class AppStore(
         }
         val cacheKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
         ioScope.launch {
-            val cached = mediaMgr.getCachedFile(cacheKey, touchAccess = true)
+            val cached = mediaMgr.getCachedFileForMessageFile(
+                roomId = roomId,
+                messageId = messageId,
+                file = file,
+                resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(file.url, currentBridgeBaseUrl, file.type),
+                touchAccess = true,
+            ) ?: mediaMgr.getCachedFile(cacheKey, touchAccess = true)
             if (cached != null) {
                 onMain { onReady(cached, file.type) }
                 return@launch
@@ -18034,6 +18153,8 @@ class AppStore(
                     }
                     fileDownloadProgress = fileDownloadProgress + (cacheKey to 0f)
                     ioScope.launch {
+                        val effectiveFile = if (resolvedUrl != file.url) file.copy(url = resolvedUrl) else file
+                        var refreshedUrl: String? = null
                         val res = mediaMgr.downloadAndCache(
                             cacheKey = cacheKey,
                             roomId = roomId,
@@ -18042,15 +18163,47 @@ class AppStore(
                             url = resolvedUrl,
                             suggestedName = file.name,
                             mimeType = file.type,
+                            refreshUrlOnFailure = { failedUrl, _ ->
+                                refreshRemoteMediaUrl(
+                                    roomId = roomId,
+                                    messageId = messageId,
+                                    file = effectiveFile,
+                                    previousUrl = failedUrl,
+                                    persistToMessage = false,
+                                )?.also { refreshedUrl = it }
+                            },
                             onProgress = { ratio ->
                                 onMain {
                                     updateFileDownloadProgressThrottled(cacheKey, ratio)
                                 }
                             },
                         )
+                        val finalRefreshed = refreshedUrl
+                        if (res.isSuccess && !finalRefreshed.isNullOrBlank()) {
+                            val refreshedKey = MediaCacheKey.forMessageFile(roomId, messageId, effectiveFile.copy(url = finalRefreshed))
+                            if (refreshedKey != cacheKey) {
+                                mediaMgr.aliasCachedEntry(
+                                    fromKey = cacheKey,
+                                    toKey = refreshedKey,
+                                    roomId = roomId,
+                                    messageId = messageId,
+                                    sourceUrl = finalRefreshed,
+                                )
+                            }
+                        }
                         onMain {
                             fileDownloadProgress = fileDownloadProgress - cacheKey
                             res.onSuccess { downloaded ->
+                                if (!finalRefreshed.isNullOrBlank() && roomId != 0L && messageId.isNotBlank() && !messageId.startsWith("pending-")) {
+                                    val roomMsgs = messagesByRoom[roomId]
+                                    val msgIdx = if (roomMsgs != null) findMessageIndexExact(roomId, roomMsgs, messageId) else -1
+                                    val fid = file.fid?.takeIf { it.isNotBlank() }
+                                    val fileIdx = roomMsgs?.getOrNull(msgIdx)
+                                        ?.files
+                                        ?.indexOfFirst { it == file || it == effectiveFile || (file.order != null && it.order == file.order) || (!fid.isNullOrBlank() && it.fid == fid) }
+                                        ?.takeIf { it >= 0 }
+                                    applyRenewedUrlToMessage(roomId, messageId, finalRefreshed, fileIdx)
+                                }
                                 cacheRevision += 1
                                 onReady(downloaded, file.type)
                             }.onFailure { err ->

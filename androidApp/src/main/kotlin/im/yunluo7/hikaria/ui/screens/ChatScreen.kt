@@ -6333,6 +6333,15 @@ fun ChatScreen(
                 file = effectiveFile,
                 mediaCache = store.mediaCache,
                 onRefreshUrl = { store.renewMessage(room.roomId, effectiveMsg) },
+                onResolveFreshUrl = { failedUrl ->
+                    store.refreshRemoteMediaUrl(
+                        roomId = room.roomId,
+                        messageId = effectiveMsg.id,
+                        file = effectiveFile,
+                        previousUrl = failedUrl,
+                        persistToMessage = false,
+                    )
+                },
                 onForward = { forwardMessage = buildVideoForwardMessage(effectiveMsg, effectiveFile, effectiveUrl) },
                 onDismiss = { activeVideo = null },
             )

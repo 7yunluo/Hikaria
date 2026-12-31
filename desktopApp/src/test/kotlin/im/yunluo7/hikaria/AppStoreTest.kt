@@ -3824,4 +3824,78 @@ class AppStoreTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun videoDownloadHttp400RefreshesExpiredUrlAndSkipsNtPicRefresher() = runBlocking {
+        val tempRoot = Files.createTempDirectory("hikaria_desktop_vid_400_retry_").toFile()
+        val dbFile = File(tempRoot, "cache.db")
+        val mediaDir = File(tempRoot, "media_cache").apply { mkdirs() }
+        val payload = ByteArray(2048) { ((it * 29 + 7) and 0xFF).toByte() }
+
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val requestedPaths = java.util.Collections.synchronizedList(mutableListOf<String>())
+        server.createContext("/download") { exchange ->
+            val query = exchange.requestURI.rawQuery.orEmpty()
+            requestedPaths.add(query)
+            if (query.contains("rkey=FRESH_VIDEO_RKEY")) {
+                exchange.responseHeaders.add("Content-Type", "video/mp4")
+                exchange.sendResponseHeaders(200, payload.size.toLong())
+                exchange.responseBody.use { it.write(payload) }
+            } else {
+                exchange.sendResponseHeaders(400, -1)
+                exchange.close()
+            }
+        }
+        server.start()
+
+        val db = LocalCacheStore(dbFile)
+        val media = MediaCacheManager(mediaDir, db)
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}/download"
+            val expiredUrl = "$baseUrl?appid=1415&fileid=VID_400_TEST&rkey=EXPIRED_VIDEO_RKEY"
+            val freshUrl = "$baseUrl?appid=1415&fileid=VID_400_TEST&rkey=FRESH_VIDEO_RKEY"
+
+            var ntPicRefresherCalls = 0
+            media.ntPicUrlRefresher = { _, _ ->
+                ntPicRefresherCalls += 1
+                freshUrl
+            }
+            var refreshedCallbackTarget: String? = null
+            media.onMediaUrlRefreshed = { _, _, _, newUrl ->
+                refreshedCallbackTarget = newUrl
+            }
+
+            var refreshInvocations = 0
+            var seenFailedErrMsg: String? = null
+            val result = media.downloadAndCache(
+                cacheKey = "msg:-3001:vid-400:ord_0",
+                roomId = -3001L,
+                messageId = "vid-400",
+                category = MediaCacheCategory.VIDEOS,
+                url = expiredUrl,
+                suggestedName = "clip.mp4",
+                mimeType = "video/mp4",
+                refreshUrlOnFailure = { failedUrl, err ->
+                    refreshInvocations += 1
+                    seenFailedErrMsg = err.message
+                    assertEquals(expiredUrl, failedUrl)
+                    freshUrl
+                },
+            )
+
+            assertTrue("Expected retry with refreshed video URL to succeed, got: ${result.exceptionOrNull()}", result.isSuccess)
+            assertTrue(result.getOrThrow().readBytes().contentEquals(payload))
+            assertEquals("ntPicUrlRefresher must not run for video downloads", 0, ntPicRefresherCalls)
+            assertEquals(1, refreshInvocations)
+            assertTrue(seenFailedErrMsg.orEmpty().contains("HTTP 400"))
+            assertEquals(freshUrl, refreshedCallbackTarget)
+            assertEquals(2, requestedPaths.size)
+            assertFalse("Video download must not append spec=0", requestedPaths[0].contains("spec=0"))
+        } finally {
+            server.stop(0)
+            media.close()
+            db.close()
+            tempRoot.deleteRecursively()
+        }
+    }
 }

@@ -146,6 +146,18 @@ fun VideoViewerDialog(
     var isDismissing by remember { mutableStateOf(false) }
     var reloadNonce by remember { mutableIntStateOf(0) }
 
+    val latestFile = remember(target, store.messagesByRoom[target.roomId]) {
+        val roomFiles = store.messagesByRoom[target.roomId]
+            ?.firstOrNull { it.id == target.messageId }
+            ?.files
+            .orEmpty()
+        roomFiles.firstOrNull { it == target.file }
+            ?: target.file.order?.let { ord -> roomFiles.firstOrNull { it.order == ord } }
+            ?: target.file.fid?.takeIf { it.isNotBlank() }?.let { fid -> roomFiles.firstOrNull { it.fid == fid } }
+            ?: roomFiles.singleOrNull { it.isVideo }
+            ?: target.file
+    }
+
     var localVideoFile by remember(target, reloadNonce) {
         mutableStateOf<File?>(null)
     }
@@ -193,9 +205,18 @@ fun VideoViewerDialog(
             mediaCache = mediaCache,
             roomId = target.roomId,
             messageId = target.messageId,
-            file = target.file,
+            file = latestFile,
             localFileOverride = localVideoFile ?: target.localFileOverride,
-            resolveUrl = { store.resolveVideoPlaybackUrl(target.roomId, target.messageId, target.file) },
+            resolveUrl = { store.resolveVideoPlaybackUrl(target.roomId, target.messageId, latestFile) },
+            resolveFreshUrl = { failedUrl ->
+                store.refreshRemoteMediaUrl(
+                    roomId = target.roomId,
+                    messageId = target.messageId,
+                    file = latestFile,
+                    previousUrl = failedUrl,
+                    persistToMessage = true,
+                )
+            },
         )
         if (poster != null) {
             posterBitmap = poster.bitmap
@@ -214,8 +235,9 @@ fun VideoViewerDialog(
         val result = store.resolveAndCacheVideoFile(
             roomId = target.roomId,
             messageId = target.messageId,
-            file = target.file,
+            file = latestFile,
             localFileOverride = target.localFileOverride,
+            forceRefreshUrl = reloadNonce > 0,
             onProgress = { ratio -> downloadProgress = ratio },
         )
         result.fold(
@@ -431,10 +453,10 @@ fun VideoViewerDialog(
                                     icon = MiuixIcons.Refresh,
                                     onClick = { reloadNonce++ },
                                 )
-                                if (target.file.url.startsWith("http", ignoreCase = true)) {
+                                if (latestFile.url.startsWith("http", ignoreCase = true)) {
                                     ViewerPillAction(
                                         label = "浏览器打开",
-                                        onClick = { DesktopPlatform.openUrlInBrowser(target.file.url) },
+                                        onClick = { DesktopPlatform.openUrlInBrowser(latestFile.url) },
                                     )
                                 }
                             }

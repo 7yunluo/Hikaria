@@ -299,6 +299,8 @@ class CachePolicyTest {
             "https://p.qlogo.cn/gh/123/123/0",
             "https://q1.qlogo.cn/g?b=qq&nk=1&s=0",
             "https://gxh.vip.qq.com/club/item/parcel/item/ab/abcd/raw300.gif",
+            "https://multimedia.nt.qq.com.cn/download?appid=1415&fileid=VID_1&rkey=VID_KEY",
+            "https://multimedia.nt.qq.com.cn/download?appid=1413&fileid=VID_2&rkey=VID_KEY",
             "https://example.com/a.jpg",
             "file:///tmp/a.jpg",
             "data:image/png;base64,AAA",

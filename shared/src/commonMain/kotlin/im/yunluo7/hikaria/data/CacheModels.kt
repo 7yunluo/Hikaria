@@ -411,7 +411,7 @@ object MediaCacheKey {
     }
 
     private fun extractCanonicalNtDownloadIdentity(url: String): String? {
-        val params = BridgeJsonMapper.extractNtPicParams(url)
+        val params = BridgeJsonMapper.extractNtDownloadParams(url)
             ?: extractC2cNtDownloadParams(url)
             ?: return null
         val qIdx = url.indexOf('?')

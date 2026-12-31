@@ -177,6 +177,7 @@ fun VideoPlayerDialog(
     file: MessageFile? = null,
     mediaCache: MediaCacheManager? = null,
     onRefreshUrl: (() -> Unit)? = null,
+    onResolveFreshUrl: (suspend (failedUrl: String) -> String?)? = null,
     onForward: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
@@ -188,8 +189,11 @@ fun VideoPlayerDialog(
     val verticalLockThresholdPx = with(density) { 30.dp.toPx() }
     val minFlingDistancePx = with(density) { 24.dp.toPx() }
 
-    val isLocalUri = remember(videoUrl) {
-        videoUrl.startsWith("content://", ignoreCase = true) || videoUrl.startsWith("file://", ignoreCase = true)
+    var currentVideoUrl by remember(videoUrl) { mutableStateOf(videoUrl) }
+    var activeRemoteUrl by remember(videoUrl) { mutableStateOf(videoUrl) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+    val isLocalUri = remember(currentVideoUrl) {
+        currentVideoUrl.startsWith("content://", ignoreCase = true) || currentVideoUrl.startsWith("file://", ignoreCase = true)
     }
 
     var localVideoFile by remember { mutableStateOf<File?>(null) }
@@ -204,7 +208,7 @@ fun VideoPlayerDialog(
         )
     }
     var activeUri by remember {
-        mutableStateOf<Uri?>(if (isLocalUri || mediaCache == null || file == null) Uri.parse(videoUrl) else null)
+        mutableStateOf<Uri?>(if (isLocalUri || mediaCache == null || file == null) Uri.parse(currentVideoUrl) else null)
     }
     var loadingText by remember {
         mutableStateOf<String?>(if (isLocalUri) null else "正在准备视频…")
@@ -259,11 +263,13 @@ fun VideoPlayerDialog(
     var loadedMediaIdentity by remember { mutableStateOf<String?>(null) }
 
     // Load cached poster and download video locally if needed
-    LaunchedEffect(videoUrl, roomId, messageId, file?.fid, file?.order, file?.url) {
+    LaunchedEffect(currentVideoUrl, roomId, messageId, file?.fid, file?.order, file?.url, reloadNonce) {
+        val effectiveUrl = currentVideoUrl
+        activeRemoteUrl = effectiveUrl
         val currentIdentity = if (roomId != 0L && messageId.isNotBlank() && file != null) {
             "$roomId:$messageId:${file.order ?: -1}:${file.name.orEmpty()}"
         } else {
-            videoUrl
+            effectiveUrl
         }
         if (loadedMediaIdentity == currentIdentity &&
             activeUri?.scheme.equals("file", ignoreCase = true) &&
@@ -272,9 +278,9 @@ fun VideoPlayerDialog(
             return@LaunchedEffect
         }
 
-        val resolvedLocal = if (videoUrl.startsWith("file://", ignoreCase = true)) {
+        val resolvedLocal = if (effectiveUrl.startsWith("file://", ignoreCase = true)) {
             withContext(Dispatchers.IO) {
-                Uri.parse(videoUrl).path?.let(::File)?.takeIf { it.exists() }?.let { f -> f to f.length() }
+                Uri.parse(effectiveUrl).path?.let(::File)?.takeIf { it.exists() }?.let { f -> f to f.length() }
             }
         } else {
             null
@@ -286,7 +292,7 @@ fun VideoPlayerDialog(
         } else {
             null
         }
-        activeUri = if (isLocalUri || mediaCache == null || file == null) Uri.parse(videoUrl) else null
+        activeUri = if (isLocalUri || mediaCache == null || file == null) Uri.parse(effectiveUrl) else null
         loadingText = if (isLocalUri) null else "正在准备视频…"
         downloadProgress = 0f
         savingVideo = false
@@ -306,7 +312,7 @@ fun VideoPlayerDialog(
                     roomId = roomId,
                     messageId = messageId,
                     file = file,
-                    resolvedUrl = videoUrl,
+                    resolvedUrl = effectiveUrl,
                     touchAccess = true,
                 )?.let { it to it.length() }
             }
@@ -328,7 +334,7 @@ fun VideoPlayerDialog(
                             roomId = roomId,
                             messageId = messageId,
                             mediaCache = mediaCache,
-                            sourceUrl = videoUrl,
+                            sourceUrl = effectiveUrl,
                         )
                     }
                     if (posterMeta != null) {
@@ -349,7 +355,14 @@ fun VideoPlayerDialog(
                 messageId = messageId,
                 file = file,
                 mediaCache = mediaCache,
-                resolveRemoteUrl = { videoUrl },
+                resolveRemoteUrl = { effectiveUrl },
+                resolveFreshUrl = onResolveFreshUrl?.let { resolver ->
+                    { failedUrl ->
+                        resolver(failedUrl)?.also { fresh ->
+                            activeRemoteUrl = fresh
+                        }
+                    }
+                },
             )
             if (posterMeta != null) {
                 if (posterMeta.posterFile != null) posterFile = posterMeta.posterFile
@@ -359,28 +372,53 @@ fun VideoPlayerDialog(
             }
         }
 
+        val activeDownloadUrl = activeRemoteUrl
         if (isLocalUri || mediaCache == null || file == null) {
-            activeUri = Uri.parse(videoUrl)
+            activeUri = Uri.parse(activeDownloadUrl)
             loadedMediaIdentity = currentIdentity
             loadingText = if (isLocalUri) null else "正在缓冲视频…"
             return@LaunchedEffect
         }
 
         val cacheKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+        var refreshedUrl: String? = null
         loadingText = "正在缓存视频…"
         val res = mediaCache.downloadAndCache(
             cacheKey = cacheKey,
             roomId = roomId,
             messageId = messageId,
             category = MediaCacheCategory.VIDEOS,
-            url = videoUrl,
+            url = activeDownloadUrl,
             suggestedName = file.name,
             mimeType = file.type,
+            refreshUrlOnFailure = onResolveFreshUrl?.let { resolver ->
+                { failedUrl, _ ->
+                    loadingText = "视频链接已过期，正在刷新…"
+                    resolver(failedUrl)?.also { fresh ->
+                        refreshedUrl = fresh
+                        activeRemoteUrl = fresh
+                        loadingText = "正在缓存视频…"
+                    }
+                }
+            },
             onProgress = { ratio ->
                 downloadProgress = ratio
             },
         )
         res.onSuccess { downloaded ->
+            val finalUrl = refreshedUrl ?: activeDownloadUrl
+            val refreshedKey = MediaCacheKey.forMessageFile(roomId, messageId, file.copy(url = finalUrl))
+            if (refreshedKey != cacheKey) {
+                withContext(Dispatchers.IO) {
+                    mediaCache.aliasCachedEntry(
+                        fromKey = cacheKey,
+                        toKey = refreshedKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        sourceUrl = finalUrl,
+                    )
+                }
+            }
             localVideoFile = downloaded
             localVideoSizeBytes = withContext(Dispatchers.IO) { downloaded.length() }
             activeUri = Uri.fromFile(downloaded)
@@ -394,14 +432,16 @@ fun VideoPlayerDialog(
                         roomId = roomId,
                         messageId = messageId,
                         mediaCache = mediaCache,
-                        sourceUrl = videoUrl,
+                        sourceUrl = finalUrl,
                     )
                 }
                 if (extracted?.posterFile != null) posterFile = extracted.posterFile
             }
-        }.onFailure {
-            activeUri = Uri.parse(videoUrl)
-            loadingText = "本地缓存失败，尝试在线流式播放…"
+        }.onFailure { err ->
+            val fallbackUrl = refreshedUrl ?: activeDownloadUrl
+            activeUri = Uri.parse(fallbackUrl)
+            loadingText = err.message?.takeIf { it.isNotBlank() }?.let { "$it，尝试在线流式播放…" }
+                ?: "本地缓存失败，尝试在线流式播放…"
         }
     }
 
@@ -1070,10 +1110,24 @@ fun VideoPlayerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (onRefreshUrl != null && !isLocalUri) {
+                                if ((onRefreshUrl != null || onResolveFreshUrl != null) && !isLocalUri) {
                                     ViewerPillButton(
                                         label = "刷新",
-                                        onClick = onRefreshUrl,
+                                        onClick = {
+                                            onRefreshUrl?.invoke()
+                                            if (onResolveFreshUrl != null) {
+                                                scope.launch {
+                                                    loadingText = "正在刷新视频链接…"
+                                                    val fresh = runCatching { onResolveFreshUrl(activeRemoteUrl) }.getOrNull()
+                                                    if (!fresh.isNullOrBlank()) {
+                                                        activeRemoteUrl = fresh
+                                                        currentVideoUrl = fresh
+                                                    }
+                                                    loadedMediaIdentity = null
+                                                    reloadNonce += 1
+                                                }
+                                            }
+                                        },
                                     )
                                 }
                                 val cachedLocal = localVideoFile
@@ -1117,7 +1171,7 @@ fun VideoPlayerDialog(
                                                 context.startActivity(intent)
                                             } else {
                                                 val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(Uri.parse(videoUrl), file?.type?.takeIf { it.startsWith("video/") } ?: "video/*")
+                                                    setDataAndType(Uri.parse(activeRemoteUrl), file?.type?.takeIf { it.startsWith("video/") } ?: "video/*")
                                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                 }
                                                 context.startActivity(intent)

@@ -357,7 +357,7 @@ object MessageRepeatPolicy {
         val url = file.url.trim()
         if (url.isNotEmpty()) {
             var extractedNtOrQpic = false
-            BridgeJsonMapper.extractNtPicParams(url)?.fileId?.takeIf { it.isNotBlank() }?.let { fileId ->
+            BridgeJsonMapper.extractNtDownloadParams(url)?.fileId?.takeIf { it.isNotBlank() }?.let { fileId ->
                 keys.add("nt:$fileId")
                 extractedNtOrQpic = true
             }

@@ -728,6 +728,22 @@ class BridgeJsonMapperTest {
         assertNull(BridgeJsonMapper.extractNtPicParams("https://example.com/download?fileid=abc&appid=1407"))
         assertNull(BridgeJsonMapper.extractNtPicParams("https://multimedia.nt.qq.com.cn/download?appid=1407"))
         assertNull(BridgeJsonMapper.extractNtPicParams(""))
+        // NT video appids (1413/1415) must NOT match extractNtPicParams, but still match extractNtDownloadParams
+        val groupVideoUrl = "https://multimedia.nt.qq.com.cn/download?appid=1415&fileid=VID_GRP_1&rkey=abc"
+        val privateVideoUrl = "https://multimedia.nt.qq.com.cn/download?appid=1413&fileid=VID_C2C_1&rkey=xyz"
+        assertNull(BridgeJsonMapper.extractNtPicParams(groupVideoUrl))
+        assertNull(BridgeJsonMapper.extractNtPicParams(privateVideoUrl))
+        assertEquals(
+            BridgeJsonMapper.NtPicUrlParams("VID_GRP_1", "1415"),
+            BridgeJsonMapper.extractNtDownloadParams(groupVideoUrl),
+        )
+        assertEquals(
+            BridgeJsonMapper.NtPicUrlParams("VID_C2C_1", "1413"),
+            BridgeJsonMapper.extractNtDownloadParams(privateVideoUrl),
+        )
+        assertTrue(BridgeJsonMapper.isMissingNtDownloadRkey("https://multimedia.nt.qq.com.cn/download?appid=1415&fileid=VID_GRP_1&spec=0"))
+        assertFalse(BridgeJsonMapper.isMissingNtDownloadRkey(groupVideoUrl))
+        assertFalse(BridgeJsonMapper.isMissingNtDownloadRkey("https://example.com/video.mp4"))
     }
 
     @Test
