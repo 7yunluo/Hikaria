@@ -1554,10 +1554,18 @@ fun DesktopMessageRow(
             (if (hasOppositePlusOne) 34f else 0f)
         val chatFontSizeSp = LocalChatFontSizeSp.current
 
+        val aiBubbleEndSafePaddingDp = when {
+            isAiFullscreenReply -> 0.dp
+            showSelfAvatarInChat -> 44.dp
+            else -> 24.dp
+        }
+
         Column(
             horizontalAlignment = if (message.isSelf) Alignment.End else Alignment.Start,
             modifier = if (isAiIncoming) {
-                Modifier.weight(1f, fill = true)
+                Modifier
+                    .weight(1f, fill = true)
+                    .padding(end = aiBubbleEndSafePaddingDp)
             } else {
                 Modifier
                     .weight(1f, fill = false)

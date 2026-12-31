@@ -3130,8 +3130,6 @@ fun ChatScreen(
                     } else {
                         im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.BUBBLE
                     }
-                    val isAiFullscreenMode = isAiAssistantRoom &&
-                        aiDisplayStyle == im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.FULLSCREEN
                     val aiMessageBridge = if (isAiAssistantRoom) {
                         val statusHint = store.aiAssistantStatusHint
                         val assistantName = store.aiAssistantProfile.name
@@ -3165,15 +3163,6 @@ fun ChatScreen(
                         userScrollEnabled = !messageFocusController.isActive,
                         modifier = Modifier
                             .fillMaxSize()
-                            .then(
-                                if (isAiFullscreenMode) {
-                                    Modifier.background(
-                                        if (isDarkTheme) Color(0xC20D111A) else Color(0xD8F8FAFC),
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
                             .graphicsLayer {
                                 val p = contentReveal.value
                                 val panelShiftY = computeAllComposerPanelsListTranslationPx()
@@ -7666,9 +7655,17 @@ internal fun MessageRow(
             (if (hasOppositePlusOne) 34f else 0f)
         val chatFontSizeSp = LocalChatFontSizeSp.current
 
+        val aiBubbleEndSafePaddingDp = when {
+            isAiFullscreenReply -> 0.dp
+            showSenderAvatarSlot -> 44.dp
+            else -> 20.dp
+        }
+
         Column(
             modifier = if (isAiIncoming) {
-                Modifier.weight(1f, fill = true)
+                Modifier
+                    .weight(1f, fill = true)
+                    .padding(end = aiBubbleEndSafePaddingDp)
             } else {
                 Modifier
                     .weight(1f, fill = false)

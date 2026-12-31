@@ -1650,8 +1650,6 @@ fun WindowScope.ChatPane(
                 } else {
                     im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.BUBBLE
                 }
-                val isAiFullscreenMode = isAiAssistantRoom &&
-                    aiDisplayStyle == im.yunluo7.hikaria.ai.AiAssistantDisplayStyle.FULLSCREEN
                 val aiMessageBridge = if (isAiAssistantRoom) {
                     val statusHint = store.aiAssistantStatusHint
                     val isDark = liuli.isDark
@@ -1686,15 +1684,6 @@ fun WindowScope.ChatPane(
                     reverseLayout = true,
                     modifier = Modifier
                         .fillMaxSize()
-                        .then(
-                            if (isAiFullscreenMode) {
-                                Modifier.background(
-                                    if (liuli.isDark) Color(0xC20D111A) else Color(0xD8F8FAFC),
-                                )
-                            } else {
-                                Modifier
-                            },
-                        )
                         .graphicsLayer {
                             val p = contentReveal.value
                             val panelShiftY = computeAllBottomPanelsListTranslationPx()
