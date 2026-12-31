@@ -61,6 +61,159 @@ enum class AiModelSlot(
     }
 }
 
+enum class AiWebSearchFormat(
+    val id: String,
+    val label: String,
+    val urlPlaceholder: String,
+) {
+    TOOLS_SEARCH(
+        id = "tools_search",
+        label = "v1/tools/search",
+        urlPlaceholder = "留空复用上方提供商，或填 https://api.deepseek.com/v1/tools/search",
+    ),
+    TAVILY(
+        id = "tavily",
+        label = "Tavily",
+        urlPlaceholder = "例如 https://api.tavily.com/search",
+    ),
+    BOCHA(
+        id = "bocha",
+        label = "博查",
+        urlPlaceholder = "例如 https://api.bochaai.com/v1/web-search",
+    ),
+    EXA(
+        id = "exa",
+        label = "Exa",
+        urlPlaceholder = "例如 https://api.exa.ai/search",
+    ),
+    SERPER(
+        id = "serper",
+        label = "Serper",
+        urlPlaceholder = "例如 https://google.serper.dev/search",
+    ),
+    SEARXNG(
+        id = "searxng",
+        label = "SearXNG",
+        urlPlaceholder = "例如 http://127.0.0.1:8080/search",
+    ),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): AiWebSearchFormat =
+            entries.firstOrNull { it.id.equals(raw?.trim().orEmpty(), ignoreCase = true) } ?: TOOLS_SEARCH
+    }
+}
+
+@Immutable
+data class AiWebSearchConfig(
+    val enabled: Boolean = false,
+    val format: AiWebSearchFormat = AiWebSearchFormat.TOOLS_SEARCH,
+    val providerId: String = "",
+    val searchEndpointUrl: String = "",
+    val fetchEndpointUrl: String = "",
+    val apiKey: String = "",
+    val maxResults: Int = 8,
+    val includeContent: Boolean = false,
+) {
+    fun sanitized(validProviderIds: Set<String>? = null): AiWebSearchConfig {
+        val cleanPid = providerId.trim()
+        val effectivePid = if (validProviderIds == null || cleanPid in validProviderIds) cleanPid else ""
+        return AiWebSearchConfig(
+            enabled = enabled,
+            format = format,
+            providerId = effectivePid,
+            searchEndpointUrl = searchEndpointUrl.trim().trimEnd('/'),
+            fetchEndpointUrl = fetchEndpointUrl.trim().trimEnd('/'),
+            apiKey = apiKey.trim(),
+            maxResults = maxResults.coerceIn(1, 20),
+            includeContent = includeContent,
+        )
+    }
+
+    fun resolvePreviewSearchUrl(
+        providers: List<AiProviderConfig>,
+        activeChatProviderId: String = "",
+    ): String? {
+        if (format == AiWebSearchFormat.TOOLS_SEARCH) {
+            val matchedProvider = providerId.takeIf { it.isNotBlank() }?.let { pid -> providers.firstOrNull { it.id == pid } }
+                ?: searchEndpointUrl.takeIf { it.isBlank() }?.let {
+                    activeChatProviderId.takeIf { it.isNotBlank() }?.let { pid -> providers.firstOrNull { it.id == pid } }
+                        ?: providers.firstOrNull { it.baseUrl.isNotBlank() }
+                }
+            val raw = searchEndpointUrl.trim().ifEmpty { matchedProvider?.baseUrl.orEmpty() }
+            val base = AiEndpointPolicy.normalizeBaseUrl(raw) ?: return null
+            val stripped = base
+                .removeSuffix("/chat/completions")
+                .removeSuffix("/responses")
+                .removeSuffix("/messages")
+                .removeSuffix("/models")
+                .trimEnd('/')
+            return when {
+                stripped.endsWith("/tools/search", ignoreCase = true) ||
+                    stripped.endsWith("/tools/search_pro", ignoreCase = true) ||
+                    stripped.endsWith("/search", ignoreCase = true) -> stripped
+                stripped.endsWith("/tools", ignoreCase = true) -> "$stripped/search"
+                else -> {
+                    val parsed = stripped.toHttpUrlOrNull()
+                    val hasPath = parsed != null && parsed.encodedPath.isNotEmpty() && parsed.encodedPath != "/"
+                    if (hasPath) "$stripped/tools/search" else "$stripped/v1/tools/search"
+                }
+            }
+        }
+        val normalized = AiEndpointPolicy.normalizeBaseUrl(searchEndpointUrl) ?: return null
+        if (format == AiWebSearchFormat.SEARXNG) {
+            val parsed = normalized.toHttpUrlOrNull()
+            val hasPath = parsed != null && parsed.encodedPath.isNotEmpty() && parsed.encodedPath != "/"
+            return if (hasPath) normalized else "$normalized/search"
+        }
+        return normalized
+    }
+
+    fun resolvePreviewFetchUrl(
+        providers: List<AiProviderConfig>,
+        activeChatProviderId: String = "",
+    ): String? {
+        val explicit = fetchEndpointUrl.trim()
+        if (explicit.isNotEmpty()) {
+            val base = AiEndpointPolicy.normalizeBaseUrl(explicit) ?: return null
+            val stripped = base
+                .removeSuffix("/chat/completions")
+                .removeSuffix("/responses")
+                .removeSuffix("/messages")
+                .removeSuffix("/models")
+                .trimEnd('/')
+            return when {
+                stripped.endsWith("/fetch", ignoreCase = true) -> stripped
+                stripped.endsWith("/tools", ignoreCase = true) -> "$stripped/fetch"
+                else -> {
+                    val parsed = stripped.toHttpUrlOrNull()
+                    val hasPath = parsed != null && parsed.encodedPath.isNotEmpty() && parsed.encodedPath != "/"
+                    if (hasPath) "$stripped/tools/fetch" else "$stripped/v1/tools/fetch"
+                }
+            }
+        }
+        val searchUrl = resolvePreviewSearchUrl(providers, activeChatProviderId) ?: return null
+        return when {
+            searchUrl.endsWith("/tools/search_pro", ignoreCase = true) ->
+                searchUrl.dropLast("/tools/search_pro".length) + "/tools/fetch"
+            searchUrl.endsWith("/tools/search", ignoreCase = true) ->
+                searchUrl.dropLast("/tools/search".length) + "/tools/fetch"
+            else -> null
+        }
+    }
+}
+
+@Immutable
+data class AiWebSearchTestResult(
+    val ok: Boolean,
+    val message: String,
+    val resolvedSearchUrl: String = "",
+    val resolvedFetchUrl: String = "",
+    val resultCount: Int = 0,
+    val topTitle: String = "",
+    val durationMs: Long = 0L,
+)
+
 @Immutable
 data class AiModelConfig(
     val apiFormat: AiApiFormat = AiApiFormat.OPENAI_COMPATIBLE,
@@ -233,6 +386,7 @@ data class AiConfig(
     val providers: List<AiProviderConfig> = emptyList(),
     val profiles: List<AiModelProfile> = emptyList(),
     val slots: AiModelSlots = AiModelSlots(),
+    val webSearch: AiWebSearchConfig = AiWebSearchConfig(),
 ) {
     val effectiveProfiles: List<AiModelProfile>
         get() = if (profiles.isNotEmpty()) {
@@ -427,11 +581,13 @@ data class AiConfig(
             ?: dedupedProfiles.firstOrNull { it.isConfigured }?.config
             ?: dedupedProfiles.firstOrNull()?.config
             ?: AiModelConfig()
+        val validProviderIds = dedupedProviders.mapTo(LinkedHashSet()) { it.id }
         return AiConfig(
             defaultModel = syncedDefault,
             providers = dedupedProviders,
             profiles = dedupedProfiles,
             slots = cleanSlots,
+            webSearch = webSearch.sanitized(validProviderIds),
         )
     }
 }
@@ -608,6 +764,13 @@ object AiConfigCodec {
     private const val KEY_SLOT_SUMMARY = "summaryProfileId"
     private const val KEY_SLOT_SEARCH = "searchProfileId"
     private const val KEY_SLOT_BRIEFING = "briefingProfileId"
+    private const val KEY_WEB_SEARCH = "webSearch"
+    private const val KEY_WS_ENABLED = "enabled"
+    private const val KEY_WS_FORMAT = "format"
+    private const val KEY_WS_SEARCH_URL = "searchEndpointUrl"
+    private const val KEY_WS_FETCH_URL = "fetchEndpointUrl"
+    private const val KEY_WS_MAX_RESULTS = "maxResults"
+    private const val KEY_WS_INCLUDE_CONTENT = "includeContent"
 
     fun encode(config: AiConfig): JSONObject {
         val clean = config.sanitized()
@@ -658,6 +821,7 @@ object AiConfigCodec {
                     put(KEY_SLOT_BRIEFING, clean.slots.briefingProfileId)
                 },
             )
+            put(KEY_WEB_SEARCH, encodeWebSearchConfig(clean.webSearch))
         }
     }
 
@@ -736,11 +900,39 @@ object AiConfigCodec {
         } else {
             AiModelSlots(chatProfileId = profiles.firstOrNull()?.id.orEmpty())
         }
+        val webSearch = decodeWebSearchConfig(obj.optJSONObject(KEY_WEB_SEARCH))
         return AiConfig(
             defaultModel = defaultModel,
             providers = providers,
             profiles = profiles,
             slots = slots,
+            webSearch = webSearch,
+        ).sanitized()
+    }
+
+    fun encodeWebSearchConfig(cfg: AiWebSearchConfig): JSONObject = JSONObject().apply {
+        val clean = cfg.sanitized()
+        put(KEY_WS_ENABLED, clean.enabled)
+        put(KEY_WS_FORMAT, clean.format.id)
+        put(KEY_PROVIDER_ID, clean.providerId)
+        put(KEY_WS_SEARCH_URL, clean.searchEndpointUrl)
+        put(KEY_WS_FETCH_URL, clean.fetchEndpointUrl)
+        put(KEY_API_KEY, clean.apiKey)
+        put(KEY_WS_MAX_RESULTS, clean.maxResults)
+        put(KEY_WS_INCLUDE_CONTENT, clean.includeContent)
+    }
+
+    fun decodeWebSearchConfig(obj: JSONObject?): AiWebSearchConfig {
+        if (obj == null) return AiWebSearchConfig()
+        return AiWebSearchConfig(
+            enabled = obj.optBoolean(KEY_WS_ENABLED, false),
+            format = AiWebSearchFormat.fromId(optCleanString(obj, KEY_WS_FORMAT)),
+            providerId = optCleanString(obj, KEY_PROVIDER_ID),
+            searchEndpointUrl = optCleanString(obj, KEY_WS_SEARCH_URL),
+            fetchEndpointUrl = optCleanString(obj, KEY_WS_FETCH_URL),
+            apiKey = optCleanString(obj, KEY_API_KEY),
+            maxResults = obj.optInt(KEY_WS_MAX_RESULTS, 8).coerceIn(1, 20),
+            includeContent = obj.optBoolean(KEY_WS_INCLUDE_CONTENT, false),
         ).sanitized()
     }
 

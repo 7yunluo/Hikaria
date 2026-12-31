@@ -330,6 +330,7 @@ data class AiAssistantProfile(
     val allowSummarizeTool: Boolean = true,
     val allowWorkspaceFilesTool: Boolean = true,
     val allowWorkspaceShellTool: Boolean = true,
+    val allowWebSearchTool: Boolean = true,
     val excludedRoomIds: List<Long> = emptyList(),
     val preferredModelId: String = "",
     val lastReadTime: Long = 0L,
@@ -709,6 +710,7 @@ object AiAssistantCodec {
             put("allowSummarizeTool", clean.allowSummarizeTool)
             put("allowWorkspaceFilesTool", clean.allowWorkspaceFilesTool)
             put("allowWorkspaceShellTool", clean.allowWorkspaceShellTool)
+            put("allowWebSearchTool", clean.allowWebSearchTool)
             put("excludedRoomIds", JSONArray().apply { clean.excludedRoomIds.forEach { put(it) } })
             put("preferredModelId", clean.preferredModelId)
             put("lastReadTime", clean.lastReadTime)
@@ -772,6 +774,7 @@ object AiAssistantCodec {
             allowSummarizeTool = obj.optBoolean("allowSummarizeTool", true),
             allowWorkspaceFilesTool = obj.optBoolean("allowWorkspaceFilesTool", true),
             allowWorkspaceShellTool = obj.optBoolean("allowWorkspaceShellTool", true),
+            allowWebSearchTool = obj.optBoolean("allowWebSearchTool", true),
             excludedRoomIds = excluded,
             preferredModelId = obj.optString("preferredModelId", ""),
             lastReadTime = obj.optLong("lastReadTime", 0L),

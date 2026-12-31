@@ -13821,6 +13821,19 @@ class AppStore(
             aiChatClient.fetchAvailableModels(config)
         }
 
+    suspend fun testAiWebSearch(
+        webSearch: im.yunluo7.hikaria.ai.AiWebSearchConfig,
+        query: String = "",
+    ): im.yunluo7.hikaria.ai.AiWebSearchTestResult =
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            bridgeClient.testBridgeAiWebSearch(webSearch, query)
+        } else {
+            im.yunluo7.hikaria.ai.AiWebSearchTestResult(
+                ok = false,
+                message = "请先连接 Bifröst 服务端后再测试联网搜索",
+            )
+        }
+
     val aiChatClient: AiChatClient = AiChatClient()
     private val aiAssistantAgent: AiAssistantAgent = AiAssistantAgent(aiChatClient)
     private val aiBriefingEngine: AiBriefingEngine = AiBriefingEngine(aiChatClient)

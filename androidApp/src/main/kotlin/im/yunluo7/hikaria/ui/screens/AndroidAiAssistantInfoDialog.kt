@@ -842,6 +842,9 @@ fun AndroidAiAssistantInfoDialog(
                         AndroidPermRow("工作区终端执行（Bash）", profile.allowWorkspaceShellTool) { v ->
                             store.updateAiAssistantProfile { it.copy(allowWorkspaceShellTool = v) }
                         }
+                        AndroidPermRow("联网搜索与网页抓取", profile.allowWebSearchTool) { v ->
+                            store.updateAiAssistantProfile { it.copy(allowWebSearchTool = v) }
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

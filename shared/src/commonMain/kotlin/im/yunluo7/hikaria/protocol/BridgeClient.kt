@@ -14,6 +14,8 @@ import im.yunluo7.hikaria.ai.AiAssistantSyncEvent
 import im.yunluo7.hikaria.ai.AiAssistantSyncSnapshot
 import im.yunluo7.hikaria.ai.AiTerminalCommandRecord
 import im.yunluo7.hikaria.ai.AiTerminalState
+import im.yunluo7.hikaria.ai.AiWebSearchConfig
+import im.yunluo7.hikaria.ai.AiWebSearchTestResult
 import im.yunluo7.hikaria.ai.AiWorkspaceSummary
 import im.yunluo7.hikaria.ai.AiWorkspaceUpdateEvent
 import im.yunluo7.hikaria.ai.AiBriefingClaimResult
@@ -4289,6 +4291,39 @@ class BridgeClient(
             }
         }
         return Result.success(list)
+    }
+
+    suspend fun testBridgeAiWebSearch(
+        webSearch: AiWebSearchConfig,
+        query: String = "",
+    ): AiWebSearchTestResult {
+        val s = socket?.takeIf { it.connected() }
+            ?: return AiWebSearchTestResult(ok = false, message = "Bifröst 未连接")
+        if (!aiRuntime) {
+            return AiWebSearchTestResult(ok = false, message = "当前 Bifröst 暂不支持服务端 AI 联网搜索")
+        }
+        val payload = JSONObject().apply {
+            put("webSearch", AiConfigCodec.encodeWebSearchConfig(webSearch))
+            if (query.isNotBlank()) put("query", query.trim())
+        }
+        val obj = withTimeoutOrNull(30_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiWebSearchTest",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return AiWebSearchTestResult(ok = false, message = "联网搜索连通性测试超时")
+        return AiWebSearchTestResult(
+            ok = obj.optBoolean("ok", false),
+            message = obj.optString("message", if (obj.optBoolean("ok", false)) "连接正常" else "测试失败"),
+            resolvedSearchUrl = obj.optString("resolvedSearchUrl", ""),
+            resolvedFetchUrl = obj.optString("resolvedFetchUrl", ""),
+            resultCount = obj.optInt("resultCount", 0),
+            topTitle = obj.optString("topTitle", ""),
+            durationMs = obj.optLong("durationMs", 0L),
+        )
     }
 
     suspend fun fetchAiAssistantRuntimeState(): Result<AiAssistantRuntimeStateSnapshot> {

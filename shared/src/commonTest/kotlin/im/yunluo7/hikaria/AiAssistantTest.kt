@@ -28,6 +28,8 @@ import im.yunluo7.hikaria.ai.AiProviderConfig
 import im.yunluo7.hikaria.ai.AiToolCall
 import im.yunluo7.hikaria.ai.AiToolDefinition
 import im.yunluo7.hikaria.ai.AiToolParameterSchema
+import im.yunluo7.hikaria.ai.AiWebSearchConfig
+import im.yunluo7.hikaria.ai.AiWebSearchFormat
 import im.yunluo7.hikaria.ai.formatCompactTokenCount
 import im.yunluo7.hikaria.ai.formatTokensPerSecond
 import org.json.JSONObject
@@ -612,5 +614,71 @@ class AiAssistantTest {
         assertEquals(0, decodedState.records[0].exitCode)
         assertEquals("ok\n", decodedState.records[0].stdout)
         assertEquals(42L, decodedState.records[0].durationMs)
+    }
+
+    @Test
+    fun webSearchConfigCodecAndEndpointResolutionRoundTripCleanly() {
+        val provider = AiProviderConfig(
+            id = "p_relay",
+            name = "主力网关",
+            apiFormat = AiApiFormat.OPENAI_COMPATIBLE,
+            baseUrl = "https://relay.example.com/v1",
+            apiKey = "sk-relay",
+        )
+        val config = AiConfig(
+            providers = listOf(provider),
+            profiles = listOf(
+                AiModelProfile(id = "m1", name = "deepseek", providerId = "p_relay", model = "deepseek-v4.1-flash"),
+            ),
+            webSearch = AiWebSearchConfig(
+                enabled = true,
+                format = AiWebSearchFormat.TOOLS_SEARCH,
+                providerId = "p_relay",
+                maxResults = 12,
+                includeContent = true,
+            ),
+        ).sanitized()
+        val roundTripped = AiConfigCodec.decodeString(AiConfigCodec.encodeString(config))
+        assertTrue(roundTripped.webSearch.enabled)
+        assertEquals(AiWebSearchFormat.TOOLS_SEARCH, roundTripped.webSearch.format)
+        assertEquals("p_relay", roundTripped.webSearch.providerId)
+        assertEquals(12, roundTripped.webSearch.maxResults)
+        assertTrue(roundTripped.webSearch.includeContent)
+
+        // Reuse provider baseUrl ending in /v1 -> derives /v1/tools/search and /v1/tools/fetch
+        assertEquals(
+            "https://relay.example.com/v1/tools/search",
+            roundTripped.webSearch.resolvePreviewSearchUrl(roundTripped.providers, "p_relay"),
+        )
+        assertEquals(
+            "https://relay.example.com/v1/tools/fetch",
+            roundTripped.webSearch.resolvePreviewFetchUrl(roundTripped.providers, "p_relay"),
+        )
+
+        // Explicit search_pro endpoint derives matching /tools/fetch
+        val proConfig = AiWebSearchConfig(
+            enabled = true,
+            format = AiWebSearchFormat.TOOLS_SEARCH,
+            searchEndpointUrl = "https://api.example.com/v1/tools/search_pro",
+        )
+        assertEquals("https://api.example.com/v1/tools/search_pro", proConfig.resolvePreviewSearchUrl(emptyList()))
+        assertEquals("https://api.example.com/v1/tools/fetch", proConfig.resolvePreviewFetchUrl(emptyList()))
+
+        // SearXNG root URL appends /search
+        val searx = AiWebSearchConfig(
+            enabled = true,
+            format = AiWebSearchFormat.SEARXNG,
+            searchEndpointUrl = "http://127.0.0.1:8080",
+        )
+        assertEquals("http://127.0.0.1:8080/search", searx.resolvePreviewSearchUrl(emptyList()))
+        assertNull(searx.resolvePreviewFetchUrl(emptyList()))
+
+        // Assistant profile allowWebSearchTool defaults true and round-trips false cleanly
+        assertTrue(AiAssistantProfile().allowWebSearchTool)
+        val disabledProfile = AiAssistantCodec.decodeProfile(
+            AiAssistantCodec.encodeProfile(AiAssistantProfile(allowWebSearchTool = false)),
+        )
+        assertNotNull(disabledProfile)
+        assertFalse(disabledProfile.allowWebSearchTool)
     }
 }

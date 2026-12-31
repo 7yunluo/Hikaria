@@ -78,6 +78,9 @@ import im.yunluo7.hikaria.ai.AiModelConfig
 import im.yunluo7.hikaria.ai.AiModelProfile
 import im.yunluo7.hikaria.ai.AiModelSlot
 import im.yunluo7.hikaria.ai.AiProviderConfig
+import im.yunluo7.hikaria.ai.AiWebSearchConfig
+import im.yunluo7.hikaria.ai.AiWebSearchFormat
+import im.yunluo7.hikaria.ai.AiWebSearchTestResult
 import im.yunluo7.hikaria.ai.DEFAULT_AI_MODEL_PROFILE_ID
 import im.yunluo7.hikaria.ai.inferAiProviderLabel
 import im.yunluo7.hikaria.data.AccountProfile
@@ -2565,6 +2568,10 @@ fun AiSettingsScreen(
             AndroidAiConfigSection(store = store)
         }
 
+        item(key = "ai_web_search_config") {
+            AndroidAiWebSearchSection(store = store)
+        }
+
         if (assistantProfile.enabled) {
             item(key = "ai_tool_permissions") {
                 SectionGroup(
@@ -2631,11 +2638,274 @@ fun AiSettingsScreen(
                         },
                     )
                     GroupDivider()
+                    GlassSwitchPreference(
+                        title = "联网搜索与网页抓取",
+                        summary = "允许 AI 助手调用已配置的联网搜索接口（v1/tools/search、v1/tools/fetch 等）检索实时信息",
+                        startAction = { SettingIcon(MiuixIcons.CloudFill) },
+                        checked = assistantProfile.allowWebSearchTool,
+                        onCheckedChange = { checked ->
+                            store.updateAiAssistantProfile { it.copy(allowWebSearchTool = checked) }
+                        },
+                    )
+                    GroupDivider()
                     Text(
                         text = "更多个性化设置（头像、人设提示词、定时早晚报与隐私排除会话）可在 AI 助手会话详情中配置。",
                         fontSize = 11.5.sp,
                         color = MiuixTheme.colorScheme.onBackgroundVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AndroidAiWebSearchSection(
+    store: AppStore,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val savedAiConfig = store.prefsState.aiConfig.sanitized()
+    val savedProviders = savedAiConfig.effectiveProviders
+    val savedWs = savedAiConfig.webSearch
+    val activeChatProviderId = savedAiConfig.resolveProfile(AiModelSlot.CHAT)?.providerId.orEmpty()
+
+    var format by remember(savedWs) { mutableStateOf(savedWs.format) }
+    var providerId by remember(savedWs) { mutableStateOf(savedWs.providerId) }
+    var useCustomUrl by remember(savedWs) {
+        mutableStateOf(savedWs.format != AiWebSearchFormat.TOOLS_SEARCH || savedWs.searchEndpointUrl.isNotBlank())
+    }
+    var searchEndpointUrl by remember(savedWs) { mutableStateOf(savedWs.searchEndpointUrl) }
+    var fetchEndpointUrl by remember(savedWs) { mutableStateOf(savedWs.fetchEndpointUrl) }
+    var apiKey by remember(savedWs) { mutableStateOf(savedWs.apiKey) }
+    var showKey by remember { mutableStateOf(false) }
+    var maxResults by remember(savedWs) { mutableStateOf(savedWs.maxResults) }
+    var includeContent by remember(savedWs) { mutableStateOf(savedWs.includeContent) }
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<AiWebSearchTestResult?>(null) }
+
+    val draft = remember(
+        savedWs.enabled,
+        format,
+        providerId,
+        useCustomUrl,
+        searchEndpointUrl,
+        fetchEndpointUrl,
+        apiKey,
+        maxResults,
+        includeContent,
+    ) {
+        AiWebSearchConfig(
+            enabled = savedWs.enabled,
+            format = format,
+            providerId = if (format == AiWebSearchFormat.TOOLS_SEARCH && !useCustomUrl) providerId else "",
+            searchEndpointUrl = if (format == AiWebSearchFormat.TOOLS_SEARCH && !useCustomUrl) "" else searchEndpointUrl.trim(),
+            fetchEndpointUrl = fetchEndpointUrl.trim(),
+            apiKey = apiKey.trim(),
+            maxResults = maxResults,
+            includeContent = includeContent,
+        ).sanitized()
+    }
+    val isDirty = draft != savedWs
+    val resolvedSearchUrl = remember(draft, savedProviders, activeChatProviderId) {
+        draft.resolvePreviewSearchUrl(savedProviders, activeChatProviderId)
+    }
+    val resolvedFetchUrl = remember(draft, savedProviders, activeChatProviderId) {
+        draft.resolvePreviewFetchUrl(savedProviders, activeChatProviderId)
+    }
+
+    val hintText = when {
+        !savedWs.enabled -> "未启用"
+        resolvedSearchUrl != null -> "${savedWs.format.label} · 已就绪"
+        else -> "待配置地址"
+    }
+
+    SectionGroup(title = "联网搜索技能", hint = hintText) {
+        GlassSwitchPreference(
+            title = "启用联网搜索与网页抓取",
+            summary = "让所有已接入模型调用 v1/tools/search、v1/tools/fetch 或第三方搜索 API 获取实时信息（跨端同步 Bifröst）",
+            startAction = { SettingIcon(MiuixIcons.CloudFill) },
+            checked = savedWs.enabled,
+            onCheckedChange = { checked ->
+                store.setAiConfig(savedAiConfig.copy(webSearch = draft.copy(enabled = checked)).sanitized())
+            },
+        )
+        if (savedWs.enabled) {
+            GroupDivider()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "搜索接口协议",
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AiWebSearchFormat.entries.forEach { item ->
+                        AndroidAiChip(label = item.label, selected = format == item) {
+                            format = item
+                            if (item != AiWebSearchFormat.TOOLS_SEARCH) {
+                                useCustomUrl = true
+                            }
+                            testResult = null
+                        }
+                    }
+                }
+
+                if (format == AiWebSearchFormat.TOOLS_SEARCH) {
+                    Text(
+                        text = "服务来源（可直接复用上方提供商）",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AndroidAiChip(label = "跟随主力提供商", selected = !useCustomUrl && providerId.isEmpty()) {
+                            useCustomUrl = false
+                            providerId = ""
+                            testResult = null
+                        }
+                        savedProviders.forEach { prov ->
+                            AndroidAiChip(label = "复用 ${prov.displayName}", selected = !useCustomUrl && providerId == prov.id) {
+                                useCustomUrl = false
+                                providerId = prov.id
+                                testResult = null
+                            }
+                        }
+                        AndroidAiChip(label = "自定义地址", selected = useCustomUrl) {
+                            useCustomUrl = true
+                            testResult = null
+                        }
+                    }
+                }
+
+                if (useCustomUrl || format != AiWebSearchFormat.TOOLS_SEARCH) {
+                    TextField(
+                        value = searchEndpointUrl,
+                        onValueChange = {
+                            searchEndpointUrl = it
+                            testResult = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = format.urlPlaceholder,
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                    )
+                }
+
+                if (resolvedSearchUrl != null) {
+                    Text(
+                        text = buildString {
+                            append("搜索端点：$resolvedSearchUrl")
+                            if (!resolvedFetchUrl.isNullOrBlank()) {
+                                append("\n网页抓取：$resolvedFetchUrl")
+                            }
+                        },
+                        fontSize = 11.5.sp,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    )
+                }
+
+                if (useCustomUrl || format != AiWebSearchFormat.TOOLS_SEARCH || apiKey.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "搜索接口 API Key（可选）",
+                            fontSize = 12.5.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                        TextButton(
+                            text = if (showKey) "隐藏" else "显示",
+                            minHeight = 30.dp,
+                            onClick = { showKey = !showKey },
+                        )
+                    }
+                    TextField(
+                        value = apiKey,
+                        onValueChange = {
+                            apiKey = it
+                            testResult = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "填写搜索接口密钥（如 sk-... / tvly-...）",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                        visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    )
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(5, 8, 12, 15).forEach { cnt ->
+                        AndroidAiChip(label = "$cnt 条", selected = maxResults == cnt) { maxResults = cnt }
+                    }
+                    AndroidAiChip(
+                        label = if (includeContent) "✓ 附带正文 (need_content)" else "仅摘要",
+                        selected = includeContent,
+                    ) {
+                        includeContent = !includeContent
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextButton(
+                        text = if (testing) "测试中…" else "测试搜索",
+                        enabled = !testing && resolvedSearchUrl != null,
+                        minHeight = 36.dp,
+                        onClick = {
+                            testing = true
+                            testResult = null
+                            scope.launch {
+                                val res = store.testAiWebSearch(draft)
+                                testing = false
+                                testResult = res
+                            }
+                        },
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    TextButton(
+                        text = if (isDirty) "保存搜索配置" else "已保存",
+                        colors = if (isDirty) ButtonDefaults.textButtonColorsPrimary() else ButtonDefaults.textButtonColors(),
+                        enabled = isDirty,
+                        minHeight = 36.dp,
+                        onClick = {
+                            store.setAiConfig(savedAiConfig.copy(webSearch = draft).sanitized())
+                            Toast.makeText(context, "已保存联网搜索配置", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+
+                testResult?.let { res ->
+                    Text(
+                        text = buildString {
+                            append(res.message)
+                            if (res.ok && res.topTitle.isNotBlank()) {
+                                append(" · 首条：${res.topTitle.take(40)}")
+                            }
+                        },
+                        fontSize = 12.sp,
+                        color = if (res.ok) Color(0xFF16A34A) else Color(0xFFE53935),
                     )
                 }
             }
