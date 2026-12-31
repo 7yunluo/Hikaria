@@ -6225,6 +6225,7 @@ class AppStore(
         mode: CloudHistoryFetchMode = CloudHistoryFetchMode.LATEST,
         anchorMessageId: String? = null,
     ): Boolean {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) return false
         if (!bridgeClient.isConnected) {
             emitToast("请先连接 Bifröst")
             return false
@@ -8445,7 +8446,7 @@ class AppStore(
         val seen = HashSet<Long>(targets.size)
         return buildList(targets.size) {
             for ((roomId, name) in targets) {
-                if (seen.add(roomId)) {
+                if (!AiAssistantIds.isAiAssistantRoom(roomId) && seen.add(roomId)) {
                     add(roomId to ensureTargetRoomExists(roomId, name))
                 }
             }
@@ -9140,6 +9141,7 @@ class AppStore(
     }
 
     fun markMessageUnreadFrom(roomId: Long, messageId: String) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) return
         if (messageId.isBlank()) return
         if (!bridgeClient.isConnected) {
             emitToast("Bifröst 未连接，无法标为未读")
@@ -9172,6 +9174,10 @@ class AppStore(
         originRoomId: Long,
         targets: List<Pair<Long, String>>,
     ): Boolean {
+        if (AiAssistantIds.isAiAssistantRoom(originRoomId)) {
+            emitToast("AI 助手消息暂不支持合并转发，请使用逐条转发")
+            return false
+        }
         val sorted = messages.filterNot { it.system || it.deleted }.sortedBy { it.time }
         if (sorted.isEmpty()) {
             emitToast("请选择要合并转发的消息")
@@ -12305,6 +12311,7 @@ class AppStore(
     }
 
     fun recallMessage(roomId: Long, messageId: String) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) return
         val trimmedId = messageId.trim()
         if (trimmedId.isEmpty()) return
         if (trimmedId.startsWith("pending-")) {
@@ -12572,6 +12579,10 @@ class AppStore(
     }
 
     fun repeatMessage(roomId: Long, message: Message): Boolean {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            emitToast("AI 助手会话暂不支持复读")
+            return false
+        }
         if (!BridgeJsonMapper.canRepeatMessage(message)) {
             emitToast("该消息暂不支持复读")
             return false
@@ -12734,6 +12745,7 @@ class AppStore(
     }
 
     fun markRoomUnread(roomId: Long) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) return
         var targetCount = 1
         updateSingleRoom(roomId) { room ->
             targetCount = maxOf(room.unreadCount, 1)
@@ -12745,6 +12757,10 @@ class AppStore(
     }
 
     fun setRoomPriority(roomId: Long, priority: Int) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            updateAiAssistantProfile { it.copy(muted = priority <= 2) }
+            return
+        }
         val clamped = priority.coerceIn(1, 5)
         updateSingleRoom(roomId) { it.copy(priority = clamped) }
         if (bridgeClient.isConnected) {
@@ -12907,6 +12923,9 @@ class AppStore(
 
     suspend fun loadUserProfileDetail(target: UserProfileTarget): UserProfile {
         val initial = buildInitialUserProfile(target)
+        if (AiAssistantIds.isAiAssistantRoom(target.userId)) {
+            return initial.copy(isLoading = false)
+        }
         scheduleAvatarRefresh(listOf(target.userId))
         if (!bridgeClient.isConnected || target.userId <= 0L) {
             return initial.copy(isLoading = false)
@@ -17981,6 +18000,7 @@ class AppStore(
 
     fun sendPoke(roomId: Long, userId: Long) {
         if (roomId == 0L || userId <= 0L) return
+        if (AiAssistantIds.isAiAssistantRoom(roomId) || AiAssistantIds.isAiAssistantRoom(userId)) return
         if (!bridgeClient.isConnected) {
             emitToast("Bifröst 未连接，无法拍一拍")
             return
@@ -18958,6 +18978,10 @@ class AppStore(
     }
 
     fun removeRoom(roomId: Long) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            setAiAssistantEnabled(false)
+            return
+        }
         rooms = rooms.filterNot { it.roomId == roomId }
         if (selectedRoomId == roomId) {
             closeRoom()
@@ -18972,6 +18996,11 @@ class AppStore(
         val clean = remark.trim()
         if (clean.isEmpty()) {
             emitToast("备注名称不能为空")
+            return
+        }
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            updateAiAssistantProfile { it.copy(name = clean) }
+            emitToast("已更新助手名称为「$clean」")
             return
         }
         updateSingleRoom(roomId) { it.copy(roomName = clean) }
@@ -19380,6 +19409,10 @@ class AppStore(
     }
 
     fun ignoreRoom(roomId: Long) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            setAiAssistantEnabled(false)
+            return
+        }
         val targetName = roomById(roomId)?.roomName ?: roomId.toString()
         val nextRooms = rooms.filterNot { it.roomId == roomId }
         rooms = nextRooms

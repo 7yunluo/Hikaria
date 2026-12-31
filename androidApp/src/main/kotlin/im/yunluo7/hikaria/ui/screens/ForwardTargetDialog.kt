@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.data.UserSearchMatcher
 import im.yunluo7.hikaria.model.ContactItem
@@ -88,7 +89,7 @@ fun ForwardTargetDialog(
         buildList {
             rooms.sortedWith(compareByDescending<Room> { it.isPinned }.thenByDescending { it.utime })
                 .forEach { r ->
-                    if (seen.add(r.roomId)) {
+                    if (!AiAssistantIds.isAiAssistantRoom(r.roomId) && seen.add(r.roomId)) {
                         add(
                             ForwardTargetItem(
                                 roomId = r.roomId,
@@ -100,7 +101,7 @@ fun ForwardTargetDialog(
                     }
                 }
             ContactAlphabetIndex.sortContacts(contacts).forEach { c ->
-                if (seen.add(c.id)) {
+                if (!AiAssistantIds.isAiAssistantRoom(c.id) && seen.add(c.id)) {
                     add(
                         ForwardTargetItem(
                             roomId = c.id,

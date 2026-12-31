@@ -592,10 +592,14 @@ fun WindowScope.ChatPane(
     val mediaCache = LocalMediaCache.current
     val plusOneMessageIdsState = remember(room.roomId) {
         mutableStateOf(
-            MessageRepeatPolicy.computePlusOneMessageIds(
-                messages = messages,
-                isAtLiveTail = !windowState.hasMoreNewer,
-            ),
+            if (AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                emptySet()
+            } else {
+                MessageRepeatPolicy.computePlusOneMessageIds(
+                    messages = messages,
+                    isAtLiveTail = !windowState.hasMoreNewer,
+                )
+            },
         )
     }
     val groupMembers = remember(store, room.roomId, room.isGroup) {
@@ -1275,7 +1279,11 @@ fun WindowScope.ChatPane(
             }
     }
     val onDoubleClickReplyFromRow = remember(room.roomId, store) {
-        { msg: Message -> startReplyInRoom(msg) }
+        { msg: Message ->
+            if (!AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                startReplyInRoom(msg)
+            }
+        }
     }
     val onAutoRenewImageFromRow = remember(room.roomId, store) {
         { targetMsg: Message ->
@@ -2573,6 +2581,12 @@ private fun ChatRoomEffectsHost(
     val isProgrammaticScrolling = isProgrammaticScrollingState.value
 
     LaunchedEffect(roomId, messages, windowState.hasMoreNewer) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            if (plusOneMessageIdsState.value.isNotEmpty()) {
+                plusOneMessageIdsState.value = emptySet()
+            }
+            return@LaunchedEffect
+        }
         val initial = MessageRepeatPolicy.computePlusOneMessageIds(
             messages = messages,
             isAtLiveTail = !windowState.hasMoreNewer,
@@ -3975,19 +3989,21 @@ private fun ChatBottomOverlayHost(
                             }
                         },
                     )
-                    TextButton(
-                        text = "合并转发",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        enabled = selectedIds.isNotEmpty(),
-                        onClick = {
-                            val chosen = messagesState.value.filter { it.id in selectedIdsState.value }
-                            if (chosen.isNotEmpty()) {
-                                onOpenForwardTargets(ForwardTargetRequest(chosen, merged = true))
-                            }
-                            selectionModeState.value = false
-                            selectedIdsState.value = emptySet()
-                        },
-                    )
+                    if (!AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                        TextButton(
+                            text = "合并转发",
+                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                            enabled = selectedIds.isNotEmpty(),
+                            onClick = {
+                                val chosen = messagesState.value.filter { it.id in selectedIdsState.value }
+                                if (chosen.isNotEmpty()) {
+                                    onOpenForwardTargets(ForwardTargetRequest(chosen, merged = true))
+                                }
+                                selectionModeState.value = false
+                                selectedIdsState.value = emptySet()
+                            },
+                        )
+                    }
                 }
             }
         }
@@ -4116,9 +4132,10 @@ private fun ChatMessageContextMenuHost(
     onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
 ) {
     val menuAnchor = menuAnchorState.value
-    LaunchedEffect(menuAnchor?.message?.id, roomId, selfGroupRole) {
+    val isAiAssistantRoom = AiAssistantIds.isAiAssistantRoom(roomId)
+    LaunchedEffect(menuAnchor?.message?.id, roomId, selfGroupRole, isAiAssistantRoom) {
         val anchorMsg = menuAnchor?.message
-        if (anchorMsg != null && GroupManagementPolicy.canManageEssence(isGroup, anchorMsg, selfGroupRole)) {
+        if (!isAiAssistantRoom && anchorMsg != null && GroupManagementPolicy.canManageEssence(isGroup, anchorMsg, selfGroupRole)) {
             store.ensureGroupEssenceIndexLoaded(roomId)
         }
     }
@@ -4130,8 +4147,9 @@ private fun ChatMessageContextMenuHost(
         anchor = menuAnchor,
         isGroup = isGroup,
         antiRecallEnabled = store.prefsState.antiRecallEnabled,
-        canSetMessageReaction = !readOnlyMode && store.canSetMessageReaction,
+        canSetMessageReaction = !readOnlyMode && !isAiAssistantRoom && store.canSetMessageReaction,
         readOnlyMode = readOnlyMode,
+        isAiAssistantRoom = isAiAssistantRoom,
         recentReactionKeys = store.prefsState.recentReactionKeys,
         selfRole = selfGroupRole,
         groupMembersById = groupMembersById,
@@ -4160,6 +4178,21 @@ private fun ChatMessageContextMenuHost(
             menuAnchorState.value = null
             val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
             store.repeatMessage(targetRoomId, msg)
+        },
+        onRegenerateAiMessage = { msg ->
+            menuAnchorState.value = null
+            store.regenerateAiAssistantReply(msg.id)
+        },
+        onStopAiGeneration = {
+            menuAnchorState.value = null
+            store.stopAiAssistantGeneration()
+        },
+        onResendAiMessage = { msg ->
+            menuAnchorState.value = null
+            val text = msg.content.trim()
+            if (text.isNotEmpty()) {
+                store.sendAiAssistantMessage(text)
+            }
         },
         onCopy = { _, text ->
             menuAnchorState.value = null

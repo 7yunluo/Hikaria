@@ -2206,7 +2206,11 @@ fun ChatScreen(
             onResolveFileUrl = { msg, file, onResolved ->
                 store.resolveFileDownloadUrl(room.roomId, msg.id, file, onResolved)
             },
-            onSwipeReply = { msg -> triggerReply(msg) },
+            onSwipeReply = { msg ->
+                if (!AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                    triggerReply(msg)
+                }
+            },
             onToggleSelect = { msg ->
                 if (selectedMessageIds.containsKey(msg.id)) {
                     selectedMessageIds.remove(msg.id)
@@ -2394,13 +2398,20 @@ fun ChatScreen(
                 }
             },
             onPokeSender = { senderId ->
-                if (senderId > 0L) {
+                if (!AiAssistantIds.isAiAssistantRoom(room.roomId) &&
+                    !AiAssistantIds.isAiAssistantRoom(senderId) &&
+                    senderId > 0L
+                ) {
                     lastPokeSentAtMs = System.currentTimeMillis()
                     store.sendPoke(room.roomId, senderId)
                 }
             },
             onOpenUserProfile = { target ->
-                userProfileTarget = target
+                if (AiAssistantIds.isAiAssistantRoom(target.userId)) {
+                    showRoomInfo = true
+                } else {
+                    userProfileTarget = target
+                }
             },
             onMentionSender = { senderId, name ->
                 if (room.isGroup && senderId > 0L) {
@@ -2415,7 +2426,13 @@ fun ChatScreen(
             },
             onAvatarLongClick = { anchor ->
                 reactionUsersAnchorState.value = null
-                avatarMenuAnchorState.value = anchor
+                if (AiAssistantIds.isAiAssistantRoom(room.roomId) || AiAssistantIds.isAiAssistantRoom(anchor.userId)) {
+                    if (AiAssistantIds.isAiAssistantRoom(anchor.userId)) {
+                        showRoomInfo = true
+                    }
+                } else {
+                    avatarMenuAnchorState.value = anchor
+                }
             },
             onReactionLongClick = { anchor ->
                 menuAnchorState.value = null
@@ -2936,7 +2953,7 @@ fun ChatScreen(
                                 isSearchActive = isSearchActive,
                                 multiSelectMode = multiSelectMode,
                                 isSelected = isSelected,
-                                canSwipeReply = canSwipeToReply(
+                                canSwipeReply = !AiAssistantIds.isAiAssistantRoom(room.roomId) && canSwipeToReply(
                                     message = msg,
                                     multiSelectMode = multiSelectMode,
                                     isMenuOpen = isFocusedRow,
@@ -3051,6 +3068,9 @@ fun ChatScreen(
                     }
                     val plusOneMessageIdsState = remember(room.roomId) {
                         derivedStateOf {
+                            if (AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                                return@derivedStateOf emptySet()
+                            }
                             val rev = plusOneHashRevisionState.longValue
                             val msgs = displayedMessagesState.value
                             val atLiveTail = !hasMoreNewerState.value
@@ -3353,7 +3373,7 @@ fun ChatScreen(
                                     isSearchActive = isSearchActive,
                                     multiSelectMode = multiSelectMode,
                                     isSelected = isSelected,
-                                    canSwipeReply = canSwipeToReply(
+                                    canSwipeReply = !AiAssistantIds.isAiAssistantRoom(room.roomId) && canSwipeToReply(
                                         message = msg,
                                         multiSelectMode = multiSelectMode,
                                         isMenuOpen = isFocusedRow,
@@ -3738,7 +3758,9 @@ fun ChatScreen(
                 } else {
                     val onTopBarTitleClick = remember(room.roomId, room.roomName, room.isGroup) {
                         {
-                            if (!room.isGroup && room.roomId > 0L) {
+                            if (AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                                showRoomInfo = true
+                            } else if (!room.isGroup && room.roomId > 0L) {
                                 userProfileTarget = UserProfileTarget(
                                     userId = room.roomId,
                                     nameHint = room.roomName,
@@ -3778,7 +3800,16 @@ fun ChatScreen(
                         onTitleClick = onTopBarTitleClick,
                         onSearchClick = onTopBarSearchClick,
                         onInfoClick = onTopBarInfoClick,
-                        showVoiceCallButton = store.supportsVoiceCall,
+                        subtitleOverride = if (AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                            when {
+                                store.aiAssistantGenerating -> store.aiAssistantStatusHint.ifBlank { "正在思考…" }
+                                store.supportsBridgeAiRuntime -> "✦ Bifröst 服务端运行"
+                                else -> store.aiAssistantProfile.subtitle.ifBlank { "内置 AI 助手" }
+                            }
+                        } else {
+                            null
+                        },
+                        showVoiceCallButton = store.supportsVoiceCall && !AiAssistantIds.isAiAssistantRoom(room.roomId),
                         onVoiceCallClick = {
                             if (room.isGroup) {
                                 if (joinedThisGroupVoice) {
@@ -4146,6 +4177,7 @@ fun ChatScreen(
                     selectedCount = selectedMessageIds.size,
                     backdrop = backdrop,
                     quoteEnabled = quoteEnabled,
+                    allowMergedForward = !AiAssistantIds.isAiAssistantRoom(room.roomId),
                     onCopy = {
                         val textOptions = store.prefsState.chatTextDisplayOptions
                         val chosen = allMessages.filter { selectedMessageIds.containsKey(it.id) }
@@ -6371,7 +6403,7 @@ fun ChatScreen(
             )
         }
 
-        userProfileTarget?.let { target ->
+        userProfileTarget?.takeUnless { AiAssistantIds.isAiAssistantRoom(it.userId) }?.let { target ->
             val selfUin = (store.sessionState as? BridgeSessionState.Connected)?.account?.uin
                 ?: store.selfAccount?.uin
                 ?: 0L
@@ -6561,6 +6593,7 @@ private fun ChatCompactTopBarHost(
     onTitleClick: () -> Unit,
     onSearchClick: () -> Unit,
     onInfoClick: () -> Unit,
+    subtitleOverride: String? = null,
     showVoiceCallButton: Boolean = false,
     onVoiceCallClick: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -6630,7 +6663,7 @@ private fun ChatCompactTopBarHost(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val subtitle: String? = if (isGroup) {
+            val subtitle: String? = subtitleOverride ?: if (isGroup) {
                 if (effectiveMemberCount > 0) "$effectiveMemberCount 位成员" else "群聊"
             } else {
                 when (online) {
@@ -6788,9 +6821,10 @@ private fun ChatContextMenusHost(
     val antiRecallEnabled by remember(store) {
         derivedStateOf { store.prefsState.antiRecallEnabled }
     }
-    LaunchedEffect(menuAnchor?.message?.id, roomId, chatSelfRole) {
+    val isAiAssistantRoom = AiAssistantIds.isAiAssistantRoom(roomId)
+    LaunchedEffect(menuAnchor?.message?.id, roomId, chatSelfRole, isAiAssistantRoom) {
         val anchorMsg = menuAnchor?.message
-        if (anchorMsg != null && GroupManagementPolicy.canManageEssence(isGroup, anchorMsg, chatSelfRole)) {
+        if (!isAiAssistantRoom && anchorMsg != null && GroupManagementPolicy.canManageEssence(isGroup, anchorMsg, chatSelfRole)) {
             store.ensureGroupEssenceIndexLoaded(roomId)
         }
     }
@@ -6798,7 +6832,8 @@ private fun ChatContextMenusHost(
         anchor = menuAnchor,
         isGroup = isGroup,
         antiRecallEnabled = antiRecallEnabled,
-        canSetMessageReaction = store.canSetMessageReaction,
+        canSetMessageReaction = !isAiAssistantRoom && store.canSetMessageReaction,
+        isAiAssistantRoom = isAiAssistantRoom,
         recentReactionKeys = recentReactionKeys,
         selfRole = chatSelfRole,
         groupMembersById = groupMembersById,
@@ -6824,6 +6859,27 @@ private fun ChatContextMenusHost(
         },
         onRepeat = { msg ->
             store.repeatMessage(roomId, msg)
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
+            menuAnchorState.value = null
+        },
+        onRegenerateAiMessage = { msg ->
+            store.regenerateAiAssistantReply(msg.id)
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
+            menuAnchorState.value = null
+        },
+        onStopAiGeneration = {
+            store.stopAiAssistantGeneration()
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
+            menuAnchorState.value = null
+        },
+        onResendAiMessage = { msg ->
+            val text = msg.content.trim()
+            if (text.isNotEmpty()) {
+                store.sendAiAssistantMessage(text)
+            }
             focusedTextSelectionHost?.clearSelection()
             focusController?.endFocus()
             menuAnchorState.value = null
@@ -10268,6 +10324,7 @@ private fun MultiSelectBottomBar(
     selectedCount: Int,
     backdrop: LayerBackdrop? = null,
     quoteEnabled: Boolean = false,
+    allowMergedForward: Boolean = true,
     onCopy: () -> Unit,
     onForward: () -> Unit,
     onMergedForward: () -> Unit,
@@ -10321,8 +10378,10 @@ private fun MultiSelectBottomBar(
                 ComposerActionChip("转发") {
                     if (selectedCount > 0) onForward()
                 }
-                ComposerActionChip("合并转发") {
-                    if (selectedCount > 0) onMergedForward()
+                if (allowMergedForward) {
+                    ComposerActionChip("合并转发") {
+                        if (selectedCount > 0) onMergedForward()
+                    }
                 }
                 ComposerActionChip("删除", textColor = MiuixTheme.colorScheme.error) {
                     if (selectedCount > 0) onDelete()

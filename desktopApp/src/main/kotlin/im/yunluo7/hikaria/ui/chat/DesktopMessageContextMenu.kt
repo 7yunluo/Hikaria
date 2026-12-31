@@ -469,7 +469,8 @@ internal fun canShowDesktopMessageReactions(
     isGroup: Boolean,
     message: Message,
     canSetMessageReaction: Boolean = true,
-): Boolean = canReactToMessage(
+    isAiAssistantRoom: Boolean = false,
+): Boolean = !isAiAssistantRoom && canReactToMessage(
     isGroup = isGroup,
     message = message,
     canSetMessageReaction = canSetMessageReaction,
@@ -483,12 +484,16 @@ internal fun DesktopMessageContextMenu(
     antiRecallEnabled: Boolean,
     canSetMessageReaction: Boolean = true,
     readOnlyMode: Boolean = false,
+    isAiAssistantRoom: Boolean = false,
     recentReactionKeys: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onReact: (Message, ReactionChoice) -> Unit,
     onReply: (Message) -> Unit,
     onMention: (Message) -> Unit = {},
     onRepeat: (Message) -> Unit,
+    onRegenerateAiMessage: ((Message) -> Unit)? = null,
+    onStopAiGeneration: (() -> Unit)? = null,
+    onResendAiMessage: ((Message) -> Unit)? = null,
     onCopy: (Message, String) -> Unit,
     onCopySelectedText: (String) -> Unit = {},
     onCopyImage: (Message) -> Unit,
@@ -557,7 +562,7 @@ internal fun DesktopMessageContextMenu(
     val canReactNow = currentAnchor != null &&
         resolveDesktopMessageMenuMode(currentAnchor.selectedText) == DesktopMessageMenuMode.MESSAGE &&
         !readOnlyMode &&
-        canShowDesktopMessageReactions(isGroup, currentAnchor.message, canSetMessageReaction)
+        canShowDesktopMessageReactions(isGroup, currentAnchor.message, canSetMessageReaction, isAiAssistantRoom)
 
     val reactionDropletState = rememberDropletAdhesionState(
         targetOpen = anchor != null && canReactNow && !reactionExpanded,
@@ -693,21 +698,21 @@ internal fun DesktopMessageContextMenu(
         !msg.deleted && msg.files.any { it.isVideo }
     }
     val canRevealVideo = hasVideoFile && isVideoCached(msg)
-    val canRepeat = remember(msg.id, msg.content, msg.code, msg.files, msg.deleted, msg.system) {
-        BridgeJsonMapper.canRepeatMessage(msg)
+    val canRepeat = remember(msg.id, msg.content, msg.code, msg.files, msg.deleted, msg.system, isAiAssistantRoom) {
+        !isAiAssistantRoom && BridgeJsonMapper.canRepeatMessage(msg)
     }
-    val pendingActions = remember(msg.id, msg.sendStatus, readOnlyMode) {
-        resolveDesktopPendingMessageMenuActions(msg, readOnlyMode)
+    val pendingActions = remember(msg.id, msg.sendStatus, readOnlyMode, isAiAssistantRoom) {
+        if (isAiAssistantRoom) emptyList() else resolveDesktopPendingMessageMenuActions(msg, readOnlyMode)
     }
     val targetRole = remember(msg.senderId, msg.role, groupMembersById) {
         GroupRoleRank.from(groupMembersById[msg.senderId]?.role ?: msg.role)
     }
-    val canRecall = GroupManagementPolicy.canRecallMessage(isGroup, msg, selfRole, targetRole)
+    val canRecall = !isAiAssistantRoom && GroupManagementPolicy.canRecallMessage(isGroup, msg, selfRole, targetRole)
 
     val isSelf = msg.isSelf
     val canReact = menuMode == DesktopMessageMenuMode.MESSAGE &&
         !readOnlyMode &&
-        canShowDesktopMessageReactions(isGroup, msg, canSetMessageReaction)
+        canShowDesktopMessageReactions(isGroup, msg, canSetMessageReaction, isAiAssistantRoom)
     LaunchedEffect(canReact) {
         if (!canReact) {
             reactionExpanded = false
@@ -1208,6 +1213,109 @@ internal fun DesktopMessageContextMenu(
                                 onClick = { if (anchor != null) onLocateMessage(msg) },
                             )
                         }
+                        if (isAiAssistantRoom) {
+                            if (!readOnlyMode && !msg.deleted) {
+                                if (!msg.isSelf) {
+                                    if (msg.sendStatus == SendStatus.SENDING && onStopAiGeneration != null) {
+                                        DesktopContextMenuRow(
+                                            icon = MiuixIcons.Close,
+                                            label = "停止生成",
+                                            textColor = dangerColor,
+                                            hoverBg = liuli.hoverOverlay,
+                                            onClick = { if (anchor != null) onStopAiGeneration() },
+                                        )
+                                    } else if (msg.sendStatus != SendStatus.SENDING && onRegenerateAiMessage != null) {
+                                        DesktopContextMenuRow(
+                                            icon = MiuixIcons.Refresh,
+                                            label = "重新生成",
+                                            textColor = liuli.onGlass,
+                                            hoverBg = liuli.hoverOverlay,
+                                            onClick = { if (anchor != null) onRegenerateAiMessage(msg) },
+                                        )
+                                    }
+                                } else if (msg.content.isNotBlank() && onResendAiMessage != null) {
+                                    DesktopContextMenuRow(
+                                        icon = MiuixIcons.Refresh,
+                                        label = "再次发送",
+                                        textColor = liuli.onGlass,
+                                        hoverBg = liuli.hoverOverlay,
+                                        onClick = { if (anchor != null) onResendAiMessage(msg) },
+                                    )
+                                }
+                            }
+                            if (hasCopyableText) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Copy,
+                                    label = if (canCopyImage || targetGenericFile != null) "复制文字" else "复制",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onCopy(msg, copyText) },
+                                )
+                            }
+                            val rawMarkdown = msg.content.trim()
+                            if (!msg.isSelf && msg.isMarkdown && !msg.deleted && rawMarkdown.isNotEmpty() && rawMarkdown != copyText) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Copy,
+                                    label = "复制 Markdown",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onCopy(msg, rawMarkdown) },
+                                )
+                            }
+                            if (canCopyImage) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Copy,
+                                    label = if (isStickerMessage || standaloneSingleFaceId != null) "复制表情" else "复制图片",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onCopyImage(msg) },
+                                )
+                            }
+                            if (canSaveImage) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Download,
+                                    label = if (isStickerMessage) "保存表情" else "保存图片",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onSaveImage(msg) },
+                                )
+                            }
+                            if (!msg.deleted && msg.sendStatus != SendStatus.SENDING) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Forward,
+                                    label = "转发",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onForward(msg) },
+                                )
+                            }
+                            if (onQuote != null && msg.sendStatus != SendStatus.SENDING && ChatQuoteFormatter.canQuoteMessage(msg, antiRecallEnabled)) {
+                                DesktopContextMenuRow(
+                                    icon = QuoteIcon,
+                                    label = "Quote",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onQuote(msg) },
+                                )
+                            }
+                            if (!readOnlyMode) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.SelectAll,
+                                    label = "多选",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onMultiSelect(msg) },
+                                )
+                                DesktopContextMenuDivider(liuli.hairline)
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.Delete,
+                                    label = "删除",
+                                    textColor = dangerColor,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onDelete(msg) },
+                                )
+                            }
+                        } else {
                         if (!readOnlyMode && !msg.deleted) {
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Reply,
@@ -1465,6 +1573,7 @@ internal fun DesktopMessageContextMenu(
                                 hoverBg = liuli.hoverOverlay,
                                 onClick = { if (anchor != null) onDelete(msg) },
                             )
+                        }
                         }
                         }
                         }

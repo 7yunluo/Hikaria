@@ -114,6 +114,7 @@ import coil3.size.Precision
 import im.yunluo7.hikaria.data.canReactToMessage
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.protocol.ChatQuoteFormatter
@@ -141,6 +142,7 @@ import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.Copy
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Download
@@ -149,6 +151,7 @@ import top.yukonga.miuix.kmp.icon.extended.Filter
 import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Messages
+import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.SelectAll
 import top.yukonga.miuix.kmp.icon.extended.Undo
@@ -661,7 +664,8 @@ internal fun canShowAndroidMessageReactions(
     isGroup: Boolean,
     message: Message,
     canSetMessageReaction: Boolean = true,
-): Boolean = canReactToMessage(
+    isAiAssistantRoom: Boolean = false,
+): Boolean = !isAiAssistantRoom && canReactToMessage(
     isGroup = isGroup,
     message = message,
     canSetMessageReaction = canSetMessageReaction,
@@ -674,11 +678,15 @@ internal fun MessageContextMenu(
     antiRecallEnabled: Boolean = false,
     canSetMessageReaction: Boolean = true,
     readOnlyMode: Boolean = false,
+    isAiAssistantRoom: Boolean = false,
     recentReactionKeys: List<String> = emptyList(),
     onDismiss: () -> Unit,
     onReact: (Message, ReactionChoice) -> Unit,
     onReply: (Message) -> Unit,
     onRepeat: (Message) -> Unit,
+    onRegenerateAiMessage: ((Message) -> Unit)? = null,
+    onStopAiGeneration: (() -> Unit)? = null,
+    onResendAiMessage: ((Message) -> Unit)? = null,
     onCopy: (Message, String) -> Unit,
     onCopySelectedText: ((String) -> Unit)? = null,
     onSaveImage: (Message) -> Unit,
@@ -769,7 +777,7 @@ internal fun MessageContextMenu(
 
     val canReactNow = currentAnchor != null &&
         !readOnlyMode &&
-        canShowAndroidMessageReactions(isGroup, currentAnchor.message, canSetMessageReaction)
+        canShowAndroidMessageReactions(isGroup, currentAnchor.message, canSetMessageReaction, isAiAssistantRoom)
 
     val reactionDropletState = rememberDropletAdhesionState(
         targetOpen = anchor != null && canReactNow && !reactionExpanded && !isSelectingText,
@@ -907,16 +915,16 @@ internal fun MessageContextMenu(
     val isStickerMessage = remember(msg.id, msg.files) {
         msg.files.isNotEmpty() && msg.files.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
     }
-    val canRepeat = remember(msg.id, msg.content, msg.code, msg.files, msg.deleted, msg.system) {
-        BridgeJsonMapper.canRepeatMessage(msg)
+    val canRepeat = remember(msg.id, msg.content, msg.code, msg.files, msg.deleted, msg.system, isAiAssistantRoom) {
+        !isAiAssistantRoom && BridgeJsonMapper.canRepeatMessage(msg)
     }
     val targetRole = remember(msg.senderId, msg.role, groupMembersById) {
         GroupRoleRank.from(groupMembersById[msg.senderId]?.role ?: msg.role)
     }
-    val isPending = msg.isSelf && msg.id.startsWith("pending-") && !msg.deleted
-    val canRecall = GroupManagementPolicy.canRecallMessage(isGroup, msg, selfRole, targetRole)
+    val isPending = !isAiAssistantRoom && msg.isSelf && msg.id.startsWith("pending-") && !msg.deleted
+    val canRecall = !isAiAssistantRoom && GroupManagementPolicy.canRecallMessage(isGroup, msg, selfRole, targetRole)
     val isSelf = msg.isSelf
-    val canReact = !readOnlyMode && canShowAndroidMessageReactions(isGroup, msg, canSetMessageReaction)
+    val canReact = !readOnlyMode && canShowAndroidMessageReactions(isGroup, msg, canSetMessageReaction, isAiAssistantRoom)
     LaunchedEffect(canReact) {
         if (!canReact) {
             reactionExpanded = false
@@ -1410,6 +1418,96 @@ internal fun MessageContextMenu(
                                     onClick = { if (anchor != null) onLocateMessage(msg) },
                                 )
                             }
+                            if (isAiAssistantRoom) {
+                                if (!readOnlyMode && !msg.deleted) {
+                                    if (!msg.isSelf) {
+                                        if (msg.sendStatus == SendStatus.SENDING && onStopAiGeneration != null) {
+                                            MessageMenuRow(
+                                                icon = MiuixIcons.Close,
+                                                label = "停止生成",
+                                                tint = dangerColor,
+                                                onClick = { if (anchor != null) onStopAiGeneration() },
+                                            )
+                                        } else if (msg.sendStatus != SendStatus.SENDING && onRegenerateAiMessage != null) {
+                                            MessageMenuRow(
+                                                icon = MiuixIcons.Refresh,
+                                                label = "重新生成",
+                                                onClick = { if (anchor != null) onRegenerateAiMessage(msg) },
+                                            )
+                                        }
+                                    } else if (msg.content.isNotBlank() && onResendAiMessage != null) {
+                                        MessageMenuRow(
+                                            icon = MiuixIcons.Refresh,
+                                            label = "再次发送",
+                                            onClick = { if (anchor != null) onResendAiMessage(msg) },
+                                        )
+                                    }
+                                }
+                                if (hasCopyableText) {
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.Copy,
+                                        label = "复制",
+                                        onClick = { if (anchor != null) onCopy(msg, copyText) },
+                                    )
+                                }
+                                val rawMarkdown = msg.content.trim()
+                                if (!msg.isSelf && msg.isMarkdown && !msg.deleted && rawMarkdown.isNotEmpty() && rawMarkdown != copyText) {
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.Copy,
+                                        label = "复制 Markdown",
+                                        onClick = { if (anchor != null) onCopy(msg, rawMarkdown) },
+                                    )
+                                }
+                                if (canSaveImage) {
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.Download,
+                                        label = if (isStickerMessage) "保存表情" else "保存图片",
+                                        onClick = { if (anchor != null) onSaveImage(msg) },
+                                    )
+                                }
+                                if (canSaveFileToDownloads) {
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.Download,
+                                        label = "保存到下载文件夹",
+                                        onClick = { if (anchor != null) onSaveFileToDownloads(msg) },
+                                    )
+                                }
+                                if (!msg.deleted && msg.sendStatus != SendStatus.SENDING) {
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.Forward,
+                                        label = "转发",
+                                        onClick = { if (anchor != null) onForward(msg) },
+                                    )
+                                }
+                                if (onQuote != null && msg.sendStatus != SendStatus.SENDING && ChatQuoteFormatter.canQuoteMessage(msg, antiRecallEnabled)) {
+                                    MessageMenuRow(
+                                        icon = QuoteIcon,
+                                        label = "Quote",
+                                        onClick = { if (anchor != null) onQuote(msg) },
+                                    )
+                                }
+                                if (!readOnlyMode) {
+                                    MessageMenuRow(
+                                        icon = MiuixIcons.SelectAll,
+                                        label = "多选",
+                                        onClick = { if (anchor != null) onMultiSelect(msg) },
+                                    )
+                                    if (onDelete != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(0.5.dp)
+                                                .background(MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f)),
+                                        )
+                                        MessageMenuRow(
+                                            icon = MiuixIcons.Delete,
+                                            label = "删除",
+                                            tint = dangerColor,
+                                            onClick = { if (anchor != null) onDelete(msg) },
+                                        )
+                                    }
+                                }
+                            } else {
                             if (!readOnlyMode && !msg.deleted) {
                                 MessageMenuRow(
                                     icon = MiuixIcons.Reply,
@@ -1561,6 +1659,7 @@ internal fun MessageContextMenu(
                                         onClick = { if (anchor != null) onDelete(msg) },
                                     )
                                 }
+                            }
                             }
                         }
                         }

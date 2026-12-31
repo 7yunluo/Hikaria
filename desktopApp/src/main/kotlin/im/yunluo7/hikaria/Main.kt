@@ -84,6 +84,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberTrayState
 import androidx.compose.ui.window.rememberWindowState
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryCodec
 import im.yunluo7.hikaria.data.AccountRegistryState
@@ -2057,7 +2058,15 @@ fun main() {
                                 onOpenVideoViewer = { target -> videoViewerTarget = target },
                                 onOpenForward = { card -> forwardCardDialog = card },
                                 onOpenForwardTargets = { req -> forwardTargetRequest = req },
-                                onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenUserProfile = { tgt ->
+                                    if (AiAssistantIds.isAiAssistantRoom(tgt.userId)) {
+                                        if (!chromePrefs.rightSidePanelExpanded) {
+                                            store.toggleRightSidePanel()
+                                        }
+                                    } else {
+                                        profileTarget = tgt
+                                    }
+                                },
                                 onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_FEATURES },
                                 stickerPanelContent = { onInsertFace, onBackspace, onClose, maxHeightDp, maxWidthDp ->
                                     val stickerRoom = selectedRoom
@@ -2117,7 +2126,15 @@ fun main() {
                                     onOpenGroupActiveData = { gid -> groupActiveDataRoomId = gid },
                                     onOpenGroupFiles = { gid -> groupFilesRoomId = gid },
                                     onOpenMediaGallery = { gid -> mediaGalleryRoomId = gid },
-                                    onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                    onOpenUserProfile = { tgt ->
+                                    if (AiAssistantIds.isAiAssistantRoom(tgt.userId)) {
+                                        if (!chromePrefs.rightSidePanelExpanded) {
+                                            store.toggleRightSidePanel()
+                                        }
+                                    } else {
+                                        profileTarget = tgt
+                                    }
+                                },
                                     onMentionMember = { member ->
                                         mentionSeq += 1
                                         externalMentionRequest = mentionSeq.toLong() to member
@@ -2238,7 +2255,15 @@ fun main() {
                             ContactsDialog(
                                 store = store,
                                 onOpenContact = { contact -> store.openContact(contact) },
-                                onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenUserProfile = { tgt ->
+                                    if (AiAssistantIds.isAiAssistantRoom(tgt.userId)) {
+                                        if (!chromePrefs.rightSidePanelExpanded) {
+                                            store.toggleRightSidePanel()
+                                        }
+                                    } else {
+                                        profileTarget = tgt
+                                    }
+                                },
                                 onDismiss = { showContactsDialog = false },
                             )
                         }
@@ -2267,7 +2292,15 @@ fun main() {
                             GroupManagementDialog(
                                 room = activeManageRoom,
                                 store = store,
-                                onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenUserProfile = { tgt ->
+                                    if (AiAssistantIds.isAiAssistantRoom(tgt.userId)) {
+                                        if (!chromePrefs.rightSidePanelExpanded) {
+                                            store.toggleRightSidePanel()
+                                        }
+                                    } else {
+                                        profileTarget = tgt
+                                    }
+                                },
                                 onDismiss = { groupManagementRoomId = null },
                             )
                         }
@@ -2320,7 +2353,15 @@ fun main() {
                                 groupName = gName,
                                 store = store,
                                 onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
-                                onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenUserProfile = { tgt ->
+                                    if (AiAssistantIds.isAiAssistantRoom(tgt.userId)) {
+                                        if (!chromePrefs.rightSidePanelExpanded) {
+                                            store.toggleRightSidePanel()
+                                        }
+                                    } else {
+                                        profileTarget = tgt
+                                    }
+                                },
                                 onDismiss = { groupEssenceRoomId = null },
                             )
                         }
@@ -2346,7 +2387,15 @@ fun main() {
                                 roomId = activeHonorRoom,
                                 groupName = gName,
                                 store = store,
-                                onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenUserProfile = { tgt ->
+                                    if (AiAssistantIds.isAiAssistantRoom(tgt.userId)) {
+                                        if (!chromePrefs.rightSidePanelExpanded) {
+                                            store.toggleRightSidePanel()
+                                        }
+                                    } else {
+                                        profileTarget = tgt
+                                    }
+                                },
                                 onDismiss = { groupHonorRoomId = null },
                             )
                         }
@@ -2359,7 +2408,15 @@ fun main() {
                                 roomId = activeDataRoom,
                                 groupName = gName,
                                 store = store,
-                                onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenUserProfile = { tgt ->
+                                    if (AiAssistantIds.isAiAssistantRoom(tgt.userId)) {
+                                        if (!chromePrefs.rightSidePanelExpanded) {
+                                            store.toggleRightSidePanel()
+                                        }
+                                    } else {
+                                        profileTarget = tgt
+                                    }
+                                },
                                 onDismiss = { groupActiveDataRoomId = null },
                             )
                         }
@@ -2395,7 +2452,15 @@ fun main() {
                                 initialCard = fwdCard,
                                 store = store,
                                 onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
-                                onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenUserProfile = { tgt ->
+                                    if (AiAssistantIds.isAiAssistantRoom(tgt.userId)) {
+                                        if (!chromePrefs.rightSidePanelExpanded) {
+                                            store.toggleRightSidePanel()
+                                        }
+                                    } else {
+                                        profileTarget = tgt
+                                    }
+                                },
                                 onOpenVideoViewer = { target -> videoViewerTarget = target },
                                 onOpenForwardTargets = { msgs ->
                                     forwardTargetRequest = ForwardTargetRequest(msgs, merged = false)
@@ -2416,7 +2481,7 @@ fun main() {
                         }
 
                         val profTgt = profileTarget
-                        if (profTgt != null) {
+                        if (profTgt != null && !AiAssistantIds.isAiAssistantRoom(profTgt.userId)) {
                             val curSelectedRoom = selectedRoom
                             UserProfileDialog(
                                 target = profTgt,
@@ -2459,7 +2524,15 @@ fun main() {
                                     curSelectedRoom.isGroup &&
                                     curSelectedRoom.roomId == activeGroupProfileRoomId,
                                 onOpenGroupChat = { gid -> store.openRoom(gid) },
-                                onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenUserProfile = { tgt ->
+                                    if (AiAssistantIds.isAiAssistantRoom(tgt.userId)) {
+                                        if (!chromePrefs.rightSidePanelExpanded) {
+                                            store.toggleRightSidePanel()
+                                        }
+                                    } else {
+                                        profileTarget = tgt
+                                    }
+                                },
                                 onOpenGroupAnnouncements = { gid -> groupAnnouncementsRoomId = gid },
                                 onOpenImageViewer = { urls, idx -> viewerState = urls to idx },
                                 onDismiss = { groupProfileRoomId = null },

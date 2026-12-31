@@ -85,6 +85,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ai.AiMessageSummaryEngine
 import im.yunluo7.hikaria.ai.AiSummaryRoomState
 import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
@@ -1390,6 +1391,49 @@ private fun RoomContextMenuRow(
     ContextMenuArea(
         items = {
             buildList {
+                if (AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                    add(
+                        LiuliContextMenuItem(
+                            label = if (room.isPinned) "取消置顶" else "置顶会话",
+                            icon = if (room.isPinned) MiuixIcons.Unpin else MiuixIcons.Pin,
+                        ) { store.togglePinRoom(room.roomId) },
+                    )
+                    if (room.unreadCount > 0) {
+                        add(
+                            LiuliContextMenuItem(
+                                label = "标为已读",
+                                icon = MiuixIcons.Ok,
+                            ) { store.markRoomRead(room.roomId) },
+                        )
+                    }
+                    val muted = store.aiAssistantProfile.muted
+                    add(
+                        LiuliContextMenuItem(
+                            label = if (muted) "取消免打扰" else "开启免打扰",
+                            icon = if (muted) MiuixIcons.VolumeUp else MiuixIcons.VolumeOff,
+                            dividerBefore = true,
+                        ) { store.updateAiAssistantProfile { it.copy(muted = !it.muted) } },
+                    )
+                    add(
+                        LiuliContextMenuItem(
+                            label = "开启新对话",
+                            icon = MiuixIcons.Refresh,
+                            dividerBefore = true,
+                        ) {
+                            store.insertAiAssistantContextDivider()
+                            store.emitLocalToast("已开启新对话")
+                        },
+                    )
+                    add(
+                        LiuliContextMenuItem(
+                            label = "关闭内置 AI 助手",
+                            icon = MiuixIcons.Hide,
+                            dividerBefore = true,
+                            isDanger = true,
+                        ) { store.setAiAssistantEnabled(false) },
+                    )
+                    return@buildList
+                }
                 add(
                     LiuliContextMenuItem(
                         label = if (room.isPinned) "取消置顶" else "置顶会话",

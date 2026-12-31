@@ -96,6 +96,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ai.AiMessageSummaryEngine
 import im.yunluo7.hikaria.ai.AiSummaryRoomState
 import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
@@ -1312,6 +1313,70 @@ private fun RoomActionDialogHost(
     val room = remember(actionRoomId, store.rooms) {
         store.rooms.firstOrNull { it.roomId == actionRoomId }
     } ?: return
+    if (AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+        val muted = store.aiAssistantProfile.muted
+        CenteredDialog(
+            show = true,
+            title = room.roomName,
+            summary = if (muted) "内置 AI 助手 · 已开启免打扰" else "内置 AI 助手 · 正常提醒",
+            onDismissRequest = onDismiss,
+            scrollableBody = true,
+            footer = {
+                TextButton(
+                    text = "关闭",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    onClick = onDismiss,
+                )
+            },
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                BasicComponent(
+                    title = if (room.isPinned) "取消置顶" else "置顶该会话",
+                    onClick = {
+                        store.togglePinRoom(room.roomId)
+                        onDismiss()
+                    },
+                )
+                if (room.unreadCount > 0) {
+                    GroupDivider()
+                    BasicComponent(
+                        title = "标为已读",
+                        onClick = {
+                            store.markRoomRead(room.roomId)
+                            onDismiss()
+                        },
+                    )
+                }
+                GroupDivider()
+                BasicComponent(
+                    title = if (muted) "取消免打扰" else "开启免打扰",
+                    onClick = {
+                        store.updateAiAssistantProfile { it.copy(muted = !it.muted) }
+                        onDismiss()
+                    },
+                )
+                GroupDivider()
+                BasicComponent(
+                    title = "开启新对话",
+                    summary = "插入上下文分隔线，重新开始新话题",
+                    onClick = {
+                        store.insertAiAssistantContextDivider()
+                        onDismiss()
+                    },
+                )
+                GroupDivider()
+                BasicComponent(
+                    title = "关闭内置 AI 助手",
+                    summary = "隐藏助手入口，可随时在设置中重新开启",
+                    onClick = {
+                        store.setAiAssistantEnabled(false)
+                        onDismiss()
+                    },
+                )
+            }
+        }
+        return
+    }
     val isFetchingCloudHistory by remember(store, room.roomId) {
         derivedStateOf { room.roomId in store.fetchingCloudHistoryRoomIds }
     }

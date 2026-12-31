@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,14 +60,18 @@ import im.yunluo7.hikaria.ai.MIN_AI_CONTEXT_TOKENS
 import im.yunluo7.hikaria.ai.formatAiTemperature
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.ui.components.ChatAvatar
-import im.yunluo7.hikaria.ui.components.GlassCard
 import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.components.resolveCenteredDialogMaxHeightDp
 import im.yunluo7.hikaria.ui.components.resolveCenteredDialogWidthDp
+import im.yunluo7.hikaria.ui.components.verticalScrollbar
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.extended.Back
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.Locale
 
@@ -124,6 +129,14 @@ fun AndroidAiAssistantInfoDialog(
     val realRooms = remember(store.rooms) {
         store.rooms.filterNot { AiAssistantIds.isAiAssistantRoom(it.roomId) }
     }
+    val chatColors = LocalChatColors.current
+    val heroGradient = remember(chatColors.isDark) {
+        if (chatColors.isDark) {
+            listOf(Color(0xFF1A2442), Color(0xFF2B2252), Color(0xFF182A3E))
+        } else {
+            listOf(Color(0xFF38BDF8), Color(0xFF6366F1), Color(0xFFA855F7))
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -134,79 +147,136 @@ fun AndroidAiAssistantInfoDialog(
             val availableHeight = if (constraints.hasBoundedHeight) maxHeight.value else configuration.screenHeightDp.toFloat()
             val cardWidth = resolveCenteredDialogWidthDp(availableWidth).dp
             val cardMaxHeight = resolveCenteredDialogMaxHeightDp(availableHeight).dp
+            val scrollState = rememberScrollState()
 
-            GlassCard(
+            Box(
                 modifier = Modifier
                     .width(cardWidth)
-                    .heightIn(max = cardMaxHeight),
+                    .heightIn(max = cardMaxHeight)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(MiuixTheme.colorScheme.background),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        .verticalScrollbar(scrollState, compact = true)
+                        .verticalScroll(scrollState),
                 ) {
-                    // 顶部头像与信息
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    // 顶部 AI 助手设置渐变头栏（替代好友资料页，提供返回按钮与助手信息）
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Brush.linearGradient(heroGradient))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(modifier = Modifier.clickable { avatarPicker.launch("image/*") }) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.18f))
+                                    .clickable(onClick = onDismiss),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Back,
+                                    contentDescription = "返回",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Text(
+                                text = "AI 助手设置",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(76.dp)
+                                .clip(CircleShape)
+                                .border(2.dp, Color.White.copy(alpha = 0.4f), CircleShape)
+                                .clickable { avatarPicker.launch("image/*") },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             ChatAvatar(
                                 id = profile.roomId,
                                 name = profile.name,
                                 isGroup = false,
-                                size = 56.dp,
+                                size = 72.dp,
                             )
                         }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+
+                        Text(
+                            text = profile.name,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = profile.subtitle.ifBlank { "内置 AI 助手 · 点击头像可更换形象" },
+                            fontSize = 12.sp,
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val runtimeStatusLabel = when {
+                            store.supportsBridgeAiRuntime -> "✦ Bifröst 服务端运行"
+                            store.supportsBridgeAiAssistantSync -> "✦ 已跨端同步"
+                            else -> "仅本机运行"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.18f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
                             Text(
-                                text = profile.name,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MiuixTheme.colorScheme.onSurface,
+                                text = "${activeModel?.let { aiConfig.modelDisplayLabel(it) } ?: "未配置模型"} · $runtimeStatusLabel",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(
-                                text = profile.subtitle.ifBlank { "内置 AI 助手" },
-                                fontSize = 12.sp,
-                                color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            val runtimeStatusLabel = when {
-                                store.supportsBridgeAiRuntime -> " · ✦ Bifröst 服务端运行"
-                                store.supportsBridgeAiAssistantSync -> " · ✦ 已跨端同步"
-                                else -> " · 仅本机"
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AndroidAssistantHeroAction("更换头像") { avatarPicker.launch("image/*") }
+                            if (profile.avatarBase64.isNotBlank()) {
+                                AndroidAssistantHeroAction("默认头像") { store.clearAiAssistantAvatar() }
                             }
-                            Text(
-                                text = (activeModel?.let { aiConfig.modelDisplayLabel(it) } ?: "未配置模型") + runtimeStatusLabel,
-                                fontSize = 11.sp,
-                                color = MiuixTheme.colorScheme.primary,
-                            )
+                            AndroidAssistantHeroAction("开启新对话") {
+                                store.insertAiAssistantContextDivider()
+                                onDismiss()
+                            }
+                            AndroidAssistantHeroAction("模型与槽位设置") {
+                                onDismiss()
+                                onOpenAiSettings()
+                            }
                         }
                     }
 
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        AndroidAssistantPill("更换头像", accent = false) { avatarPicker.launch("image/*") }
-                        if (profile.avatarBase64.isNotBlank()) {
-                            AndroidAssistantPill("恢复默认头像", accent = false) { store.clearAiAssistantAvatar() }
-                        }
-                        AndroidAssistantPill("开启新对话", accent = false) {
-                            store.insertAiAssistantContextDivider()
-                            onDismiss()
-                        }
-                        AndroidAssistantPill("模型与槽位设置", accent = true) {
-                            onDismiss()
-                            onOpenAiSettings()
-                        }
-                    }
 
                     // 模型切换
                     if (configuredProfiles.isNotEmpty()) {
@@ -850,26 +920,27 @@ fun AndroidAiAssistantInfoDialog(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        AndroidAssistantTag(if (profile.pinned) "已置顶" else "置顶", profile.pinned) {
-                            store.updateAiAssistantProfile { it.copy(pinned = !it.pinned) }
-                        }
-                        AndroidAssistantTag(if (profile.muted) "已免打扰" else "免打扰", profile.muted) {
-                            store.updateAiAssistantProfile { it.copy(muted = !it.muted) }
-                        }
-                        AndroidAssistantPill(if (confirmClear) "确认清空？" else "清空记录", accent = confirmClear) {
-                            if (confirmClear) {
-                                confirmClear = false
-                                store.clearAiAssistantHistory()
-                            } else {
-                                confirmClear = true
+                    AndroidAssistantSection("会话管理") {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AndroidAssistantTag(if (profile.pinned) "已置顶" else "置顶会话", profile.pinned) {
+                                store.updateAiAssistantProfile { it.copy(pinned = !it.pinned) }
+                            }
+                            AndroidAssistantTag(if (profile.muted) "已免打扰" else "免打扰", profile.muted) {
+                                store.updateAiAssistantProfile { it.copy(muted = !it.muted) }
+                            }
+                            AndroidAssistantPill(if (confirmClear) "确认清空全部记录？" else "清空聊天记录", accent = confirmClear) {
+                                if (confirmClear) {
+                                    confirmClear = false
+                                    store.clearAiAssistantHistory()
+                                } else {
+                                    confirmClear = true
+                                }
                             }
                         }
-                        Spacer(modifier = Modifier.weight(1f))
-                        TextButton(text = "关闭", onClick = onDismiss)
+                    }
                     }
                 }
             }
@@ -884,6 +955,31 @@ fun AndroidAiAssistantInfoDialog(
                 showCreateBriefingDialog = false
                 editingBriefingTask = null
             },
+        )
+    }
+}
+
+@Composable
+private fun AndroidAssistantHeroAction(
+    text: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.2f))
+            .border(0.8.dp, Color.White.copy(alpha = 0.28f), CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

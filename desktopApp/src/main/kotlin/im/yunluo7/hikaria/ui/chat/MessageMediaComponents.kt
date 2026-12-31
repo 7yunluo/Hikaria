@@ -891,8 +891,16 @@ internal fun resolveDesktopAvatarMenuActions(
     selfRole: GroupRoleRank,
     targetRole: GroupRoleRank,
     isTargetMuted: Boolean,
+    isAiAssistantRoom: Boolean = false,
 ): List<DesktopAvatarMenuAction> {
     if (selectionMode || isAnonymous || avatarId <= 0L) return emptyList()
+    if (isAiAssistantRoom || AiAssistantIds.isAiAssistantRoom(avatarId)) {
+        return if (AiAssistantIds.isAiAssistantRoom(avatarId)) {
+            listOf(DesktopAvatarMenuAction.VIEW_PROFILE)
+        } else {
+            listOf(DesktopAvatarMenuAction.VIEW_PROFILE, DesktopAvatarMenuAction.COPY_UIN)
+        }
+    }
     val effectiveIsSelf = isSelf || (selfUin > 0L && avatarId == selfUin)
     return buildList {
         add(DesktopAvatarMenuAction.VIEW_PROFILE)
@@ -925,7 +933,8 @@ internal fun resolveDesktopAvatarMenuActions(
 internal fun canDoubleClickReplyMessage(
     selectionMode: Boolean,
     message: Message,
-): Boolean = !selectionMode && !message.deleted && !message.system
+    isAiAssistantRoom: Boolean = false,
+): Boolean = !selectionMode && !isAiAssistantRoom && !AiAssistantIds.isAiAssistantRoom(message.roomId) && !message.deleted && !message.system
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -1241,6 +1250,8 @@ fun DesktopMessageRow(
         )
         val targetRole = GroupRoleRank.from(senderMember?.role ?: message.role)
         val isTargetMuted = targetMember.isMuted()
+        val isAiRoom = AiAssistantIds.isAiAssistantRoom(message.roomId)
+        val isAiTargetAvatar = AiAssistantIds.isAiAssistantRoom(avatarId)
         val actions = resolveDesktopAvatarMenuActions(
             isGroup = isGroup,
             isSelf = isSelfAvatar,
@@ -1251,12 +1262,13 @@ fun DesktopMessageRow(
             selfRole = selfGroupRole,
             targetRole = targetRole,
             isTargetMuted = isTargetMuted,
+            isAiAssistantRoom = isAiRoom,
         )
         val hasManageAction = DesktopAvatarMenuAction.MANAGE_MEMBER in actions
         return actions.map { action ->
             when (action) {
                 DesktopAvatarMenuAction.VIEW_PROFILE -> LiuliContextMenuItem(
-                    label = "查看资料",
+                    label = if (isAiTargetAvatar) "打开助手设置" else "查看资料",
                     icon = MiuixIcons.ContactsCircle,
                 ) {
                     onOpenUserProfile(
@@ -1814,7 +1826,7 @@ fun DesktopMessageRow(
                                 )
                             }
                         },
-                        onDoubleClick = if (selectionMode) {
+                        onDoubleClick = if (selectionMode || AiAssistantIds.isAiAssistantRoom(message.roomId)) {
                             null
                         } else {
                             {

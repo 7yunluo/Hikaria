@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ContactAlphabetIndex
 import im.yunluo7.hikaria.data.UserSearchMatcher
@@ -77,8 +78,11 @@ fun ForwardTargetDialog(
     onDismiss: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
+    val allowMergedForward = !AiAssistantIds.isAiAssistantRoom(sourceRoomId)
     var query by remember { mutableStateOf("") }
-    var mergedMode by remember(messages, initialMerged) { mutableStateOf(initialMerged) }
+    var mergedMode by remember(messages, initialMerged, allowMergedForward) {
+        mutableStateOf(allowMergedForward && initialMerged)
+    }
     val selectedTargets = remember { mutableStateListOf<ForwardTargetEntry>() }
     val selectedIds = selectedTargets.map { it.roomId }.toSet()
 
@@ -92,7 +96,7 @@ fun ForwardTargetDialog(
         buildList {
             store.rooms.sortedWith(compareByDescending<im.yunluo7.hikaria.model.Room> { it.isPinned }.thenByDescending { it.utime })
                 .forEach { r ->
-                    if (seen.add(r.roomId)) {
+                    if (!AiAssistantIds.isAiAssistantRoom(r.roomId) && seen.add(r.roomId)) {
                         add(
                             ForwardTargetEntry(
                                 roomId = r.roomId,
@@ -108,7 +112,7 @@ fun ForwardTargetDialog(
                     }
                 }
             ContactAlphabetIndex.sortContacts(store.contacts).forEach { c ->
-                if (seen.add(c.id)) {
+                if (!AiAssistantIds.isAiAssistantRoom(c.id) && seen.add(c.id)) {
                     add(
                         ForwardTargetEntry(
                             roomId = c.id,
@@ -198,7 +202,7 @@ fun ForwardTargetDialog(
             placeholder = "搜索会话或联系人",
             modifier = Modifier.fillMaxWidth(),
         )
-        if (messages.size > 1 || initialMerged) {
+        if (allowMergedForward && (messages.size > 1 || initialMerged)) {
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier

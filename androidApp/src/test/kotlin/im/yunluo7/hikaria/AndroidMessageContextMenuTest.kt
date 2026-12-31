@@ -5,9 +5,12 @@ package im.yunluo7.hikaria
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.ui.menu.MessageMenuPlacementRegion
 import im.yunluo7.hikaria.ui.screens.FocusedOverlayTouchAction
 import im.yunluo7.hikaria.ui.screens.buildClampedFingerAnchorRectInRoot
+import im.yunluo7.hikaria.ui.screens.canShowAndroidMessageReactions
 import im.yunluo7.hikaria.ui.screens.computeAndroidMessageMenuPlacement
 import im.yunluo7.hikaria.ui.screens.computeAndroidTextSelectionBarPlacement
 import im.yunluo7.hikaria.ui.screens.extractAndroidSelectedText
@@ -216,5 +219,29 @@ class AndroidMessageContextMenuTest {
         assertTrue(isEntireAndroidSelectableTextSelected("hello\nworld", listOf("hello", "world")))
         assertFalse(isEntireAndroidSelectableTextSelected("hello", listOf("hello", "world")))
         assertFalse(isEntireAndroidSelectableTextSelected("", listOf("hello")))
+    }
+
+    @Test
+    fun aiAssistantRoomSuppressesAndroidMessageReactions() {
+        val aiMsg = Message(
+            id = "ai_a_1",
+            roomId = AiAssistantIds.PRIMARY_ROOM_ID,
+            senderId = AiAssistantIds.PRIMARY_ROOM_ID,
+            username = "Hikaria 助手",
+            content = "你好",
+            timestamp = "12:00",
+            time = 1000L,
+            isSelf = false,
+            isMarkdown = true,
+        )
+
+        assertFalse(
+            canShowAndroidMessageReactions(
+                isGroup = true,
+                message = aiMsg,
+                canSetMessageReaction = true,
+                isAiAssistantRoom = true,
+            ),
+        )
     }
 }

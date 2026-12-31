@@ -5,6 +5,7 @@ package im.yunluo7.hikaria
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
@@ -18,6 +19,7 @@ import im.yunluo7.hikaria.ui.chat.DesktopMessageMenuMode
 import im.yunluo7.hikaria.ui.chat.DesktopPendingMessageMenuAction
 import im.yunluo7.hikaria.ui.chat.computeDesktopReactionUsersMenuPlacement
 import im.yunluo7.hikaria.ui.chat.canCopyFileDownloadLink
+import im.yunluo7.hikaria.ui.chat.canDoubleClickReplyMessage
 import im.yunluo7.hikaria.ui.chat.canMentionMessageSender
 import im.yunluo7.hikaria.ui.chat.canShowDesktopMessageReactions
 import im.yunluo7.hikaria.ui.chat.computeBubbleStretchedWidth
@@ -710,5 +712,67 @@ class DesktopMessageContextMenuTest {
         assertTrue(nearBottom.menuX <= 1000 - 10 - 236)
         assertTrue(nearBottom.menuY >= 8)
         assertTrue(nearBottom.menuY + 220 <= 700 - 8)
+    }
+
+    @Test
+    fun aiAssistantRoomSuppressesReactionsDoubleClickReplyAndQqAvatarActions() {
+        val aiMsg = Message(
+            id = "ai_a_1",
+            roomId = AiAssistantIds.PRIMARY_ROOM_ID,
+            senderId = AiAssistantIds.PRIMARY_ROOM_ID,
+            username = "Hikaria 助手",
+            content = "你好",
+            timestamp = "12:00",
+            time = 1000L,
+            isSelf = false,
+            isMarkdown = true,
+        )
+
+        assertFalse(
+            canShowDesktopMessageReactions(
+                isGroup = true,
+                message = aiMsg,
+                canSetMessageReaction = true,
+                isAiAssistantRoom = true,
+            ),
+        )
+        assertFalse(canDoubleClickReplyMessage(selectionMode = false, message = aiMsg))
+        assertFalse(
+            canDoubleClickReplyMessage(
+                selectionMode = false,
+                message = aiMsg.copy(roomId = 12345L),
+                isAiAssistantRoom = true,
+            ),
+        )
+        assertEquals(
+            listOf(DesktopAvatarMenuAction.VIEW_PROFILE),
+            resolveDesktopAvatarMenuActions(
+                isGroup = false,
+                isSelf = false,
+                isAnonymous = false,
+                selectionMode = false,
+                avatarId = AiAssistantIds.PRIMARY_ROOM_ID,
+                selfUin = 10001L,
+                selfRole = GroupRoleRank.MEMBER,
+                targetRole = GroupRoleRank.MEMBER,
+                isTargetMuted = false,
+                isAiAssistantRoom = true,
+            ),
+        )
+        assertEquals(
+            listOf(DesktopAvatarMenuAction.VIEW_PROFILE, DesktopAvatarMenuAction.COPY_UIN),
+            resolveDesktopAvatarMenuActions(
+                isGroup = false,
+                isSelf = true,
+                isAnonymous = false,
+                selectionMode = false,
+                avatarId = 10001L,
+                selfUin = 10001L,
+                selfRole = GroupRoleRank.MEMBER,
+                targetRole = GroupRoleRank.MEMBER,
+                isTargetMuted = false,
+                isAiAssistantRoom = true,
+            ),
+        )
     }
 }
