@@ -304,6 +304,7 @@ private fun rememberRoomListClockState(): RoomListClockState {
     return clockState
 }
 
+private val BuiltinRoomFilterKeys = setOf("全部", "未读", "群聊", "私聊")
 private val DefaultRoomsRefreshTexts = listOf("下拉刷新", "松开刷新", "正在刷新…", "刷新完成")
 private val RoomBadgeTagShape = RoundedCornerShape(6.dp)
 private val RoomOptionShape = RoundedCornerShape(10.dp)
@@ -391,7 +392,9 @@ fun RoomsScreen(
         buildRoomListEntries(rooms, assistantRooms)
     }
     val filters = remember(store.chatGroups) {
-        listOf("全部", "未读", "群聊") + store.chatGroups.map { it.name }
+        listOf("全部", "未读", "群聊", "私聊") + store.chatGroups.mapNotNull { group ->
+            group.name.takeIf { it !in BuiltinRoomFilterKeys }
+        }
     }
     var actionRoomId by remember { mutableStateOf<Long?>(null) }
     var showGroupManager by remember { mutableStateOf(false) }

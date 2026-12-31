@@ -13,6 +13,7 @@ import im.yunluo7.hikaria.data.mergeUserProfile
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.GroupMember
@@ -1355,6 +1356,33 @@ class AppStoreTest {
         assertEquals(6, store.notifyUnreadSessionCount())
         assertEquals(listOf(-205L, -202L, -204L, -203L, -201L, -206L), store.filteredRooms().map { it.roomId })
         assertEquals(-205L, store.firstFilteredRoomId())
+    }
+
+    @Test
+    fun privateChatFilterReturnsOnlyPrivateRoomsAndIgnoresSameNamedCustomGroup() {
+        val store = AppStore()
+        val pinnedGroup = Room(roomId = -1001L, roomName = "置顶群", index = 1, utime = 9000L)
+        val regularGroup = Room(roomId = -1002L, roomName = "普通群", utime = 8000L)
+        val assistantGroup = Room(
+            roomId = -1003L,
+            roomName = "助手群",
+            notifyMode = RoomNotifyMode.GROUP_ASSISTANT,
+            utime = 7000L,
+        )
+        val pinnedPrivate = Room(roomId = 2001L, roomName = "置顶私聊", index = 1, utime = 2000L)
+        val regularPrivate = Room(roomId = 2002L, roomName = "普通私聊", utime = 3000L)
+        store.seedStateForTest(
+            rooms = listOf(pinnedGroup, regularGroup, assistantGroup, pinnedPrivate, regularPrivate),
+            chatGroups = listOf(
+                ChatGroup(name = "私聊", index = 0, rooms = listOf(-1001L, -1002L)),
+            ),
+        )
+
+        store.selectFilter("私聊")
+        val filtered = store.filteredRooms()
+        assertEquals(listOf(2001L, 2002L), filtered.map { it.roomId })
+        assertTrue(filtered.none { it.isGroup })
+        assertEquals(2001L, store.firstFilteredRoomId())
     }
 
     @Test

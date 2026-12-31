@@ -171,6 +171,10 @@ class RoomsAndChatPerfTest {
         assertEquals(-20L, store.firstFilteredRoomId())
         assertEquals(store.filteredRooms().firstOrNull()?.roomId, store.firstFilteredRoomId())
 
+        store.selectFilter("私聊")
+        assertEquals(30L, store.firstFilteredRoomId())
+        assertEquals(store.filteredRooms().firstOrNull()?.roomId, store.firstFilteredRoomId())
+
         store.selectFilter("全部")
         store.updateRoomQuery("alpha")
         assertEquals(10L, store.firstFilteredRoomId())

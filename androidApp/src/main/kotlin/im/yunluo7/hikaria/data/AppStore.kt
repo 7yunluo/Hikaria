@@ -5422,7 +5422,11 @@ class AppStore(
             return cached.result
         }
         val q = rawQuery.trim().lowercase()
-        val group = curGroups.firstOrNull { it.name == curFilter }
+        val group = if (curFilter != "全部" && curFilter != "未读" && curFilter != "群聊" && curFilter != "私聊") {
+            curGroups.firstOrNull { it.name == curFilter }
+        } else {
+            null
+        }
         val groupRoomSet = group?.rooms?.toHashSet()
         val lookup = resolveContactLookup()
         val hideAssistantInFlatList = mode == NotificationMode.QQ_NATIVE &&
@@ -5443,6 +5447,7 @@ class AppStore(
                     requireUnreadCount = false,
                 )
                 curFilter == "群聊" -> room.isGroup
+                curFilter == "私聊" -> !room.isGroup
                 group != null -> (group.includeAllPersonal && !room.isGroup) || (groupRoomSet != null && room.roomId in groupRoomSet)
                 else -> true
             }
@@ -5513,7 +5518,11 @@ class AppStore(
             return cached.result
         }
         val q = rawQuery.trim().lowercase()
-        val group = curGroups.firstOrNull { it.name == curFilter }
+        val group = if (curFilter != "全部" && curFilter != "未读" && curFilter != "群聊" && curFilter != "私聊") {
+            curGroups.firstOrNull { it.name == curFilter }
+        } else {
+            null
+        }
         val groupRoomSet = group?.rooms?.toHashSet()
         val lookup = resolveContactLookup()
         val hideAssistantInFlatList = mode == NotificationMode.QQ_NATIVE &&
@@ -5534,6 +5543,7 @@ class AppStore(
                     requireUnreadCount = false,
                 )
                 curFilter == "群聊" -> room.isGroup
+                curFilter == "私聊" -> !room.isGroup
                 group != null -> (group.includeAllPersonal && !room.isGroup) || (groupRoomSet != null && room.roomId in groupRoomSet)
                 else -> true
             }
