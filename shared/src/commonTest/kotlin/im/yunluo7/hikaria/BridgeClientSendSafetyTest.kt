@@ -14,13 +14,22 @@ import im.yunluo7.hikaria.protocol.BridgeSendAckStatus
 import im.yunluo7.hikaria.protocol.BridgeSendStatus
 import io.socket.client.Ack
 import io.socket.client.IO
+import okhttp3.Request
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.BufferedInputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 class BridgeClientSendSafetyTest {
 
@@ -63,6 +72,135 @@ class BridgeClientSendSafetyTest {
             "Non-idempotent media upload POST clients must disable retryOnConnectionFailure",
             client.uploadRetryOnConnectionFailureForTest(),
         )
+        assertFalse(
+            "Non-idempotent media upload POST clients must not share baseHttpClient's keep-alive pool",
+            client.uploadClientsShareBaseConnectionPoolForTest(),
+        )
+        assertTrue(
+            "Idempotent sticker sync clients must retain retryOnConnectionFailure",
+            client.stickerSyncRetryOnConnectionFailureForTest(),
+        )
+        val req = client.buildMediaUploadPostRequest(
+            url = "http://127.0.0.1:6789/api/test-token/sendMessage",
+            jsonBody = """{"roomId":1}""",
+        )
+        assertEquals("close", req.header("Connection"))
+    }
+
+    @Test
+    fun mediaUploadPostNeverReusesClosedKeepAliveSocketFromBasePoolOrPriorUpload() {
+        val client = BridgeClient(noopCallbacks())
+        val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        val acceptedConnections = AtomicInteger(0)
+        val observedConnectionHeaders = CopyOnWriteArrayList<String>()
+        val firstSocketClosed = CountDownLatch(1)
+
+        val serverThread = thread(isDaemon = true, name = "test-keepalive-close-server") {
+            repeat(3) { index ->
+                val socket = runCatching { server.accept() }.getOrNull() ?: return@thread
+                acceptedConnections.incrementAndGet()
+                socket.soTimeout = 3_000
+                try {
+                    val input = BufferedInputStream(socket.getInputStream())
+                    val headerBytes = ByteArray(8192)
+                    var len = 0
+                    while (len < headerBytes.size) {
+                        val b = input.read()
+                        if (b < 0) break
+                        headerBytes[len++] = b.toByte()
+                        if (len >= 4 &&
+                            headerBytes[len - 4] == '\r'.code.toByte() &&
+                            headerBytes[len - 3] == '\n'.code.toByte() &&
+                            headerBytes[len - 2] == '\r'.code.toByte() &&
+                            headerBytes[len - 1] == '\n'.code.toByte()
+                        ) {
+                            break
+                        }
+                    }
+                    val headerText = String(headerBytes, 0, len, StandardCharsets.US_ASCII)
+                    val contentLength = headerText
+                        .lineSequence()
+                        .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                        ?.substringAfter(':')
+                        ?.trim()
+                        ?.toIntOrNull()
+                        ?: 0
+                    var remaining = contentLength
+                    val drainBuf = ByteArray(1024)
+                    while (remaining > 0) {
+                        val read = input.read(drainBuf, 0, minOf(drainBuf.size, remaining))
+                        if (read <= 0) break
+                        remaining -= read
+                    }
+                    val connHeader = headerText
+                        .lineSequence()
+                        .firstOrNull { it.startsWith("Connection:", ignoreCase = true) }
+                        ?.substringAfter(':')
+                        ?.trim()
+                        .orEmpty()
+                    if (index > 0) {
+                        observedConnectionHeaders.add(connHeader.lowercase())
+                    }
+                    val response = if (index == 0) {
+                        // Simulate Socket.IO polling keeping the socket alive in baseHttpClient's pool,
+                        // followed by Node.js closing it after keepAliveTimeout (< OkHttp's 10s check threshold).
+                        "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\nok"
+                    } else {
+                        val body = """{"ok":true,"status":"accepted"}"""
+                        "HTTP/1.1 202 Accepted\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n$body"
+                    }
+                    socket.getOutputStream().write(response.toByteArray(StandardCharsets.US_ASCII))
+                    socket.getOutputStream().flush()
+                    if (index == 0) {
+                        // Wait briefly so OkHttp returns the socket to baseHttpClient's ConnectionPool,
+                        // then close from server side (simulating Node.js 5s keepAliveTimeout).
+                        Thread.sleep(50L)
+                    }
+                } finally {
+                    runCatching { socket.close() }
+                    if (index == 0) firstSocketClosed.countDown()
+                }
+            }
+        }
+
+        try {
+            val baseUrl = "http://127.0.0.1:${server.localPort}"
+
+            // 1. Seed baseHttpClient's pool with a keep-alive connection (like Socket.IO polling).
+            val pollReq = Request.Builder().url("$baseUrl/socket.io/?EIO=4&transport=polling").get().build()
+            client.baseHttpClientForTest().newCall(pollReq).execute().use { resp ->
+                assertEquals(200, resp.code)
+                assertEquals("ok", resp.body?.string())
+            }
+            assertTrue("Server should have closed the idle keep-alive socket", firstSocketClosed.await(2, TimeUnit.SECONDS))
+            // Give OS loopback stack a moment to deliver FIN while still well inside OkHttp's 10s blind spot.
+            Thread.sleep(50L)
+
+            // 2. Send two consecutive media upload POSTs; neither may reuse the closed pooled socket.
+            val uploadClient = client.uploadHttpClientForTest(local = true)
+            repeat(2) { attempt ->
+                val postReq = client.buildMediaUploadPostRequest(
+                    url = "$baseUrl/api/tok-$attempt/sendMessage",
+                    jsonBody = """{"roomId":-100,"clientMsgId":"pending-$attempt"}""",
+                )
+                uploadClient.newCall(postReq).execute().use { resp ->
+                    assertEquals(202, resp.code)
+                    assertTrue(resp.body?.string().orEmpty().contains("accepted"))
+                }
+            }
+
+            serverThread.join(3_000L)
+            assertEquals("Polling + 2 uploads must each use a distinct TCP connection", 3, acceptedConnections.get())
+            assertEquals(listOf("close", "close"), observedConnectionHeaders.toList())
+            assertEquals(
+                "Upload pool must retain zero idle connections",
+                0,
+                uploadClient.connectionPool.idleConnectionCount(),
+            )
+        } finally {
+            runCatching { server.close() }
+            serverThread.join(1_000L)
+        }
     }
 
     @Test

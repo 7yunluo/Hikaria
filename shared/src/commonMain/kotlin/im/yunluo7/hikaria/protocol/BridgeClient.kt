@@ -251,8 +251,17 @@ class BridgeClient(
     private val httpClient: OkHttpClient = buildSocketHttpClient(noProxy = false)
     private val localHttpClient: OkHttpClient = buildSocketHttpClient(noProxy = true)
 
+    // Non-idempotent media upload POSTs disable retryOnConnectionFailure, so they must never
+    // reuse idle keep-alive sockets (neither from baseHttpClient's Socket.IO polling pool nor
+    // from prior uploads). OkHttp 4.x skips socket liveness probing for connections idle < 10s,
+    // which collides with Node.js's 5s default keepAliveTimeout and surfaces "unexpected end of stream".
+    private val uploadConnectionPool: ConnectionPool = ConnectionPool(0, 1, TimeUnit.SECONDS)
+
     private val uploadHttpClient: OkHttpClient = buildUploadHttpClient(noProxy = false)
     private val localUploadHttpClient: OkHttpClient = buildUploadHttpClient(noProxy = true)
+
+    private val stickerSyncHttpClient: OkHttpClient = buildStickerSyncHttpClient(noProxy = false)
+    private val localStickerSyncHttpClient: OkHttpClient = buildStickerSyncHttpClient(noProxy = true)
 
     private fun buildSocketHttpClient(noProxy: Boolean): OkHttpClient = baseHttpClient.newBuilder()
         .apply { if (noProxy) proxy(Proxy.NO_PROXY) }
@@ -264,14 +273,41 @@ class BridgeClient(
 
     private fun buildUploadHttpClient(noProxy: Boolean): OkHttpClient = baseHttpClient.newBuilder()
         .apply { if (noProxy) proxy(Proxy.NO_PROXY) }
+        .connectionPool(uploadConnectionPool)
         .retryOnConnectionFailure(false)
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .writeTimeout(180, TimeUnit.SECONDS)
         .build()
 
+    private fun buildStickerSyncHttpClient(noProxy: Boolean): OkHttpClient = baseHttpClient.newBuilder()
+        .apply { if (noProxy) proxy(Proxy.NO_PROXY) }
+        .retryOnConnectionFailure(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(180, TimeUnit.SECONDS)
+        .build()
+
+    internal fun buildMediaUploadPostRequest(url: String, jsonBody: String): Request = Request.Builder()
+        .url(url)
+        .header("Connection", "close")
+        .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+        .build()
+
     internal fun uploadRetryOnConnectionFailureForTest(): Boolean =
         uploadHttpClient.retryOnConnectionFailure || localUploadHttpClient.retryOnConnectionFailure
+
+    internal fun uploadClientsShareBaseConnectionPoolForTest(): Boolean =
+        uploadHttpClient.connectionPool === baseHttpClient.connectionPool ||
+            localUploadHttpClient.connectionPool === baseHttpClient.connectionPool
+
+    internal fun stickerSyncRetryOnConnectionFailureForTest(): Boolean =
+        stickerSyncHttpClient.retryOnConnectionFailure && localStickerSyncHttpClient.retryOnConnectionFailure
+
+    internal fun baseHttpClientForTest(): OkHttpClient = baseHttpClient
+
+    internal fun uploadHttpClientForTest(local: Boolean = true): OkHttpClient =
+        if (local) localUploadHttpClient else uploadHttpClient
 
     // Strict-FIFO single-lane dispatcher offloading heavy Socket.IO JSON parsing off Engine.IO's EventThread
     // without allocating dedicated per-instance OS threads or breaking event ordering guarantees.
@@ -1465,10 +1501,10 @@ class BridgeClient(
                     originalImage = original,
                     clientMsgId = clientMsgId,
                 )
-                val request = Request.Builder()
-                    .url("${baseUrl.trimEnd('/')}/api/$token/sendMessage")
-                    .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
+                val request = buildMediaUploadPostRequest(
+                    url = "${baseUrl.trimEnd('/')}/api/$token/sendMessage",
+                    jsonBody = payload.toString(),
+                )
                 val activeUpload = if (BridgeHealthClient.isLocalAddress(baseUrl)) localUploadHttpClient else uploadHttpClient
                 currentCoroutineContext().ensureActive()
                 val call = activeUpload.newCall(request)
@@ -3762,7 +3798,7 @@ class BridgeClient(
                 ?.addQueryParameter("path", relPath)
                 ?.build()
                 ?: return@withContext Result.failure(IllegalStateException("Bifröst 地址无效"))
-            val client = if (BridgeHealthClient.isLocalAddress(base)) localUploadHttpClient else uploadHttpClient
+            val client = if (BridgeHealthClient.isLocalAddress(base)) localStickerSyncHttpClient else stickerSyncHttpClient
             val req = Request.Builder()
                 .url(httpUrl)
                 .header("X-Sticker-Token", token)
@@ -3793,7 +3829,7 @@ class BridgeClient(
             ?.addQueryParameter("mtime", mtime.toString())
             ?.build()
             ?: return@withContext Result.failure(IllegalStateException("Bifröst 地址无效"))
-        val client = if (BridgeHealthClient.isLocalAddress(base)) localUploadHttpClient else uploadHttpClient
+        val client = if (BridgeHealthClient.isLocalAddress(base)) localStickerSyncHttpClient else stickerSyncHttpClient
         val body = bytes.toRequestBody(OCTET_STREAM_MEDIA_TYPE)
         val req = Request.Builder()
             .url(httpUrl)
@@ -4770,10 +4806,10 @@ class BridgeClient(
                 ).apply {
                     put("scheduledAt", scheduledAt)
                 }
-                val request = Request.Builder()
-                    .url("${baseUrl.trimEnd('/')}/api/$token/scheduledMessages")
-                    .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                    .build()
+                val request = buildMediaUploadPostRequest(
+                    url = "${baseUrl.trimEnd('/')}/api/$token/scheduledMessages",
+                    jsonBody = payload.toString(),
+                )
                 val activeUpload = if (BridgeHealthClient.isLocalAddress(baseUrl)) localUploadHttpClient else uploadHttpClient
                 activeUpload.newCall(request).execute().use { response ->
                     val respBody = response.body?.string().orEmpty()
