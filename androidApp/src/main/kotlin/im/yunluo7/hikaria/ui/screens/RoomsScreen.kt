@@ -318,6 +318,7 @@ fun RoomsScreen(
     selectedRoomId: Long?,
     onOpenRoom: (Long) -> Unit,
     onOpenGroupAssistant: () -> Unit,
+    onOpenAiSettings: () -> Unit = {},
     searchEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
@@ -420,11 +421,15 @@ fun RoomsScreen(
         }
     }
 
-    val isSearchMode = store.roomQuery.isNotBlank() ||
-        selectedSearchRange != SearchTimeRange.ALL ||
-        resolvedSearchSenderId != null ||
-        searchSenderInput.isNotBlank()
-    val isSearchActive = isSearchMode ||
+    val isAiSearchMode = store.aiChatSearchMode
+    val isSearchMode = !isAiSearchMode && (
+        store.roomQuery.isNotBlank() ||
+            selectedSearchRange != SearchTimeRange.ALL ||
+            resolvedSearchSenderId != null ||
+            searchSenderInput.isNotBlank()
+        )
+    val isSearchActive = isAiSearchMode ||
+        isSearchMode ||
         store.roomQuery.isNotEmpty() ||
         showSenderFilter
     val handleSearchBack = shouldHandleSearchBack(
@@ -465,8 +470,11 @@ fun RoomsScreen(
     var highlightedEntryKey by remember { mutableStateOf<String?>(null) }
     var highlightSeq by remember { mutableIntStateOf(0) }
     BackHandler(enabled = handleSearchBack) {
-        val shouldScrollToTop = isSearchMode &&
+        val shouldScrollToTop = (isSearchMode || isAiSearchMode) &&
             (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)
+        if (isAiSearchMode) {
+            store.updateAiChatSearchMode(false)
+        }
         store.updateRoomQuery("")
         selectedSearchRange = SearchTimeRange.ALL
         searchSenderInput = ""
@@ -490,7 +498,8 @@ fun RoomsScreen(
         }
     }
 
-    LaunchedEffect(store.roomQuery, selectedSearchRange, resolvedSearchSenderId, searchTriggerSeq) {
+    LaunchedEffect(store.roomQuery, selectedSearchRange, resolvedSearchSenderId, searchTriggerSeq, isAiSearchMode) {
+        if (isAiSearchMode) return@LaunchedEffect
         val kw = store.roomQuery.trim()
         val senderId = resolvedSearchSenderId
         val (startTime, endTime) = selectedSearchRange.computeBounds()
@@ -585,9 +594,20 @@ fun RoomsScreen(
                         showSenderFilter = false
                     }
                 },
-                onSearch = { searchTriggerSeq++ },
-                label = "搜索联系人、群聊或聊天记录",
+                onSearch = {
+                    if (isAiSearchMode) {
+                        focusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        store.runAiChatSearch(store.roomQuery)
+                    } else {
+                        searchTriggerSeq++
+                    }
+                },
+                label = if (isAiSearchMode) "模糊描述想找的聊天，点检索" else "搜索联系人、群聊或聊天记录",
                 enabled = searchEnabled,
+                aiMode = isAiSearchMode,
+                aiLoading = store.aiChatSearchState.isRunning,
+                onToggleAiMode = { store.toggleAiChatSearchMode() },
                 modifier = Modifier
                     .padding(horizontal = 12.dp, vertical = 4.dp)
                     .onFocusChanged { searchFieldFocused = it.hasFocus },
@@ -642,7 +662,22 @@ fun RoomsScreen(
             }
         }
 
-        if (!isSearchMode) {
+        if (isAiSearchMode) {
+            androidAiChatSearchItems(
+                store = store,
+                selectedRoomId = selectedRoomId,
+                onOpenAiSettings = {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    onOpenAiSettings()
+                },
+                onJumpMatch = { match ->
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                    store.openRoomAndJumpToMessage(match.roomId, match.messageId, match.roomName)
+                },
+            )
+        } else if (!isSearchMode) {
             item(key = "filters", contentType = "filters") {
                 val filtersScrollState = rememberScrollState()
                 Row(
@@ -782,7 +817,7 @@ fun RoomsScreen(
             }
         }
 
-        if (showVoicePinnedSection && voiceState != null) {
+        if (!isAiSearchMode && showVoicePinnedSection && voiceState != null) {
             item(key = "voice_pinned_section", contentType = "voice_pinned") {
                 VoiceRoomsPinnedSection(
                     state = voiceState,
@@ -803,7 +838,7 @@ fun RoomsScreen(
             }
         }
 
-        if (!isSearchMode && entries.isNotEmpty()) {
+        if (!isAiSearchMode && !isSearchMode && entries.isNotEmpty()) {
             item(key = "rooms_top_spacer", contentType = "spacer") {
                 Spacer(modifier = Modifier.height(4.dp))
             }
@@ -1020,7 +1055,7 @@ fun RoomsScreen(
                     }
                 }
             }
-        } else if (entries.isEmpty() && !store.isInitialCacheLoading) {
+        } else if (!isAiSearchMode && entries.isEmpty() && !store.isInitialCacheLoading) {
             val isFiltering = store.selectedFilter != "全部"
             item(key = "empty", contentType = "status_box") {
                 Box(
@@ -1044,7 +1079,7 @@ fun RoomsScreen(
         listState = listState,
         entries = entries,
         entryStartLazyIndex = entryStartLazyIndex,
-        isSearchMode = isSearchMode,
+        isSearchMode = isSearchMode || isAiSearchMode,
         selectedFilter = store.selectedFilter,
         disableAtAll = disableAtAll,
         onHighlightEntry = onHighlightEntry,

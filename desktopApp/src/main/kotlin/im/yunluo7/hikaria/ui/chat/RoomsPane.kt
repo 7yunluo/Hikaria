@@ -282,6 +282,7 @@ fun WindowScope.RoomsPane(
     onCloseGroupAssistant: () -> Unit,
     onOpenSelfProfile: () -> Unit,
     onOpenBridgeConfig: () -> Unit,
+    onOpenAiSettings: () -> Unit = {},
     onOpenGroupManager: () -> Unit,
     onSwitchAccount: (String) -> Unit = {},
     onOpenAddAccount: () -> Unit = {},
@@ -307,12 +308,15 @@ fun WindowScope.RoomsPane(
         }
     }.value
 
+    val isAiSearchMode by remember(store) {
+        derivedStateOf { store.aiChatSearchMode }
+    }
     val isSearchMode by remember(store) {
-        derivedStateOf { store.roomQuery.isNotBlank() }
+        derivedStateOf { !store.aiChatSearchMode && store.roomQuery.isNotBlank() }
     }
     val roomListSearchResults = remember(store) {
         derivedStateOf {
-            if (store.roomQuery.isBlank()) {
+            if (store.aiChatSearchMode || store.roomQuery.isBlank()) {
                 RoomListSearchResults.EMPTY
             } else {
                 RoomListSearchEngine.search(
@@ -326,7 +330,8 @@ fun WindowScope.RoomsPane(
     var searchTriggerSeq by remember { mutableStateOf(0) }
     var lastImmediateSearchSeq by remember { mutableStateOf(0) }
     var hadInlineRoomSearch by remember { mutableStateOf(false) }
-    LaunchedEffect(store.roomQuery, searchTriggerSeq) {
+    LaunchedEffect(store.roomQuery, searchTriggerSeq, isAiSearchMode) {
+        if (isAiSearchMode) return@LaunchedEffect
         val kw = store.roomQuery.trim()
         if (kw.isEmpty()) {
             if (hadInlineRoomSearch) {
@@ -428,14 +433,20 @@ fun WindowScope.RoomsPane(
 
                     RoomsSearchFieldHost(
                         store = store,
-                        onSubmit = { searchTriggerSeq += 1 },
+                        onSubmit = {
+                            if (store.aiChatSearchMode) {
+                                store.runAiChatSearch(store.roomQuery)
+                            } else {
+                                searchTriggerSeq += 1
+                            }
+                        },
                     )
 
                     RoomsHistorySyncBannerHost(store = store)
 
                     RoomsAiSummaryNoticeBannerHost(store = store)
 
-                    if (!isSearchMode) {
+                    if (!isSearchMode && !isAiSearchMode) {
                         RoomsActiveFilterChipHost(store = store)
                     }
 
@@ -466,80 +477,95 @@ fun WindowScope.RoomsPane(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        if (isSearchMode) {
-                            DesktopRoomsSearchResultsList(
-                                store = store,
-                                searchResults = roomListSearchResults,
-                                activeKeyword = store.roomQuery.trim(),
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else if (entries.isEmpty()) {
-                            RoomsEmptyPlaceholder(
-                                store = store,
-                                onOpenBridgeConfig = onOpenBridgeConfig,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                item(
-                                    key = ROOMS_TOP_ANCHOR_KEY,
-                                    contentType = ROOMS_TOP_ANCHOR_KEY,
+                        if (!isAiSearchMode) {
+                            if (isSearchMode) {
+                                DesktopRoomsSearchResultsList(
+                                    store = store,
+                                    searchResults = roomListSearchResults,
+                                    activeKeyword = store.roomQuery.trim(),
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else if (entries.isEmpty()) {
+                                RoomsEmptyPlaceholder(
+                                    store = store,
+                                    onOpenBridgeConfig = onOpenBridgeConfig,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            } else {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Spacer(modifier = Modifier.height(0.dp))
-                                }
-                                items(
-                                    items = entries,
-                                    key = { it.key },
-                                    contentType = { entry ->
-                                        if (entry is RoomListEntry.GroupAssistant) {
-                                            "group_assistant"
-                                        } else {
-                                            "conversation"
-                                        }
-                                    },
-                                ) { entry ->
-                                    when (entry) {
-                                        is RoomListEntry.Conversation -> {
-                                            val room = entry.room
-                                            val onSelectRoom = remember(store, room.roomId) {
-                                                { store.openRoom(room.roomId) }
+                                    item(
+                                        key = ROOMS_TOP_ANCHOR_KEY,
+                                        contentType = ROOMS_TOP_ANCHOR_KEY,
+                                    ) {
+                                        Spacer(modifier = Modifier.height(0.dp))
+                                    }
+                                    items(
+                                        items = entries,
+                                        key = { it.key },
+                                        contentType = { entry ->
+                                            if (entry is RoomListEntry.GroupAssistant) {
+                                                "group_assistant"
+                                            } else {
+                                                "conversation"
                                             }
-                                            val onEditRoomRemark = remember(room) {
-                                                { remarkTargetRoom = room }
+                                        },
+                                    ) { entry ->
+                                        when (entry) {
+                                            is RoomListEntry.Conversation -> {
+                                                val room = entry.room
+                                                val onSelectRoom = remember(store, room.roomId) {
+                                                    { store.openRoom(room.roomId) }
+                                                }
+                                                val onEditRoomRemark = remember(room) {
+                                                    { remarkTargetRoom = room }
+                                                }
+                                                RoomContextMenuRow(
+                                                    room = room,
+                                                    store = store,
+                                                    highlighted = highlightedEntryKey == entry.key,
+                                                    acceptDrop = !showGroupAssistant,
+                                                    is24Hour = clockState.is24Hour,
+                                                    nowEpochMs = clockState.nowEpochMs,
+                                                    onSelect = onSelectRoom,
+                                                    onEditRemark = onEditRoomRemark,
+                                                    onOpenGroupManager = onOpenGroupManager,
+                                                )
                                             }
-                                            RoomContextMenuRow(
-                                                room = room,
-                                                store = store,
-                                                highlighted = highlightedEntryKey == entry.key,
-                                                acceptDrop = !showGroupAssistant,
-                                                is24Hour = clockState.is24Hour,
-                                                nowEpochMs = clockState.nowEpochMs,
-                                                onSelect = onSelectRoom,
-                                                onEditRemark = onEditRoomRemark,
-                                                onOpenGroupManager = onOpenGroupManager,
-                                            )
-                                        }
 
-                                        is RoomListEntry.GroupAssistant -> {
-                                            GroupAssistantEntryRow(
-                                                entry = entry,
-                                                highlighted = highlightedEntryKey == entry.key,
-                                                is24Hour = clockState.is24Hour,
-                                                nowEpochMs = clockState.nowEpochMs,
-                                                onClick = onOpenGroupAssistant,
-                                            )
+                                            is RoomListEntry.GroupAssistant -> {
+                                                GroupAssistantEntryRow(
+                                                    entry = entry,
+                                                    highlighted = highlightedEntryKey == entry.key,
+                                                    is24Hour = clockState.is24Hour,
+                                                    nowEpochMs = clockState.nowEpochMs,
+                                                    onClick = onOpenGroupAssistant,
+                                                )
+                                            }
                                         }
                                     }
                                 }
+                                DesktopVerticalScrollbarOverlay(listState = listState)
                             }
-                            DesktopVerticalScrollbarOverlay(listState = listState)
                         }
 
-                        if (!isSearchMode) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = isAiSearchMode,
+                            enter = fadeIn(tween(240)) + slideInVertically(tween(260)) { -16 },
+                            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -12 },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            DesktopAiChatSearchPanel(
+                                store = store,
+                                onOpenAiSettings = onOpenAiSettings,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+
+                        if (!isSearchMode && !isAiSearchMode) {
                             RoomsNotificationBannerOverlay(
                                 store = store,
                                 entries = entries,
@@ -691,12 +717,18 @@ private fun RoomsSearchFieldHost(
     onSubmit: () -> Unit = {},
 ) {
     val query = store.roomQuery
+    val aiMode = store.aiChatSearchMode
+    val aiLoading = store.aiChatSearchState.isRunning
     val onQueryChange = remember(store) { { next: String -> store.updateRoomQuery(next) } }
+    val onToggleAi = remember(store) { { store.toggleAiChatSearchMode() } }
     DesktopSearchField(
         query = query,
         onQueryChange = onQueryChange,
-        placeholder = "搜索联系人、群聊或聊天记录",
+        placeholder = if (aiMode) "模糊描述想找的聊天，回车 AI 检索" else "搜索联系人、群聊或聊天记录",
         onSubmit = onSubmit,
+        aiMode = aiMode,
+        aiLoading = aiLoading,
+        onToggleAiMode = onToggleAi,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp),

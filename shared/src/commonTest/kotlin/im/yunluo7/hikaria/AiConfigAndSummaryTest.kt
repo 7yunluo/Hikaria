@@ -23,6 +23,7 @@ import im.yunluo7.hikaria.ai.AiSummaryUnreadContext
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.ui.components.AiGlowEffect
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import kotlin.test.Test
@@ -556,5 +557,37 @@ class AiConfigAndSummaryTest {
         assertEquals(4, sampled.size)
         assertEquals(3, sampled.first().refIndex)
         assertEquals(19, sampled.last().refIndex)
+
+        // Seamless periodic AI glow color loop continuity check.
+        assertEquals(AiGlowEffect.samplePeriodicSpectrum(0f), AiGlowEffect.samplePeriodicSpectrum(1f))
+        assertEquals(AiGlowEffect.samplePeriodicSpectrum(0.25f), AiGlowEffect.samplePeriodicSpectrum(1.25f))
+        assertEquals(AiGlowEffect.samplePeriodicSpectrum(-0.25f), AiGlowEffect.samplePeriodicSpectrum(0.75f))
+
+        // Reasoning delta, finish_reason, stream error, and keep-alive SSE fallback.
+        assertEquals(
+            "thinking...",
+            AiChatClient.extractReasoningDelta(
+                AiApiFormat.OPENAI_COMPATIBLE,
+                """{"choices":[{"delta":{"reasoning_content":"thinking..."}}]}""",
+            ),
+        )
+        assertEquals(
+            "length",
+            AiChatClient.extractFinishReason(
+                AiApiFormat.OPENAI_COMPATIBLE,
+                """{"choices":[{"delta":{},"finish_reason":"length"}]}""",
+            ),
+        )
+        assertEquals(
+            "quota exceeded",
+            AiChatClient.extractStreamError("""{"error":{"message":"quota exceeded"}}"""),
+        )
+        assertEquals(
+            "ok",
+            AiChatClient.extractNonStreamOrSseText(
+                AiApiFormat.OPENAI_COMPATIBLE,
+                ": keep-alive\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\ndata: [DONE]",
+            ),
+        )
     }
 }

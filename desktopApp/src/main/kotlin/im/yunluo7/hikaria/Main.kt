@@ -1989,6 +1989,7 @@ fun main() {
                                 onCloseGroupAssistant = { showGroupAssistant = false },
                                 onOpenSelfProfile = openSelfProfile,
                                 onOpenBridgeConfig = { showSettingsTab = 0 },
+                                onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_FEATURES },
                                 onOpenGroupManager = { showGroupManager = true },
                                 onSwitchAccount = { switchAccount(it) },
                                 onOpenAddAccount = { showAddAccountDialog = true },

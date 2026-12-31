@@ -4,9 +4,13 @@
 package im.yunluo7.hikaria.ui.dialogs
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,13 +47,28 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -77,8 +96,10 @@ import im.yunluo7.hikaria.ai.AiSummaryTimeCodec
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.ui.components.AiGlowEffect
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.rememberContinuousAiPhase
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
@@ -94,6 +115,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val SummaryActionBtnPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
 private val SummaryStatusPillShape = CircleShape
+private val SummaryAiAccentViolet = AiGlowEffect.AccentViolet
+private val SummaryAiAccentCyan = AiGlowEffect.AccentCyan
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -482,25 +505,12 @@ fun AiMessageSummaryDialog(
                         enabled = !isBusy,
                         onSelect = { detailLevel = it },
                     )
-                    if (isBusy) {
-                        TextButton(
-                            text = "停止生成",
-                            colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
-                            cornerRadius = 10.dp,
-                            minHeight = 34.dp,
-                            insideMargin = SummaryActionBtnPadding,
-                            onClick = { store.stopAiSummary(room.roomId) },
-                        )
-                    } else {
-                        TextButton(
-                            text = if (rawMarkdown.isBlank()) "开始总结" else "重新总结",
-                            colors = ButtonDefaults.textButtonColorsPrimary(),
-                            cornerRadius = 10.dp,
-                            minHeight = 34.dp,
-                            insideMargin = SummaryActionBtnPadding,
-                            onClick = { triggerStartSummary() },
-                        )
-                    }
+                    DesktopAiSummaryActionButton(
+                        isBusy = isBusy,
+                        hasExistingSummary = rawMarkdown.isNotBlank(),
+                        onStart = { triggerStartSummary() },
+                        onStop = { store.stopAiSummary(room.roomId) },
+                    )
                 }
             }
 
@@ -539,44 +549,116 @@ fun AiMessageSummaryDialog(
             }
 
             val scrollState = rememberScrollState()
+            val busyGlowProgress by animateFloatAsState(
+                targetValue = if (isBusy) 1f else 0f,
+                animationSpec = tween(
+                    durationMillis = if (isBusy) 520 else 420,
+                    easing = FastOutSlowInEasing,
+                ),
+                label = "desktop_ai_summary_panel_busy_progress",
+            )
+            val panelGlowActive = isBusy || busyGlowProgress > 0.005f
+            val panelGlowPhase by rememberContinuousAiPhase(
+                active = panelGlowActive,
+                fast = isStreaming,
+                baseCyclesPerSec = 0.28f,
+                fastCyclesPerSec = 0.42f,
+            )
+            val panelShape = RoundedCornerShape(14.dp)
+            val panelGlowModifier = if (panelGlowActive) {
+                Modifier.drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    if (w <= 0f || h <= 0f) return@drawBehind
+                    val p = busyGlowProgress.coerceIn(0f, 1f)
+                    val rimBrush = AiGlowEffect.rotatingSweepBrush(
+                        phase = panelGlowPhase,
+                        center = Offset(w / 2f, h / 2f),
+                    )
+                    val radiusPx = 14.dp.toPx()
+                    val pad = 10.dp.toPx()
+                    val sweepBottom = (h * p + pad).coerceAtMost(h + pad)
+                    clipRect(left = -pad, top = -pad, right = w + pad, bottom = sweepBottom) {
+                        val outerSpread = 3.5.dp.toPx() * p
+                        drawRoundRect(
+                            brush = rimBrush,
+                            topLeft = Offset(-outerSpread, -outerSpread),
+                            size = Size(w + outerSpread * 2f, h + outerSpread * 2f),
+                            cornerRadius = CornerRadius(radiusPx + outerSpread, radiusPx + outerSpread),
+                            alpha = 0.20f * p,
+                            style = Stroke(width = (6.dp.toPx() * p).coerceAtLeast(0.5f)),
+                        )
+                        val innerSpread = 1.5.dp.toPx() * p
+                        drawRoundRect(
+                            brush = rimBrush,
+                            topLeft = Offset(-innerSpread, -innerSpread),
+                            size = Size(w + innerSpread * 2f, h + innerSpread * 2f),
+                            cornerRadius = CornerRadius(radiusPx + innerSpread, radiusPx + innerSpread),
+                            alpha = 0.36f * p,
+                            style = Stroke(width = (3.dp.toPx() * p).coerceAtLeast(0.5f)),
+                        )
+                        drawRoundRect(
+                            brush = rimBrush,
+                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                            alpha = 0.88f * p,
+                            style = Stroke(width = 1.5.dp.toPx()),
+                        )
+                    }
+                }
+            } else {
+                Modifier
+            }
+            val normalPanelBorderAlpha = (1f - busyGlowProgress).coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 180.dp, max = 420.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .then(panelGlowModifier)
+                    .clip(panelShape)
                     .background(liuli.surfaceCard)
-                    .border(1.dp, liuli.hairline, RoundedCornerShape(14.dp)),
+                    .then(
+                        if (panelGlowActive) {
+                            Modifier.drawBehind {
+                                val p = busyGlowProgress.coerceIn(0f, 1f)
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            SummaryAiAccentViolet.copy(alpha = 0.10f * p),
+                                            SummaryAiAccentCyan.copy(alpha = 0.04f * p),
+                                            Color.Transparent,
+                                        ),
+                                        startY = 0f,
+                                        endY = (size.height * 0.45f).coerceAtLeast(1f),
+                                    ),
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .then(
+                        if (normalPanelBorderAlpha > 0.01f) {
+                            Modifier.border(
+                                1.dp,
+                                liuli.hairline.copy(alpha = liuli.hairline.alpha * normalPanelBorderAlpha),
+                                panelShape,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 if (isCollectingMessages || (isStreaming && rawMarkdown.isBlank())) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 44.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        MediaLoadingSpinner(
-                            size = 24.dp,
-                            showBackdrop = false,
-                            ringColor = liuli.brand,
-                        )
-                        Text(
-                            text = statusDetail.ifBlank {
-                                if (isCollectingMessages) {
-                                    "正在收集「${selectedRange.label}」聊天记录…"
-                                } else {
-                                    "已收集 $messageCount 条消息，正在请求 ${summaryModelName.ifBlank { aiModel.model }} 生成总结…"
-                                }
-                            },
-                            fontSize = 12.5.sp,
-                            color = liuli.onGlassSecondary,
-                        )
-                        Text(
-                            text = "现在即可关闭此窗口或点「后台继续」，总结会在后台完成并提醒您",
-                            fontSize = 11.5.sp,
-                            color = liuli.onGlassSecondary.copy(alpha = 0.80f),
-                        )
-                    }
+                    DesktopAiSummaryGeneratingState(
+                        statusText = statusDetail.ifBlank {
+                            if (isCollectingMessages) {
+                                "正在收集「${selectedRange.label}」聊天记录…"
+                            } else {
+                                "已收集 $messageCount 条消息，正在请求 ${summaryModelName.ifBlank { aiModel.model }} 生成总结…"
+                            }
+                        },
+                        glowPhase = panelGlowPhase,
+                    )
                 } else if (parsedDoc.blocks.isEmpty()) {
                     Column(
                         modifier = Modifier
@@ -709,29 +791,356 @@ fun AiMessageSummaryDialog(
                         }
 
                         if (isStreaming) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(top = 4.dp),
-                            ) {
-                                MediaLoadingSpinner(
-                                    size = 13.dp,
-                                    strokeWidth = 2.dp,
-                                    showBackdrop = false,
-                                    ringColor = liuli.brand,
-                                )
-                                Text(
-                                    text = "正在继续生成…",
-                                    fontSize = 11.5.sp,
-                                    color = liuli.onGlassSecondary,
-                                )
-                            }
+                            DesktopAiStreamingIndicator(glowPhase = panelGlowPhase)
                         }
                     }
                     DesktopVerticalScrollbarOverlay(scrollState = scrollState, compact = true)
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopAiSummaryActionButton(
+    isBusy: Boolean,
+    hasExistingSummary: Boolean,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    val busyProgress by animateFloatAsState(
+        targetValue = if (isBusy) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "desktop_ai_summary_btn_busy",
+    )
+    val hoverProgress by animateFloatAsState(
+        targetValue = if (hovered) 1f else 0f,
+        animationSpec = tween(durationMillis = 200),
+        label = "desktop_ai_summary_btn_hover",
+    )
+    val starRotation by animateFloatAsState(
+        targetValue = if (isBusy) 180f else 0f,
+        animationSpec = spring(dampingRatio = 0.54f, stiffness = 320f),
+        label = "desktop_ai_summary_btn_star_rot",
+    )
+    val bounce = remember { Animatable(1f) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(isBusy) {
+        if (!initialized) {
+            initialized = true
+            return@LaunchedEffect
+        }
+        bounce.snapTo(0.89f)
+        bounce.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.46f, stiffness = 460f),
+        )
+    }
+
+    val flowPhase by rememberContinuousAiPhase(
+        active = true,
+        fast = isBusy,
+        baseCyclesPerSec = 0.20f,
+        fastCyclesPerSec = 0.50f,
+    )
+
+    val shape = RoundedCornerShape(10.dp)
+    val labelText = when {
+        isBusy -> "停止生成"
+        hasExistingSummary -> "重新总结"
+        else -> "开始总结"
+    }
+    val textColor = lerp(Color.White, Color(0xFFFB7185), busyProgress)
+
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .graphicsLayer {
+                val s = bounce.value * (1f + 0.02f * hoverProgress)
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) return@drawBehind
+                val rimBrush = AiGlowEffect.rotatingSweepBrush(
+                    phase = flowPhase,
+                    center = Offset(w / 2f, h / 2f),
+                )
+                val fillBrush = AiGlowEffect.periodicLinearBrush(
+                    phase = flowPhase,
+                    width = w,
+                    height = h,
+                    periodScale = 1.6f,
+                    verticalRatio = 0.32f,
+                )
+                val radiusPx = 10.dp.toPx()
+                val haloBoost = 0.16f + 0.14f * hoverProgress + 0.14f * busyProgress
+                // Soft diffused AI aura
+                val outerSpread = 3.dp.toPx()
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = Offset(-outerSpread, -outerSpread),
+                    size = Size(w + outerSpread * 2f, h + outerSpread * 2f),
+                    cornerRadius = CornerRadius(radiusPx + outerSpread, radiusPx + outerSpread),
+                    alpha = haloBoost * 0.68f,
+                    style = Stroke(width = 5.5.dp.toPx()),
+                )
+                val innerSpread = 1.dp.toPx()
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = Offset(-innerSpread, -innerSpread),
+                    size = Size(w + innerSpread * 2f, h + innerSpread * 2f),
+                    cornerRadius = CornerRadius(radiusPx + innerSpread, radiusPx + innerSpread),
+                    alpha = haloBoost,
+                    style = Stroke(width = 2.5.dp.toPx()),
+                )
+                // Base dark glass fill when busy
+                if (busyProgress > 0.01f) {
+                    drawRoundRect(
+                        color = liuli.surfaceCardSubtle,
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        alpha = busyProgress,
+                    )
+                    drawRoundRect(
+                        brush = fillBrush,
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        alpha = 0.10f * busyProgress,
+                    )
+                }
+                // Vivid iridescent fill when ready
+                if (busyProgress < 0.99f) {
+                    drawRoundRect(
+                        brush = fillBrush,
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        alpha = (1f - busyProgress).coerceIn(0f, 1f),
+                    )
+                }
+                // Flowing luminous border
+                drawRoundRect(
+                    brush = rimBrush,
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                    alpha = 0.55f + 0.40f * busyProgress + 0.15f * hoverProgress,
+                    style = Stroke(width = 1.4.dp.toPx()),
+                )
+                // Radial ignition wave burst during state switch
+                val pulse = sin(busyProgress * PI).toFloat().coerceIn(0f, 1f)
+                if (pulse > 0.02f) {
+                    val center = Offset(w / 2f, h / 2f)
+                    val radius = (12.dp.toPx() + w * 0.55f * busyProgress).coerceAtLeast(1f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                SummaryAiAccentViolet.copy(alpha = 0.42f * pulse),
+                                SummaryAiAccentCyan.copy(alpha = 0.20f * pulse),
+                                Color.Transparent,
+                            ),
+                            center = center,
+                            radius = radius,
+                        ),
+                        radius = radius,
+                        center = center,
+                    )
+                }
+            }
+            .clip(shape)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable {
+                if (isBusy) onStop() else onStart()
+            }
+            .padding(horizontal = 13.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (busyProgress > 0.35f) {
+                    MediaLoadingSpinner(
+                        size = 13.dp,
+                        strokeWidth = 2.dp,
+                        showBackdrop = false,
+                        ringColor = SummaryAiAccentViolet,
+                        modifier = Modifier.graphicsLayer { alpha = busyProgress },
+                    )
+                }
+                if (busyProgress < 0.75f) {
+                    Text(
+                        text = "✦",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = (1f - busyProgress).coerceIn(0f, 1f)
+                            rotationZ = starRotation
+                        },
+                    )
+                }
+            }
+            Text(
+                text = labelText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = textColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DesktopAiSummaryGeneratingState(
+    statusText: String,
+    glowPhase: Float,
+) {
+    val liuli = LocalLiuliPalette.current
+    val pulse = (0.5f - 0.5f * cos(glowPhase * 2f * PI)).toFloat()
+    val skeletonFractions = remember { listOf(0.92f, 0.76f, 0.85f, 0.54f) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // Breathing luminous AI orb
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .drawBehind {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val orbCenter = Offset(cx, cy)
+                    val sweepBrush = AiGlowEffect.rotatingSweepBrush(phase = glowPhase, center = orbCenter)
+                    val outerR = (size.minDimension * 0.56f + 6.dp.toPx() * pulse).coerceAtLeast(1f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                SummaryAiAccentViolet.copy(alpha = 0.34f + 0.14f * pulse),
+                                SummaryAiAccentCyan.copy(alpha = 0.15f * pulse),
+                                Color.Transparent,
+                            ),
+                            center = orbCenter,
+                            radius = outerR,
+                        ),
+                        radius = outerR,
+                        center = orbCenter,
+                    )
+                    drawCircle(
+                        brush = sweepBrush,
+                        radius = size.minDimension * 0.42f,
+                        center = orbCenter,
+                        alpha = 0.18f + 0.10f * pulse,
+                    )
+                    drawCircle(
+                        brush = sweepBrush,
+                        radius = size.minDimension * 0.42f,
+                        center = orbCenter,
+                        alpha = 0.82f,
+                        style = Stroke(width = 1.5.dp.toPx()),
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "✦",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = SummaryAiAccentViolet,
+                modifier = Modifier.graphicsLayer {
+                    rotationZ = glowPhase * 360f
+                    val s = 0.94f + 0.12f * pulse
+                    scaleX = s
+                    scaleY = s
+                },
+            )
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = statusText,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = liuli.onGlass,
+            )
+            Text(
+                text = "现在即可关闭此窗口或点「后台继续」，总结会在后台完成并提醒您",
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary.copy(alpha = 0.80f),
+            )
+        }
+
+        // Flowing iridescent AI shimmer skeleton preview
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp, start = 8.dp, end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            skeletonFractions.forEachIndexed { idx, frac ->
+                val barPhase = (glowPhase + idx * 0.14f) % 1f
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(frac)
+                        .height(8.dp)
+                        .clip(CircleShape)
+                        .drawBehind {
+                            drawRect(color = liuli.onGlass.copy(alpha = 0.06f))
+                            drawRect(
+                                brush = AiGlowEffect.periodicShimmerBrush(
+                                    phase = barPhase,
+                                    width = size.width,
+                                    peakAlpha = 0.30f,
+                                ),
+                            )
+                        },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopAiStreamingIndicator(glowPhase: Float) {
+    val liuli = LocalLiuliPalette.current
+    Row(
+        modifier = Modifier
+            .padding(top = 6.dp)
+            .clip(CircleShape)
+            .background(SummaryAiAccentViolet.copy(alpha = 0.10f))
+            .border(0.75.dp, SummaryAiAccentViolet.copy(alpha = 0.30f), CircleShape)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "✦",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            color = SummaryAiAccentViolet,
+            modifier = Modifier.graphicsLayer { rotationZ = glowPhase * 360f },
+        )
+        Text(
+            text = "AI 正在继续生成…",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = liuli.onGlassSecondary,
+        )
     }
 }
 
@@ -911,6 +1320,13 @@ fun DesktopAiSummaryStatusPill(
     }
     if (statusText.isEmpty()) return
 
+    val runningGlowPhase by rememberContinuousAiPhase(
+        active = state.isRunning,
+        fast = false,
+        baseCyclesPerSec = 0.36f,
+        fastCyclesPerSec = 0.36f,
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -921,6 +1337,37 @@ fun DesktopAiSummaryStatusPill(
             role = GlassPanelRole.CAPSULE,
             shape = SummaryStatusPillShape,
             modifier = Modifier
+                .then(
+                    if (state.isRunning) {
+                        Modifier.drawBehind {
+                            val w = size.width
+                            val h = size.height
+                            if (w <= 0f || h <= 0f) return@drawBehind
+                            val brush = AiGlowEffect.rotatingSweepBrush(
+                                phase = runningGlowPhase,
+                                center = Offset(w / 2f, h / 2f),
+                            )
+                            val c = CornerRadius(h / 2f, h / 2f)
+                            val spread = 2.dp.toPx()
+                            drawRoundRect(
+                                brush = brush,
+                                topLeft = Offset(-spread, -spread),
+                                size = Size(w + spread * 2f, h + spread * 2f),
+                                cornerRadius = CornerRadius(h / 2f + spread, h / 2f + spread),
+                                alpha = 0.24f,
+                                style = Stroke(width = 4.dp.toPx()),
+                            )
+                            drawRoundRect(
+                                brush = brush,
+                                cornerRadius = c,
+                                alpha = 0.85f,
+                                style = Stroke(width = 1.4.dp.toPx()),
+                            )
+                        }
+                    } else {
+                        Modifier
+                    },
+                )
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(onClick = onOpen),
         ) {
@@ -934,7 +1381,7 @@ fun DesktopAiSummaryStatusPill(
                         size = 14.dp,
                         strokeWidth = 2.dp,
                         showBackdrop = false,
-                        ringColor = liuli.brand,
+                        ringColor = SummaryAiAccentViolet,
                     )
                 }
                 Text(

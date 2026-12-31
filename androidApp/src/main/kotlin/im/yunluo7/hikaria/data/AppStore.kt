@@ -24,8 +24,13 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import im.yunluo7.hikaria.ai.AiChatClient
 import im.yunluo7.hikaria.ai.AiChatImageAttachment
+import im.yunluo7.hikaria.ai.AiChatSearchEngine
+import im.yunluo7.hikaria.ai.AiChatSearchPhase
+import im.yunluo7.hikaria.ai.AiChatSearchState
 import im.yunluo7.hikaria.ai.AiConfig
 import im.yunluo7.hikaria.ai.AiMessageSummaryEngine
+import im.yunluo7.hikaria.ai.AiMultiSearchBatchResult
+import im.yunluo7.hikaria.ai.AiSearchClusterCandidate
 import im.yunluo7.hikaria.ai.AiSummaryChunk
 import im.yunluo7.hikaria.ai.AiSummaryDetailLevel
 import im.yunluo7.hikaria.ai.AiSummaryImageCandidate
@@ -13181,6 +13186,391 @@ class AppStore(
     fun setAiConfig(config: AiConfig) = updatePrefs { it.copy(aiConfig = config.sanitized()) }
 
     val aiChatClient: AiChatClient = AiChatClient()
+    var aiChatSearchMode by mutableStateOf(false)
+        private set
+    var aiChatSearchTargetRoomIds by mutableStateOf<List<Long>>(emptyList())
+        private set
+    var aiChatSearchState by mutableStateOf(AiChatSearchState())
+        private set
+    private var aiChatSearchJob: Job? = null
+    private var aiChatSearchSeq: Long = 0L
+
+    fun updateAiChatSearchMode(enabled: Boolean) {
+        onMain {
+            if (aiChatSearchMode == enabled) return@onMain
+            aiChatSearchMode = enabled
+            if (enabled) {
+                clearChatListMessageSearch()
+            } else {
+                aiChatSearchSeq += 1L
+                aiChatSearchJob?.cancel()
+                aiChatSearchJob = null
+                aiChatSearchTargetRoomIds = emptyList()
+                aiChatSearchState = AiChatSearchState()
+            }
+        }
+    }
+
+    fun toggleAiChatSearchMode() = updateAiChatSearchMode(!aiChatSearchMode)
+
+    fun toggleAiChatSearchTargetRoom(roomId: Long) {
+        if (roomId == 0L) return
+        onMain {
+            aiChatSearchTargetRoomIds = if (roomId in aiChatSearchTargetRoomIds) {
+                aiChatSearchTargetRoomIds.filterNot { it == roomId }
+            } else {
+                (aiChatSearchTargetRoomIds + roomId).distinct().take(6)
+            }
+        }
+    }
+
+    fun clearAiChatSearchTargetRooms() {
+        onMain {
+            if (aiChatSearchTargetRoomIds.isNotEmpty()) {
+                aiChatSearchTargetRoomIds = emptyList()
+            }
+        }
+    }
+
+    fun updateAiChatSearchTargetRooms(roomIds: List<Long>) {
+        onMain {
+            aiChatSearchTargetRoomIds = roomIds.filter { it != 0L }.distinct().take(6)
+        }
+    }
+
+    fun stopAiChatSearch() {
+        onMain {
+            aiChatSearchSeq += 1L
+            aiChatSearchJob?.cancel()
+            aiChatSearchJob = null
+            if (aiChatSearchState.isRunning) {
+                aiChatSearchState = aiChatSearchState.copy(
+                    phase = if (aiChatSearchState.matches.isNotEmpty()) AiChatSearchPhase.COMPLETED else AiChatSearchPhase.IDLE,
+                    statusDetail = "",
+                )
+            }
+        }
+    }
+
+    fun clearAiChatSearch() {
+        onMain {
+            aiChatSearchSeq += 1L
+            aiChatSearchJob?.cancel()
+            aiChatSearchJob = null
+            aiChatSearchState = AiChatSearchState()
+        }
+    }
+
+    fun runAiChatSearch(rawQuery: String = roomQuery) {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return
+        val modelConfig = prefsState.aiConfig.defaultModel.sanitized()
+        if (!modelConfig.isConfigured) {
+            onMain {
+                aiChatSearchState = AiChatSearchState(
+                    query = q,
+                    phase = AiChatSearchPhase.FAILED,
+                    errorMessage = "尚未配置 AI 接口，请先前往「设置 → 更多功能 → AI 配置」填写 API 信息",
+                )
+            }
+            return
+        }
+
+        val roomsSnapshot = rooms
+        val contactsSnapshot = contacts
+        val roomLookup = roomsSnapshot.associateBy { it.roomId }
+        val pinnedRoomIds = aiChatSearchTargetRoomIds.filter { it != 0L }.distinct().take(6)
+
+        onMain {
+            val seq = ++aiChatSearchSeq
+            aiChatSearchJob?.cancel()
+            aiChatSearchState = AiChatSearchState(
+                query = q,
+                phase = AiChatSearchPhase.PLANNING,
+                statusDetail = "正在理解描述并拆解搜索线索…",
+                targetRoomIds = pinnedRoomIds,
+            )
+            aiChatSearchJob = ioScope.launch {
+                fun isCurrent(): Boolean = aiChatSearchSeq == seq
+                try {
+                    val planRaw = aiChatClient.streamChatCompletion(
+                        config = modelConfig,
+                        systemPrompt = AiChatSearchEngine.buildPlanSystemPrompt(),
+                        userPrompt = AiChatSearchEngine.buildPlanUserPrompt(q, roomsSnapshot, pinnedRoomIds),
+                        temperature = 0.15,
+                        maxTokens = null,
+                        onDelta = {},
+                    ).getOrElse { err -> throw err }
+
+                    val plan = AiChatSearchEngine.parseQueryPlan(
+                        rawResponse = planRaw,
+                        originalQuery = q,
+                        knownRoomIds = roomLookup.keys,
+                    )
+                    val effectiveRoomIds = if (pinnedRoomIds.isNotEmpty()) pinnedRoomIds else plan.roomIds
+                    val resolvedSenderIds = resolveSenderIdsForAiSearch(plan.senderHints, contactsSnapshot, roomsSnapshot)
+
+                    onMain {
+                        if (!isCurrent()) return@onMain
+                        val previewKws = plan.keywords.take(4).joinToString(" / ")
+                        aiChatSearchState = aiChatSearchState.copy(
+                            phase = AiChatSearchPhase.RECALLING,
+                            intent = plan.intent,
+                            keywords = plan.keywords,
+                            statusDetail = if (previewKws.isNotBlank()) {
+                                "正在检索「$previewKws」等线索…"
+                            } else {
+                                "正在检索相关聊天记录…"
+                            },
+                        )
+                    }
+
+                    var batch = recallAiSearchClusters(
+                        keywords = plan.keywords,
+                        roomIds = effectiveRoomIds,
+                        senderIds = resolvedSenderIds,
+                        startTime = plan.startTimeMs,
+                        endTime = plan.endTimeMs,
+                        roomLookup = roomLookup,
+                    )
+
+                    if (batch.clusters.isEmpty()) {
+                        val broadTerms = (plan.broadKeywords + AiChatSearchEngine.extractFallbackTerms(q))
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinctBy { it.lowercase() }
+                            .take(12)
+                        val hadNarrowFilters = (pinnedRoomIds.isEmpty() && plan.roomIds.isNotEmpty()) ||
+                            resolvedSenderIds.isNotEmpty() ||
+                            plan.startTimeMs != null || plan.endTimeMs != null
+                        if (broadTerms.isNotEmpty() || hadNarrowFilters) {
+                            val retryKws = (broadTerms + plan.keywords).distinctBy { it.lowercase() }.take(12)
+                            onMain {
+                                if (!isCurrent()) return@onMain
+                                aiChatSearchState = aiChatSearchState.copy(
+                                    keywords = retryKws,
+                                    statusDetail = "首轮未命中，正在放宽线索二次检索…",
+                                )
+                            }
+                            batch = recallAiSearchClusters(
+                                keywords = retryKws,
+                                roomIds = pinnedRoomIds,
+                                senderIds = emptyList(),
+                                startTime = null,
+                                endTime = null,
+                                roomLookup = roomLookup,
+                            )
+                        }
+                    }
+
+                    if (batch.clusters.isEmpty()) {
+                        onMain {
+                            if (!isCurrent()) return@onMain
+                            aiChatSearchState = aiChatSearchState.copy(
+                                phase = AiChatSearchPhase.COMPLETED,
+                                statusDetail = "",
+                                summary = "未检索到相关聊天片段，可以换个更贴近当时聊法或补充具体对象的描述再试试。",
+                                matches = emptyList(),
+                                candidateClusterCount = 0,
+                                totalHitCount = 0,
+                                searchSourceLabel = batch.sourceLabel,
+                                errorMessage = null,
+                            )
+                        }
+                        return@launch
+                    }
+
+                    onMain {
+                        if (!isCurrent()) return@onMain
+                        aiChatSearchState = aiChatSearchState.copy(
+                            phase = AiChatSearchPhase.RERANKING,
+                            candidateClusterCount = batch.clusters.size,
+                            totalHitCount = batch.totalHits,
+                            searchSourceLabel = batch.sourceLabel,
+                            statusDetail = "已召回 ${batch.clusters.size} 段候选对话（${batch.totalHits} 条命中），AI 正在语义精排…",
+                        )
+                    }
+
+                    val rerankInput = AiChatSearchEngine.prepareRerankContext(
+                        clusters = batch.clusters,
+                        roomLookup = roomLookup,
+                    )
+                    val rerankRaw = aiChatClient.streamChatCompletion(
+                        config = modelConfig,
+                        systemPrompt = AiChatSearchEngine.buildRerankSystemPrompt(),
+                        userPrompt = AiChatSearchEngine.buildRerankUserPrompt(q, plan, rerankInput),
+                        temperature = 0.2,
+                        maxTokens = null,
+                        onDelta = {},
+                    ).getOrElse { err -> throw err }
+
+                    val outcome = AiChatSearchEngine.parseRerankResult(rerankRaw, rerankInput)
+                    onMain {
+                        if (!isCurrent()) return@onMain
+                        aiChatSearchState = aiChatSearchState.copy(
+                            phase = AiChatSearchPhase.COMPLETED,
+                            statusDetail = "",
+                            summary = outcome.summary,
+                            matches = outcome.matches,
+                            errorMessage = null,
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    val msg = t.message?.takeIf { it.isNotBlank() } ?: "AI 检索失败"
+                    onMain {
+                        if (!isCurrent()) return@onMain
+                        aiChatSearchState = aiChatSearchState.copy(
+                            phase = AiChatSearchPhase.FAILED,
+                            statusDetail = "",
+                            errorMessage = msg,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resolveSenderIdsForAiSearch(
+        hints: List<String>,
+        contactsSnapshot: List<ContactItem>,
+        roomsSnapshot: List<Room>,
+    ): List<Long> {
+        if (hints.isEmpty()) return emptyList()
+        val out = LinkedHashSet<Long>()
+        for (rawHint in hints) {
+            val h = rawHint.trim()
+            if (h.isEmpty()) continue
+            h.toLongOrNull()?.takeIf { it > 0L }?.let {
+                out.add(it)
+                continue
+            }
+            for (c in contactsSnapshot) {
+                if (c.isGroup || c.id <= 0L) continue
+                if (c.name.contains(h, ignoreCase = true) || c.remark.contains(h, ignoreCase = true)) {
+                    out.add(c.id)
+                    if (out.size >= 4) return out.toList()
+                }
+            }
+            for (r in roomsSnapshot) {
+                if (r.isGroup || r.roomId <= 0L) continue
+                if (r.roomName.contains(h, ignoreCase = true)) {
+                    out.add(r.roomId)
+                    if (out.size >= 4) return out.toList()
+                }
+            }
+        }
+        return out.take(4)
+    }
+
+    private suspend fun recallAiSearchClusters(
+        keywords: List<String>,
+        roomIds: List<Long>,
+        senderIds: List<Long>,
+        startTime: Long?,
+        endTime: Long?,
+        roomLookup: Map<Long, Room>,
+    ): AiMultiSearchBatchResult {
+        if (bridgeClient.isConnected && bridgeClient.supportsMultiKeywordSearch()) {
+            val remote = bridgeClient.searchMessagesMulti(
+                keywords = keywords,
+                roomIds = roomIds,
+                senderIds = senderIds,
+                startTime = startTime,
+                endTime = endTime,
+                perKeywordLimit = if (roomIds.isNotEmpty()) 55 else 40,
+                maxClusters = 16,
+                contextBefore = 3,
+                contextAfter = 3,
+            ).getOrNull()
+            if (remote != null) return remote
+        }
+
+        val startedAt = System.currentTimeMillis()
+        val hitsByKeyword = LinkedHashMap<String, MutableList<Message>>()
+        val terms = keywords.ifEmpty { listOf("") }.take(12)
+        val targetRooms = if (roomIds.isNotEmpty()) roomIds.take(4) else listOf(0L)
+        val targetSender = senderIds.firstOrNull()
+
+        val localDb = cacheStore
+        if (localDb != null) {
+            for (term in terms) {
+                currentCoroutineContext().ensureActive()
+                val bucket = hitsByKeyword.getOrPut(term) { ArrayList() }
+                for (rid in targetRooms) {
+                    val found = localDb.searchMessagesLocal(
+                        roomId = rid,
+                        keyword = term,
+                        senderId = targetSender,
+                        startTime = startTime,
+                        endTime = endTime,
+                        limit = 35,
+                    )
+                    bucket.addAll(found)
+                }
+            }
+        }
+
+        var usedRemoteFallback = false
+        if (bridgeClient.isConnected) {
+            for (term in terms.take(4)) {
+                currentCoroutineContext().ensureActive()
+                val bucket = hitsByKeyword.getOrPut(term) { ArrayList() }
+                for (rid in targetRooms.take(2)) {
+                    val remoteHits = bridgeClient.searchMessagesRemote(
+                        roomId = rid,
+                        keyword = term,
+                        offset = 0,
+                        senderId = targetSender,
+                        startTime = startTime,
+                        endTime = endTime,
+                    ).getOrNull().orEmpty()
+                    if (remoteHits.isNotEmpty()) {
+                        usedRemoteFallback = true
+                        bucket.addAll(remoteHits)
+                    }
+                }
+            }
+        }
+
+        val rawClusters = AiChatSearchEngine.clusterLocalMessages(
+            hitsByKeyword = hitsByKeyword,
+            roomLookup = roomLookup,
+            maxClusters = 14,
+        )
+        val expanded = ArrayList<AiSearchClusterCandidate>(rawClusters.size)
+        for ((idx, cluster) in rawClusters.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            var contextMsgs = localDb?.loadMessagesAround(
+                roomId = cluster.roomId,
+                messageId = cluster.anchorMessageId,
+                before = 3,
+                after = 3,
+            ).orEmpty()
+            if (contextMsgs.size <= 1 && bridgeClient.isConnected && idx < 6) {
+                val remoteAround = bridgeClient.fetchMessagesAround(
+                    roomId = cluster.roomId,
+                    messageId = cluster.anchorMessageId,
+                    before = 3,
+                    after = 3,
+                ).getOrNull().orEmpty()
+                if (remoteAround.isNotEmpty()) contextMsgs = remoteAround
+            }
+            val merged = MessageWindowReducer.sortAndDedupe(contextMsgs + cluster.messages).take(12)
+            expanded.add(cluster.copy(messages = merged.ifEmpty { cluster.messages }))
+        }
+
+        val totalUniqueHits = hitsByKeyword.values.flatten().map { "${it.roomId}:${it.id}" }.toSet().size
+        return AiMultiSearchBatchResult(
+            indexReady = false,
+            totalHits = totalUniqueHits,
+            elapsedMs = System.currentTimeMillis() - startedAt,
+            clusters = expanded,
+            sourceLabel = if (usedRemoteFallback) "本地缓存 + 云端兼容检索" else "本地聊天缓存",
+        )
+    }
+
     var aiSummaryStatesByRoom by mutableStateOf<Map<Long, AiSummaryRoomState>>(emptyMap())
         private set
     var pendingOpenAiSummaryRoomId by mutableStateOf<Long?>(null)

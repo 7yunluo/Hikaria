@@ -694,6 +694,7 @@ fun MainScreen(store: AppStore) {
                                                 selectedRoomId = paneRoomId,
                                                 onOpenRoom = onOpenRoom,
                                                 onOpenGroupAssistant = onOpenGroupAssistant,
+                                                onOpenAiSettings = onOpenAiSettings,
                                                 searchEnabled = leftPaneSearchEnabled,
                                                 modifier = leftPaneModifier,
                                             )
@@ -899,6 +900,7 @@ fun MainScreen(store: AppStore) {
                                     selectedRoomId = null,
                                     onOpenRoom = onOpenRoom,
                                     onOpenGroupAssistant = onOpenGroupAssistant,
+                                    onOpenAiSettings = onOpenAiSettings,
                                     searchEnabled = singlePaneRootSearchEnabled,
                                 )
                             }

@@ -8,9 +8,13 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,8 +50,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -74,8 +90,10 @@ import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
 import im.yunluo7.hikaria.ai.AiSummaryTimeCodec
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.Room
+import im.yunluo7.hikaria.ui.components.AiGlowEffect
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.glassPillSurface
+import im.yunluo7.hikaria.ui.components.rememberContinuousAiPhase
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -87,6 +105,9 @@ import top.yukonga.miuix.kmp.blur.LayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+private val AndroidSummaryAiAccentViolet = AiGlowEffect.AccentViolet
+private val AndroidSummaryAiAccentCyan = AiGlowEffect.AccentCyan
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -459,20 +480,12 @@ fun AiMessageSummaryDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (isBusy) {
-                    TextButton(
-                        text = "停止生成",
-                        minHeight = 36.dp,
-                        onClick = { store.stopAiSummary(room.roomId) },
-                    )
-                } else {
-                    TextButton(
-                        text = if (rawMarkdown.isBlank()) "开始总结" else "重新总结",
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                        minHeight = 36.dp,
-                        onClick = { triggerStartSummary() },
-                    )
-                }
+                AndroidAiSummaryActionButton(
+                    isBusy = isBusy,
+                    hasExistingSummary = rawMarkdown.isNotBlank(),
+                    onStart = { triggerStartSummary() },
+                    onStop = { store.stopAiSummary(room.roomId) },
+                )
                 Spacer(modifier = Modifier.weight(1f))
                 Text(
                     text = "配置 AI",
@@ -506,68 +519,130 @@ fun AiMessageSummaryDialog(
                 }
             }
 
-            when {
-                isCollectingMessages || (isStreaming && rawMarkdown.isBlank()) -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.50f))
-                            .padding(vertical = 26.dp, horizontal = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        MediaLoadingSpinner(
-                            size = 24.dp,
-                            showBackdrop = false,
-                            ringColor = MiuixTheme.colorScheme.primary,
+            val busyGlowProgress by animateFloatAsState(
+                targetValue = if (isBusy) 1f else 0f,
+                animationSpec = tween(
+                    durationMillis = if (isBusy) 520 else 420,
+                    easing = FastOutSlowInEasing,
+                ),
+                label = "android_ai_summary_panel_busy_progress",
+            )
+            val panelGlowActive = isBusy || busyGlowProgress > 0.005f
+            val panelGlowPhase by rememberContinuousAiPhase(
+                active = panelGlowActive,
+                fast = isStreaming,
+                baseCyclesPerSec = 0.28f,
+                fastCyclesPerSec = 0.42f,
+            )
+            val panelShape = RoundedCornerShape(14.dp)
+            val panelGlowModifier = if (panelGlowActive) {
+                Modifier.drawBehind {
+                    val w = size.width
+                    val h = size.height
+                    if (w <= 0f || h <= 0f) return@drawBehind
+                    val p = busyGlowProgress.coerceIn(0f, 1f)
+                    val rimBrush = AiGlowEffect.rotatingSweepBrush(
+                        phase = panelGlowPhase,
+                        center = Offset(w / 2f, h / 2f),
+                    )
+                    val radiusPx = 14.dp.toPx()
+                    val pad = 10.dp.toPx()
+                    val sweepBottom = (h * p + pad).coerceAtMost(h + pad)
+                    clipRect(left = -pad, top = -pad, right = w + pad, bottom = sweepBottom) {
+                        val outerSpread = 3.5.dp.toPx() * p
+                        drawRoundRect(
+                            brush = rimBrush,
+                            topLeft = Offset(-outerSpread, -outerSpread),
+                            size = Size(w + outerSpread * 2f, h + outerSpread * 2f),
+                            cornerRadius = CornerRadius(radiusPx + outerSpread, radiusPx + outerSpread),
+                            alpha = 0.22f * p,
+                            style = Stroke(width = (6.dp.toPx() * p).coerceAtLeast(0.5f)),
                         )
-                        Text(
-                            text = statusDetail.ifBlank {
+                        val innerSpread = 1.5.dp.toPx() * p
+                        drawRoundRect(
+                            brush = rimBrush,
+                            topLeft = Offset(-innerSpread, -innerSpread),
+                            size = Size(w + innerSpread * 2f, h + innerSpread * 2f),
+                            cornerRadius = CornerRadius(radiusPx + innerSpread, radiusPx + innerSpread),
+                            alpha = 0.38f * p,
+                            style = Stroke(width = (3.dp.toPx() * p).coerceAtLeast(0.5f)),
+                        )
+                        drawRoundRect(
+                            brush = rimBrush,
+                            cornerRadius = CornerRadius(radiusPx, radiusPx),
+                            alpha = 0.88f * p,
+                            style = Stroke(width = 1.5.dp.toPx()),
+                        )
+                    }
+                }
+            } else {
+                Modifier
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(panelGlowModifier)
+                    .clip(panelShape)
+                    .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f))
+                    .then(
+                        if (panelGlowActive) {
+                            Modifier.drawBehind {
+                                val p = busyGlowProgress.coerceIn(0f, 1f)
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(
+                                            AndroidSummaryAiAccentViolet.copy(alpha = 0.11f * p),
+                                            AndroidSummaryAiAccentCyan.copy(alpha = 0.04f * p),
+                                            Color.Transparent,
+                                        ),
+                                        startY = 0f,
+                                        endY = (size.height * 0.45f).coerceAtLeast(1f),
+                                    ),
+                                )
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                when {
+                    isCollectingMessages || (isStreaming && rawMarkdown.isBlank()) -> {
+                        AndroidAiSummaryGeneratingState(
+                            statusText = statusDetail.ifBlank {
                                 if (isCollectingMessages) {
                                     "正在收集「${selectedRange.label}」聊天记录…"
                                 } else {
                                     "已收集 $messageCount 条消息，正在生成总结…"
                                 }
                             },
-                            fontSize = 12.5.sp,
-                            color = MiuixTheme.colorScheme.onBackgroundVariant,
-                        )
-                        Text(
-                            text = "点「后台继续」或关闭弹窗可继续聊天，完成后将顶部提示",
-                            fontSize = 11.5.sp,
-                            color = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.8f),
+                            glowPhase = panelGlowPhase,
                         )
                     }
-                }
 
-                parsedDoc.blocks.isEmpty() -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f))
-                            .padding(horizontal = 14.dp, vertical = 22.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "选择时间或未读范围后点击「开始总结」，期间可随时退回聊天在后台生成，结果中的引用标签均可点击跳转原消息。",
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
-                            color = MiuixTheme.colorScheme.onBackgroundVariant,
-                        )
+                    parsedDoc.blocks.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 22.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "选择时间或未读范围后点击「开始总结」，期间可随时退回聊天在后台生成，结果中的引用标签均可点击跳转原消息。",
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                            )
+                        }
                     }
-                }
 
-                else -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.42f))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    else -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                         parsedDoc.blocks.forEach { block ->
                             when (block) {
                                 is AiSummaryBlock.Heading -> {
@@ -673,27 +748,330 @@ fun AiMessageSummaryDialog(
 
                         if (isStreaming) {
                             Spacer(modifier = Modifier.height(2.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                MediaLoadingSpinner(
-                                    size = 13.dp,
-                                    strokeWidth = 2.dp,
-                                    showBackdrop = false,
-                                    ringColor = MiuixTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    text = "正在继续生成…",
-                                    fontSize = 12.sp,
-                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                )
-                            }
+                            AndroidAiStreamingIndicator(glowPhase = panelGlowPhase)
                         }
                     }
                 }
             }
+            }
         }
+    }
+}
+
+@Composable
+private fun AndroidAiSummaryActionButton(
+    isBusy: Boolean,
+    hasExistingSummary: Boolean,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val surfaceBg = MiuixTheme.colorScheme.surfaceContainerHigh
+    val busyProgress by animateFloatAsState(
+        targetValue = if (isBusy) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "android_ai_summary_btn_busy",
+    )
+    val starRotation by animateFloatAsState(
+        targetValue = if (isBusy) 180f else 0f,
+        animationSpec = spring(dampingRatio = 0.54f, stiffness = 320f),
+        label = "android_ai_summary_btn_star_rot",
+    )
+    val bounce = remember { Animatable(1f) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(isBusy) {
+        if (!initialized) {
+            initialized = true
+            return@LaunchedEffect
+        }
+        bounce.snapTo(0.89f)
+        bounce.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.46f, stiffness = 460f),
+        )
+    }
+
+    val flowPhase by rememberContinuousAiPhase(
+        active = true,
+        fast = isBusy,
+        baseCyclesPerSec = 0.20f,
+        fastCyclesPerSec = 0.50f,
+    )
+
+    val shape = RoundedCornerShape(10.dp)
+    val labelText = when {
+        isBusy -> "停止生成"
+        hasExistingSummary -> "重新总结"
+        else -> "开始总结"
+    }
+    val textColor = lerp(Color.White, Color(0xFFFB7185), busyProgress)
+
+    Box(
+        modifier = modifier
+            .height(36.dp)
+            .graphicsLayer {
+                val s = bounce.value
+                scaleX = s
+                scaleY = s
+            }
+            .drawBehind {
+                val w = size.width
+                val h = size.height
+                if (w <= 0f || h <= 0f) return@drawBehind
+                val rimBrush = AiGlowEffect.rotatingSweepBrush(
+                    phase = flowPhase,
+                    center = Offset(w / 2f, h / 2f),
+                )
+                val fillBrush = AiGlowEffect.periodicLinearBrush(
+                    phase = flowPhase,
+                    width = w,
+                    height = h,
+                    periodScale = 1.6f,
+                    verticalRatio = 0.32f,
+                )
+                val radiusPx = 10.dp.toPx()
+                val haloBoost = 0.18f + 0.16f * busyProgress
+                val outerSpread = 3.dp.toPx()
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = Offset(-outerSpread, -outerSpread),
+                    size = Size(w + outerSpread * 2f, h + outerSpread * 2f),
+                    cornerRadius = CornerRadius(radiusPx + outerSpread, radiusPx + outerSpread),
+                    alpha = haloBoost * 0.68f,
+                    style = Stroke(width = 5.5.dp.toPx()),
+                )
+                val innerSpread = 1.dp.toPx()
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = Offset(-innerSpread, -innerSpread),
+                    size = Size(w + innerSpread * 2f, h + innerSpread * 2f),
+                    cornerRadius = CornerRadius(radiusPx + innerSpread, radiusPx + innerSpread),
+                    alpha = haloBoost,
+                    style = Stroke(width = 2.5.dp.toPx()),
+                )
+                if (busyProgress > 0.01f) {
+                    drawRoundRect(
+                        color = surfaceBg,
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        alpha = busyProgress,
+                    )
+                    drawRoundRect(
+                        brush = fillBrush,
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        alpha = 0.10f * busyProgress,
+                    )
+                }
+                if (busyProgress < 0.99f) {
+                    drawRoundRect(
+                        brush = fillBrush,
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        alpha = (1f - busyProgress).coerceIn(0f, 1f),
+                    )
+                }
+                drawRoundRect(
+                    brush = rimBrush,
+                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                    alpha = 0.58f + 0.38f * busyProgress,
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+                val pulse = sin(busyProgress * PI).toFloat().coerceIn(0f, 1f)
+                if (pulse > 0.02f) {
+                    val center = Offset(w / 2f, h / 2f)
+                    val radius = (12.dp.toPx() + w * 0.55f * busyProgress).coerceAtLeast(1f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                AndroidSummaryAiAccentViolet.copy(alpha = 0.42f * pulse),
+                                AndroidSummaryAiAccentCyan.copy(alpha = 0.20f * pulse),
+                                Color.Transparent,
+                            ),
+                            center = center,
+                            radius = radius,
+                        ),
+                        radius = radius,
+                        center = center,
+                    )
+                }
+            }
+            .clip(shape)
+            .clickable {
+                if (isBusy) onStop() else onStart()
+            }
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier.size(15.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (busyProgress > 0.35f) {
+                    MediaLoadingSpinner(
+                        size = 14.dp,
+                        strokeWidth = 2.dp,
+                        showBackdrop = false,
+                        ringColor = AndroidSummaryAiAccentViolet,
+                        modifier = Modifier.graphicsLayer { alpha = busyProgress },
+                    )
+                }
+                if (busyProgress < 0.75f) {
+                    Text(
+                        text = "✦",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        modifier = Modifier.graphicsLayer {
+                            alpha = (1f - busyProgress).coerceIn(0f, 1f)
+                            rotationZ = starRotation
+                        },
+                    )
+                }
+            }
+            Text(
+                text = labelText,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = textColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AndroidAiSummaryGeneratingState(
+    statusText: String,
+    glowPhase: Float,
+) {
+    val onSurface = MiuixTheme.colorScheme.onSurface
+    val pulse = (0.5f - 0.5f * cos(glowPhase * 2f * PI)).toFloat()
+    val skeletonFractions = remember { listOf(0.92f, 0.76f, 0.85f, 0.54f) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 22.dp, horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .drawBehind {
+                    val cx = size.width / 2f
+                    val cy = size.height / 2f
+                    val orbCenter = Offset(cx, cy)
+                    val sweepBrush = AiGlowEffect.rotatingSweepBrush(phase = glowPhase, center = orbCenter)
+                    val outerR = (size.minDimension * 0.56f + 6.dp.toPx() * pulse).coerceAtLeast(1f)
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                AndroidSummaryAiAccentViolet.copy(alpha = 0.34f + 0.14f * pulse),
+                                AndroidSummaryAiAccentCyan.copy(alpha = 0.15f * pulse),
+                                Color.Transparent,
+                            ),
+                            center = orbCenter,
+                            radius = outerR,
+                        ),
+                        radius = outerR,
+                        center = orbCenter,
+                    )
+                    drawCircle(
+                        brush = sweepBrush,
+                        radius = size.minDimension * 0.42f,
+                        center = orbCenter,
+                        alpha = 0.18f + 0.10f * pulse,
+                    )
+                    drawCircle(
+                        brush = sweepBrush,
+                        radius = size.minDimension * 0.42f,
+                        center = orbCenter,
+                        alpha = 0.82f,
+                        style = Stroke(width = 1.5.dp.toPx()),
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "✦",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = AndroidSummaryAiAccentViolet,
+                modifier = Modifier.graphicsLayer {
+                    rotationZ = glowPhase * 360f
+                    val s = 0.94f + 0.12f * pulse
+                    scaleX = s
+                    scaleY = s
+                },
+            )
+        }
+        Text(
+            text = statusText,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = onSurface,
+        )
+        Text(
+            text = "点「后台继续」或关闭弹窗可继续聊天，完成后将顶部提示",
+            fontSize = 11.5.sp,
+            color = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.85f),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            skeletonFractions.forEachIndexed { idx, frac ->
+                val barPhase = (glowPhase + idx * 0.14f) % 1f
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(frac)
+                        .height(8.dp)
+                        .clip(CircleShape)
+                        .drawBehind {
+                            drawRect(color = onSurface.copy(alpha = 0.06f))
+                            drawRect(
+                                brush = AiGlowEffect.periodicShimmerBrush(
+                                    phase = barPhase,
+                                    width = size.width,
+                                    peakAlpha = 0.30f,
+                                ),
+                            )
+                        },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AndroidAiStreamingIndicator(glowPhase: Float) {
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(AndroidSummaryAiAccentViolet.copy(alpha = 0.10f))
+            .border(0.75.dp, AndroidSummaryAiAccentViolet.copy(alpha = 0.30f), CircleShape)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(
+            text = "✦",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = AndroidSummaryAiAccentViolet,
+            modifier = Modifier.graphicsLayer { rotationZ = glowPhase * 360f },
+        )
+        Text(
+            text = "AI 正在继续生成…",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onBackgroundVariant,
+        )
     }
 }
 
@@ -882,9 +1260,47 @@ fun AndroidAiSummaryStatusPill(
     }
     if (statusText.isEmpty()) return
 
+    val runningGlowPhase by rememberContinuousAiPhase(
+        active = state.isRunning,
+        fast = false,
+        baseCyclesPerSec = 0.36f,
+        fastCyclesPerSec = 0.36f,
+    )
+
     Row(
         modifier = modifier
             .padding(horizontal = 12.dp, vertical = 4.dp)
+            .then(
+                if (state.isRunning) {
+                    Modifier.drawBehind {
+                        val w = size.width
+                        val h = size.height
+                        if (w <= 0f || h <= 0f) return@drawBehind
+                        val brush = AiGlowEffect.rotatingSweepBrush(
+                            phase = runningGlowPhase,
+                            center = Offset(w / 2f, h / 2f),
+                        )
+                        val c = CornerRadius(h / 2f, h / 2f)
+                        val spread = 2.dp.toPx()
+                        drawRoundRect(
+                            brush = brush,
+                            topLeft = Offset(-spread, -spread),
+                            size = Size(w + spread * 2f, h + spread * 2f),
+                            cornerRadius = CornerRadius(h / 2f + spread, h / 2f + spread),
+                            alpha = 0.24f,
+                            style = Stroke(width = 4.dp.toPx()),
+                        )
+                        drawRoundRect(
+                            brush = brush,
+                            cornerRadius = c,
+                            alpha = 0.85f,
+                            style = Stroke(width = 1.4.dp.toPx()),
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .glassPillSurface(
                 shape = CircleShape,
                 backdrop = backdrop,
@@ -900,7 +1316,7 @@ fun AndroidAiSummaryStatusPill(
                 size = 14.dp,
                 strokeWidth = 2.dp,
                 showBackdrop = false,
-                ringColor = primary,
+                ringColor = AndroidSummaryAiAccentViolet,
             )
         }
         Text(

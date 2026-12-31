@@ -3,9 +3,18 @@
 
 package im.yunluo7.hikaria.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -38,9 +47,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.dropShadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -60,8 +77,11 @@ import im.yunluo7.hikaria.ui.liquid.lens
 import im.yunluo7.hikaria.ui.liquid.rememberGravityRotatedHighlight
 import im.yunluo7.hikaria.ui.liquid.rememberTiltState
 import im.yunluo7.hikaria.ui.liquid.vibrancy
+import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
+import kotlin.math.PI
+import kotlin.math.sin
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.CardDefaults
@@ -310,6 +330,9 @@ fun GlassSearchField(
     expanded: Boolean? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
     onSearch: (() -> Unit)? = null,
+    aiMode: Boolean = false,
+    aiLoading: Boolean = false,
+    onToggleAiMode: (() -> Unit)? = null,
 ) {
     var localExpanded by remember { mutableStateOf(false) }
     val isExpanded = expanded ?: localExpanded
@@ -335,62 +358,290 @@ fun GlassSearchField(
             animationSpec = spring(dampingRatio = 0.42f, stiffness = 520f),
         )
     }
+    val aiProgress by animateFloatAsState(
+        targetValue = if (aiMode) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (aiMode) 480 else 340,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "android_ai_search_mode_progress",
+    )
+    val starRotation by animateFloatAsState(
+        targetValue = if (aiMode) 180f else 0f,
+        animationSpec = spring(dampingRatio = 0.56f, stiffness = 320f),
+        label = "android_ai_star_rotation",
+    )
+    val buttonBounce = remember { Animatable(1f) }
+    var aiModeInitialized by remember { mutableStateOf(false) }
+    LaunchedEffect(aiMode) {
+        if (!aiModeInitialized) {
+            aiModeInitialized = true
+            return@LaunchedEffect
+        }
+        buttonBounce.snapTo(if (aiMode) 0.88f else 0.92f)
+        buttonBounce.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.45f, stiffness = 460f),
+        )
+    }
+
+    val glowActive = aiMode || aiProgress > 0.005f
+    val glowPhase by rememberContinuousAiPhase(
+        active = glowActive,
+        fast = aiLoading,
+        baseCyclesPerSec = 0.22f,
+        fastCyclesPerSec = 0.52f,
+    )
+
     val isEmpty = query.isEmpty()
     val body1 = MiuixTheme.textStyles.body1
     val onBgVariant = MiuixTheme.colorScheme.onBackgroundVariant
-    val textStyle = remember(isEmpty, body1, onBgVariant) {
-        if (isEmpty) {
-            body1.copy(color = onBgVariant.copy(alpha = 0.55f))
-        } else {
-            body1
-        }
+    val hintLerpColor = lerp(onBgVariant.copy(alpha = 0.55f), AiGlowEffect.AccentViolet.copy(alpha = 0.74f), aiProgress)
+    val textStyle = remember(isEmpty, hintLerpColor, body1) {
+        if (isEmpty) body1.copy(color = hintLerpColor) else body1
     }
     val baseColors = MiuixTheme.colorScheme
-    val fieldColors = remember(isEmpty, baseColors) {
+    val fieldColors = remember(isEmpty, hintLerpColor, baseColors) {
         if (isEmpty) {
-            val gray = baseColors.onBackgroundVariant.copy(alpha = 0.55f)
             baseColors.copy(
-                onSurfaceContainerHigh = gray,
-                onSurfaceContainerHighest = gray,
+                onSurfaceContainerHigh = hintLerpColor,
+                onSurfaceContainerHighest = hintLerpColor,
             )
         } else {
             baseColors
         }
     }
-    val field: @Composable (Color) -> Unit = { color ->
-        MiuixTheme(colors = fieldColors, textStyles = MiuixTheme.textStyles) {
-            InputField(
-                query = query,
-                onQueryChange = onQueryChange,
-                onSearch = {
-                    if (onSearch != null) {
-                        onSearch()
-                    } else {
-                        changeExpanded(true)
+    val contentRow: @Composable (Color) -> Unit = { inputColor ->
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                MiuixTheme(colors = fieldColors, textStyles = MiuixTheme.textStyles) {
+                    InputField(
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        onSearch = {
+                            if (onSearch != null) {
+                                onSearch()
+                            } else {
+                                changeExpanded(true)
+                            }
+                        },
+                        expanded = isExpanded,
+                        onExpandedChange = changeExpanded,
+                        label = label,
+                        enabled = enabled,
+                        textStyle = textStyle,
+                        color = inputColor,
+                        interactionSource = interactionSource,
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = aiMode && onSearch != null && (!isEmpty || aiLoading),
+                enter = fadeIn(tween(200)) + expandHorizontally(tween(220)),
+                exit = fadeOut(tween(140)) + shrinkHorizontally(tween(180)),
+            ) {
+                if (aiLoading) {
+                    Box(
+                        modifier = Modifier.padding(end = 6.dp).size(26.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MediaLoadingSpinner(
+                            size = 15.dp,
+                            strokeWidth = 2.dp,
+                            showBackdrop = false,
+                            ringColor = Color(0xFFA855F7),
+                        )
                     }
-                },
-                expanded = isExpanded,
-                onExpandedChange = changeExpanded,
-                label = label,
-                enabled = enabled,
-                textStyle = textStyle,
-                color = color,
-                interactionSource = interactionSource,
-            )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFFA855F7).copy(alpha = 0.16f))
+                            .clickable(enabled = enabled) { onSearch?.invoke() }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "检索",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFA855F7),
+                        )
+                    }
+                }
+            }
+            if (onToggleAiMode != null) {
+                val starTint = lerp(Color(0xFF8B5CF6), Color.White, aiProgress)
+                val labelTint = lerp(MiuixTheme.colorScheme.onBackgroundVariant, Color.White, aiProgress)
+                val neutralBg = MiuixTheme.colorScheme.surfaceContainerHighest
+                val dividerLine = MiuixTheme.colorScheme.dividerLine
+                Box(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .height(30.dp)
+                        .graphicsLayer {
+                            val s = buttonBounce.value
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .clip(CircleShape)
+                        .background(neutralBg.copy(alpha = 0.85f * (1f - aiProgress)), CircleShape)
+                        .then(
+                            if (aiProgress > 0.01f) {
+                                Modifier.drawBehind {
+                                    val btnBrush = AiGlowEffect.periodicLinearBrush(
+                                        phase = glowPhase,
+                                        width = size.width,
+                                        height = size.height,
+                                        periodScale = 1.8f,
+                                        verticalRatio = 0.35f,
+                                    )
+                                    drawRoundRect(
+                                        brush = btnBrush,
+                                        cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
+                                        alpha = aiProgress,
+                                    )
+                                }
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .then(
+                            if (aiProgress < 0.99f) {
+                                Modifier.border(
+                                    0.75.dp,
+                                    dividerLine.copy(alpha = 0.6f * (1f - aiProgress)),
+                                    CircleShape,
+                                )
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clickable(enabled = enabled) { onToggleAiMode() }
+                        .padding(horizontal = 9.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "✦",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = starTint,
+                            modifier = Modifier.graphicsLayer { rotationZ = starRotation },
+                        )
+                        Text(
+                            text = "AI",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = labelTint,
+                        )
+                    }
+                }
+            }
         }
     }
+
+    val aiGlowModifier = if (glowActive) {
+        Modifier.drawBehind {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) return@drawBehind
+            val p = aiProgress.coerceIn(0f, 1f)
+            val rimBrush = AiGlowEffect.rotatingSweepBrush(
+                phase = glowPhase,
+                center = Offset(w / 2f, h / 2f),
+            )
+            val washBrush = AiGlowEffect.periodicLinearBrush(
+                phase = glowPhase,
+                width = w,
+                height = h,
+                periodScale = 1.4f,
+                verticalRatio = 0.18f,
+            )
+            val corner = CornerRadius(h / 2f, h / 2f)
+            val pad = 12.dp.toPx()
+            val sweepLeft = (w * (1f - p) - pad).coerceAtLeast(-pad)
+            clipRect(left = sweepLeft, top = -pad, right = w + pad, bottom = h + pad) {
+                val outerSpread = 4.dp.toPx() * p
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = Offset(-outerSpread, -outerSpread),
+                    size = Size(w + outerSpread * 2f, h + outerSpread * 2f),
+                    cornerRadius = CornerRadius(h / 2f + outerSpread, h / 2f + outerSpread),
+                    alpha = (if (aiLoading) 0.26f else 0.17f) * p,
+                    style = Stroke(width = (7.dp.toPx() * p).coerceAtLeast(0.5f)),
+                )
+                val innerSpread = 1.5.dp.toPx() * p
+                drawRoundRect(
+                    brush = rimBrush,
+                    topLeft = Offset(-innerSpread, -innerSpread),
+                    size = Size(w + innerSpread * 2f, h + innerSpread * 2f),
+                    cornerRadius = CornerRadius(h / 2f + innerSpread, h / 2f + innerSpread),
+                    alpha = (if (aiLoading) 0.44f else 0.30f) * p,
+                    style = Stroke(width = (3.dp.toPx() * p).coerceAtLeast(0.5f)),
+                )
+                drawRoundRect(
+                    brush = washBrush,
+                    cornerRadius = corner,
+                    alpha = 0.08f * p,
+                )
+                drawRoundRect(
+                    brush = rimBrush,
+                    cornerRadius = corner,
+                    alpha = (if (focused || aiLoading) 0.96f else 0.84f) * p,
+                    style = Stroke(width = 1.6.dp.toPx()),
+                )
+            }
+            val pulse = sin(p * PI).toFloat().coerceIn(0f, 1f)
+            if (pulse > 0.02f) {
+                val origin = Offset(w - 28.dp.toPx(), h / 2f)
+                val radius = (12.dp.toPx() + w * 0.45f * p).coerceAtLeast(1f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            AiGlowEffect.AccentViolet.copy(alpha = 0.34f * pulse),
+                            AiGlowEffect.AccentCyan.copy(alpha = 0.16f * pulse),
+                            Color.Transparent,
+                        ),
+                        center = origin,
+                        radius = radius,
+                    ),
+                    radius = radius,
+                    center = origin,
+                )
+            }
+        }
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer {
                 scaleX = scale.value
                 scaleY = scale.value
-            },
+            }
+            .then(aiGlowModifier),
     ) {
         if (LocalLiquidGlass.current) {
-            GlassPill { field(Color.Transparent) }
+            GlassPill { contentRow(Color.Transparent) }
         } else {
-            field(MiuixTheme.colorScheme.surfaceContainerHigh)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(CircleShape)
+                    .background(MiuixTheme.colorScheme.surfaceContainerHigh, CircleShape),
+            ) {
+                contentRow(Color.Transparent)
+            }
         }
     }
 }

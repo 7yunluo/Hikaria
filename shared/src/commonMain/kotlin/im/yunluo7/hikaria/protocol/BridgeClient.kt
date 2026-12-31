@@ -3,6 +3,8 @@
 
 package im.yunluo7.hikaria.protocol
 
+import im.yunluo7.hikaria.ai.AiMultiSearchBatchResult
+import im.yunluo7.hikaria.ai.AiSearchClusterCandidate
 import im.yunluo7.hikaria.data.BridgeHealthClient
 import im.yunluo7.hikaria.data.ChatDraft
 import im.yunluo7.hikaria.data.ChatDraftCodec
@@ -303,6 +305,11 @@ class BridgeClient(
     private var searchCursor: Boolean = false
 
     @Volatile
+    private var multiKeywordSearch: Boolean = false
+
+    fun supportsMultiKeywordSearch(): Boolean = multiKeywordSearch
+
+    @Volatile
     private var historyCursor: Boolean = false
 
     @Volatile
@@ -542,6 +549,7 @@ class BridgeClient(
         socket = null
         reconnectAttemptListener = null
         selfUin = 0L
+        multiKeywordSearch = false
         stickerSync = false
         draftSync = false
         scheduledMessages = false
@@ -621,6 +629,7 @@ class BridgeClient(
             connectionEpoch.incrementAndGet()
             val cap = args.firstOrNull() as? JSONObject
             val nextSearchCursor = cap?.optBoolean("searchCursor", false) == true
+            val nextMultiKeywordSearch = cap?.optBoolean("multiKeywordSearch", false) == true
             val nextHistoryCursor = cap?.optBoolean("historyCursor", false) == true
             val nextStickerSync = cap?.optBoolean("stickerSync", false) == true
             val nextDraftSync = cap?.optBoolean("draftSync", false) == true
@@ -649,6 +658,7 @@ class BridgeClient(
                 null
             }
             searchCursor = nextSearchCursor
+            multiKeywordSearch = nextMultiKeywordSearch
             historyCursor = nextHistoryCursor
             stickerSync = nextStickerSync
             draftSync = nextDraftSync
@@ -2029,6 +2039,109 @@ class BridgeClient(
                 sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(arr, roomId, selfUin, baseUrl))
             },
         )
+    }
+
+    suspend fun searchMessagesMulti(
+        keywords: List<String>,
+        roomIds: List<Long> = emptyList(),
+        senderIds: List<Long> = emptyList(),
+        startTime: Long? = null,
+        endTime: Long? = null,
+        perKeywordLimit: Int = 40,
+        maxClusters: Int = 16,
+        contextBefore: Int = 3,
+        contextAfter: Int = 3,
+    ): Result<AiMultiSearchBatchResult> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        val payload = JSONObject().apply {
+            put("keywords", JSONArray().apply { keywords.forEach { put(it) } })
+            if (roomIds.isNotEmpty()) {
+                put("roomIds", JSONArray().apply { roomIds.forEach { put(it) } })
+            }
+            if (senderIds.isNotEmpty()) {
+                put("senderIds", JSONArray().apply { senderIds.forEach { put(it) } })
+            }
+            if (startTime != null && startTime > 0L) put("startTime", startTime)
+            if (endTime != null && endTime > 0L) put("endTime", endTime)
+            put("perKeywordLimit", perKeywordLimit)
+            put("maxClusters", maxClusters)
+            put("contextBefore", contextBefore)
+            put("contextAfter", contextAfter)
+        }
+        val obj = withTimeoutOrNull(18_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "searchMessagesMulti",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("云端多线索检索超时"))
+
+        if (!obj.optBoolean("ok", false)) {
+            val err = obj.optString("error", "").ifBlank { "云端检索失败" }
+            return Result.failure(IllegalStateException(err))
+        }
+
+        val parsed = withContext(Dispatchers.Default) {
+            val indexReady = obj.optBoolean("indexReady", false)
+            val totalHits = obj.optInt("totalHits", 0)
+            val elapsedMs = obj.optLong("elapsedMs", 0L)
+            val clustersArr = obj.optJSONArray("clusters") ?: JSONArray()
+            val clusters = ArrayList<AiSearchClusterCandidate>(clustersArr.length())
+            for (i in 0 until clustersArr.length()) {
+                val cObj = clustersArr.optJSONObject(i) ?: continue
+                val cRoomId = cObj.optLong("roomId", 0L)
+                if (cRoomId == 0L) continue
+                val cRoomName = cObj.optString("roomName", "")
+                val anchorId = cObj.optString("anchorMessageId", "")
+                val anchorTime = cObj.optLong("anchorTime", 0L)
+                val score = cObj.optDouble("score", 0.0)
+                val matchedKws = ArrayList<String>()
+                cObj.optJSONArray("matchedKeywords")?.let { arr ->
+                    for (k in 0 until arr.length()) {
+                        val sKw = arr.optString(k, "").trim()
+                        if (sKw.isNotEmpty()) matchedKws.add(sKw)
+                    }
+                }
+                val hitIds = ArrayList<String>()
+                cObj.optJSONArray("hitMessageIds")?.let { arr ->
+                    for (k in 0 until arr.length()) {
+                        val id = arr.optString(k, "").trim()
+                        if (id.isNotEmpty()) hitIds.add(id)
+                    }
+                }
+                val msgArr = cObj.optJSONArray("messages")
+                val msgs = if (msgArr != null) {
+                    sanitizeIncoming(BridgeJsonMapper.parseMessagesArray(msgArr, cRoomId, selfUin, baseUrl))
+                } else {
+                    emptyList()
+                }
+                if (msgs.isEmpty()) continue
+                clusters.add(
+                    AiSearchClusterCandidate(
+                        roomId = cRoomId,
+                        roomName = cRoomName,
+                        anchorMessageId = anchorId.ifBlank { msgs.first().id },
+                        anchorTime = anchorTime.takeIf { it > 0L } ?: msgs.first().time,
+                        score = score,
+                        matchedKeywords = matchedKws,
+                        hitMessageIds = hitIds,
+                        messages = msgs,
+                    ),
+                )
+            }
+            AiMultiSearchBatchResult(
+                indexReady = indexReady,
+                totalHits = totalHits,
+                elapsedMs = elapsedMs,
+                clusters = clusters,
+                sourceLabel = if (indexReady) "Bifröst 全文索引" else "Bifröst 云端库",
+            )
+        }
+        return Result.success(parsed)
     }
 
     fun requestRenewMessage(roomId: Long, message: Message) {

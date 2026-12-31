@@ -90,6 +90,9 @@ class AiChatClient(
                     ?: return@withContext Result.failure(IllegalStateException("模型返回空响应"))
                 val contentType = response.header("Content-Type").orEmpty().lowercase()
                 val fullText = StringBuilder()
+                val reasoningText = StringBuilder()
+                var streamError: String? = null
+                var finishReason = ""
 
                 if (contentType.contains("text/event-stream")) {
                     BufferedReader(InputStreamReader(responseBody.byteStream(), Charsets.UTF_8)).use { reader ->
@@ -105,10 +108,23 @@ class AiChatClient(
                                 if (data == "[DONE]") break
                                 continue
                             }
+                            val err = extractStreamError(data)
+                            if (err.isNotEmpty()) {
+                                streamError = err
+                            }
+                            val reason = extractFinishReason(clean.apiFormat, data)
+                            if (reason.isNotEmpty()) {
+                                finishReason = reason
+                            }
                             val delta = extractStreamDelta(clean.apiFormat, data)
                             if (delta.isNotEmpty()) {
                                 fullText.append(delta)
                                 onDelta(delta)
+                            } else {
+                                val rDelta = extractReasoningDelta(clean.apiFormat, data)
+                                if (rDelta.isNotEmpty() && reasoningText.length < 4000) {
+                                    reasoningText.append(rDelta)
+                                }
                             }
                         }
                     }
@@ -118,12 +134,22 @@ class AiChatClient(
                     if (parsed.isNotEmpty()) {
                         fullText.append(parsed)
                         onDelta(parsed)
+                    } else {
+                        streamError = extractErrorMessage(raw).takeIf { it.isNotEmpty() }
                     }
                 }
 
                 val resultText = fullText.toString().trim()
                 if (resultText.isEmpty()) {
-                    Result.failure(IllegalStateException("模型未返回有效文本内容"))
+                    val detail = when {
+                        !streamError.isNullOrBlank() -> "模型返回异常：$streamError"
+                        reasoningText.isNotEmpty() && (finishReason.equals("length", ignoreCase = true) || finishReason.equals("MAX_TOKENS", ignoreCase = true)) ->
+                            "模型思考耗尽了输出长度上限，未能输出正文（请重试或更换非深度思考模型）"
+                        reasoningText.isNotEmpty() ->
+                            "模型仅输出了思考过程，未返回最终正文内容（可重试或切换常规对话模型）"
+                        else -> "模型未返回有效文本内容"
+                    }
+                    Result.failure(IllegalStateException(detail))
                 } else {
                     Result.success(resultText)
                 }
@@ -503,10 +529,14 @@ class AiChatClient(
                     val choice = choices.optJSONObject(0) ?: return ""
                     val delta = choice.optJSONObject("delta")
                     if (delta != null) {
-                        extractOpenAiContent(delta.opt("content"))
+                        extractOpenAiContent(delta.opt("content")).ifEmpty {
+                            optSafeString(delta, "text")
+                        }
                     } else {
                         val message = choice.optJSONObject("message")
-                        extractOpenAiContent(message?.opt("content"))
+                        extractOpenAiContent(message?.opt("content")).ifEmpty {
+                            optSafeString(choice, "text")
+                        }
                     }
                 }
 
@@ -525,10 +555,73 @@ class AiChatClient(
             }
         }
 
+        internal fun extractReasoningDelta(format: AiApiFormat, dataJson: String): String {
+            val obj = runCatching { JSONObject(dataJson) }.getOrNull() ?: return ""
+            return when (format) {
+                AiApiFormat.OPENAI_COMPATIBLE -> {
+                    val choices = obj.optJSONArray("choices") ?: return ""
+                    if (choices.length() == 0) return ""
+                    val choice = choices.optJSONObject(0) ?: return ""
+                    val delta = choice.optJSONObject("delta") ?: choice.optJSONObject("message") ?: return ""
+                    optSafeString(delta, "reasoning_content").ifEmpty { optSafeString(delta, "reasoning") }
+                }
+
+                AiApiFormat.ANTHROPIC -> {
+                    val delta = obj.optJSONObject("delta") ?: return ""
+                    optSafeString(delta, "thinking")
+                }
+
+                AiApiFormat.GEMINI -> {
+                    val candidates = obj.optJSONArray("candidates") ?: return ""
+                    if (candidates.length() == 0) return ""
+                    val parts = candidates.optJSONObject(0)?.optJSONObject("content")?.optJSONArray("parts")
+                        ?: return ""
+                    buildString {
+                        for (i in 0 until parts.length()) {
+                            val part = parts.optJSONObject(i) ?: continue
+                            if (part.optBoolean("thought", false)) {
+                                append(optSafeString(part, "text"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        internal fun extractFinishReason(format: AiApiFormat, dataJson: String): String {
+            val obj = runCatching { JSONObject(dataJson) }.getOrNull() ?: return ""
+            return when (format) {
+                AiApiFormat.OPENAI_COMPATIBLE -> {
+                    val choices = obj.optJSONArray("choices") ?: return ""
+                    if (choices.length() == 0) "" else optSafeString(choices.optJSONObject(0), "finish_reason")
+                }
+
+                AiApiFormat.ANTHROPIC -> {
+                    optSafeString(obj.optJSONObject("delta"), "stop_reason")
+                        .ifEmpty { optSafeString(obj, "stop_reason") }
+                }
+
+                AiApiFormat.GEMINI -> {
+                    val candidates = obj.optJSONArray("candidates") ?: return ""
+                    if (candidates.length() == 0) "" else optSafeString(candidates.optJSONObject(0), "finishReason")
+                }
+            }
+        }
+
+        internal fun extractStreamError(dataJson: String): String {
+            val obj = runCatching { JSONObject(dataJson) }.getOrNull() ?: return ""
+            if (!obj.has("error") || obj.isNull("error")) return ""
+            val errObj = obj.optJSONObject("error")
+            if (errObj != null) {
+                return optSafeString(errObj, "message").trim().ifEmpty { errObj.toString().take(160) }
+            }
+            return optSafeString(obj, "error").trim().take(160)
+        }
+
         internal fun extractNonStreamOrSseText(format: AiApiFormat, rawBody: String): String {
             val trimmed = rawBody.trim()
             if (trimmed.isEmpty()) return ""
-            if (trimmed.startsWith("data:")) {
+            if (trimmed.startsWith("data:") || trimmed.contains("\ndata:")) {
                 val sb = StringBuilder()
                 trimmed.lineSequence().forEach { line ->
                     val t = line.trim()
