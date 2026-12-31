@@ -2681,8 +2681,6 @@ private fun AndroidAiWebSearchSection(
     var fetchEndpointUrl by remember(savedWs) { mutableStateOf(savedWs.fetchEndpointUrl) }
     var apiKey by remember(savedWs) { mutableStateOf(savedWs.apiKey) }
     var showKey by remember { mutableStateOf(false) }
-    var maxResults by remember(savedWs) { mutableStateOf(savedWs.maxResults) }
-    var includeContent by remember(savedWs) { mutableStateOf(savedWs.includeContent) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<AiWebSearchTestResult?>(null) }
 
@@ -2694,8 +2692,6 @@ private fun AndroidAiWebSearchSection(
         searchEndpointUrl,
         fetchEndpointUrl,
         apiKey,
-        maxResults,
-        includeContent,
     ) {
         AiWebSearchConfig(
             enabled = savedWs.enabled,
@@ -2704,11 +2700,13 @@ private fun AndroidAiWebSearchSection(
             searchEndpointUrl = if (format == AiWebSearchFormat.TOOLS_SEARCH && !useCustomUrl) "" else searchEndpointUrl.trim(),
             fetchEndpointUrl = fetchEndpointUrl.trim(),
             apiKey = apiKey.trim(),
-            maxResults = maxResults,
-            includeContent = includeContent,
         ).sanitized()
     }
-    val isDirty = draft != savedWs
+    val isDirty = draft.format != savedWs.format ||
+        draft.providerId != savedWs.providerId ||
+        draft.searchEndpointUrl != savedWs.searchEndpointUrl ||
+        draft.fetchEndpointUrl != savedWs.fetchEndpointUrl ||
+        draft.apiKey != savedWs.apiKey
     val resolvedSearchUrl = remember(draft, savedProviders, activeChatProviderId) {
         draft.resolvePreviewSearchUrl(savedProviders, activeChatProviderId)
     }
@@ -2725,7 +2723,7 @@ private fun AndroidAiWebSearchSection(
     SectionGroup(title = "联网搜索技能", hint = hintText) {
         GlassSwitchPreference(
             title = "启用联网搜索与网页抓取",
-            summary = "让所有已接入模型调用 v1/tools/search、v1/tools/fetch 或第三方搜索 API 获取实时信息（跨端同步 Bifröst）",
+            summary = "为所有已接入模型提供实时搜索与网页阅读能力，返回条数与是否读正文由 AI 按需自动决定（跨端同步 Bifröst）",
             startAction = { SettingIcon(MiuixIcons.CloudFill) },
             checked = savedWs.enabled,
             onCheckedChange = { checked ->
@@ -2847,21 +2845,6 @@ private fun AndroidAiWebSearchSection(
                         singleLine = true,
                         visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                     )
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(5, 8, 12, 15).forEach { cnt ->
-                        AndroidAiChip(label = "$cnt 条", selected = maxResults == cnt) { maxResults = cnt }
-                    }
-                    AndroidAiChip(
-                        label = if (includeContent) "✓ 附带正文 (need_content)" else "仅摘要",
-                        selected = includeContent,
-                    ) {
-                        includeContent = !includeContent
-                    }
                 }
 
                 Row(

@@ -3436,8 +3436,6 @@ private fun AiWebSearchSettingsSection(
     var fetchEndpointUrl by remember(savedWs) { mutableStateOf(savedWs.fetchEndpointUrl) }
     var apiKey by remember(savedWs) { mutableStateOf(savedWs.apiKey) }
     var showKey by remember { mutableStateOf(false) }
-    var maxResults by remember(savedWs) { mutableIntStateOf(savedWs.maxResults) }
-    var includeContent by remember(savedWs) { mutableStateOf(savedWs.includeContent) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<AiWebSearchTestResult?>(null) }
 
@@ -3449,8 +3447,6 @@ private fun AiWebSearchSettingsSection(
         searchEndpointUrl,
         fetchEndpointUrl,
         apiKey,
-        maxResults,
-        includeContent,
     ) {
         AiWebSearchConfig(
             enabled = savedWs.enabled,
@@ -3459,11 +3455,13 @@ private fun AiWebSearchSettingsSection(
             searchEndpointUrl = if (format == AiWebSearchFormat.TOOLS_SEARCH && !useCustomUrl) "" else searchEndpointUrl.trim(),
             fetchEndpointUrl = fetchEndpointUrl.trim(),
             apiKey = apiKey.trim(),
-            maxResults = maxResults,
-            includeContent = includeContent,
         ).sanitized()
     }
-    val isDirty = draft != savedWs
+    val isDirty = draft.format != savedWs.format ||
+        draft.providerId != savedWs.providerId ||
+        draft.searchEndpointUrl != savedWs.searchEndpointUrl ||
+        draft.fetchEndpointUrl != savedWs.fetchEndpointUrl ||
+        draft.apiKey != savedWs.apiKey
     val resolvedSearchUrl = remember(draft, savedProviders, activeChatProviderId) {
         draft.resolvePreviewSearchUrl(savedProviders, activeChatProviderId)
     }
@@ -3479,8 +3477,8 @@ private fun AiWebSearchSettingsSection(
 
     SettingsSectionGroup(title = "联网搜索技能", hint = hintText) {
         SettingsSwitchRow(
-            title = "启用联网搜索与网页抓取（web_search / web_fetch）",
-            summary = "让所有已接入模型都能调用 v1/tools/search、v1/tools/fetch 或第三方搜索 API 获取实时信息（跨端同步 Bifröst）",
+            title = "启用联网搜索与网页抓取",
+            summary = "为所有已接入模型提供实时搜索与网页阅读能力，返回条数与是否读正文由 AI 按需自动决定（跨端同步 Bifröst）",
             icon = MiuixIcons.CloudFill,
             checked = savedWs.enabled,
             onCheckedChange = { checked ->
@@ -3592,22 +3590,6 @@ private fun AiWebSearchSettingsSection(
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                     modifier = Modifier.fillMaxWidth(),
                 )
-            }
-
-            SettingsLabelRow("单次返回条数 & 正文模式")
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf(5, 8, 12, 15).forEach { cnt ->
-                    ChoiceChip("$cnt 条", maxResults == cnt) { maxResults = cnt }
-                }
-                ChoiceChip(
-                    if (includeContent) "✓ 附带网页正文 (need_content)" else "仅摘要 (更省 Token)",
-                    includeContent,
-                ) {
-                    includeContent = !includeContent
-                }
             }
 
             Row(
