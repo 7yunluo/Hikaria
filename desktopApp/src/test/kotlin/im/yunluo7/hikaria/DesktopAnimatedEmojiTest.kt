@@ -108,6 +108,11 @@ class DesktopAnimatedEmojiTest {
                 val bytes = loadBundledAnimatedEmojiJsonBytes(cp)!!
                 parseSkottieAnimation(bytes)!!.use { anim ->
                     val clampedEnd = quantizeSkottieClampedTimeSec(anim.duration, anim.duration, anim.fPS)
+                    val minFrameMargin = 0.5f / anim.fPS
+                    assertTrue(
+                        "Expected $cp clamped end ($clampedEnd) to stay safely before duration (${anim.duration})",
+                        anim.duration - clampedEnd >= minFrameMargin,
+                    )
                     val clampedPixels = countVisiblePixels(anim, clampedEnd)
                     assertTrue(
                         "Expected $cp to remain visible at clamped Skottie end ($clampedPixels px)",

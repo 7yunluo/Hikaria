@@ -247,7 +247,10 @@ internal fun quantizeSkottieTimeSec(elapsedSec: Float, durationSec: Float, fps: 
 internal fun safeSkottieEndTimeSec(durationSec: Float, fps: Float): Float {
     val safeDur = durationSec.coerceAtLeast(0.016f)
     val targetFps = fps.takeIf { it.isFinite() && it in 10f..60f } ?: 60f
-    return (safeDur - 0.01f / targetFps).coerceAtLeast(0f)
+    // Lottie 帧区间为左闭右开 [ip, op)，末帧为 op - 1；且含时间重映射（tm）的合成在逼近 op 时，
+    // Skottie 的 SkCubicMap 求解在不同架构（如 ARM64 FMA 与 x86_64）舍入下会越界导致空白帧，
+    // 退回一整帧可稳定落在有效末帧内。
+    return (safeDur - 1f / targetFps).coerceAtLeast(0f)
 }
 
 internal fun computeSkottieRestingTimeSec(animation: Animation, restingProgress: Float): Float {

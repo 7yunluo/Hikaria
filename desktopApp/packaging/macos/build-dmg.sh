@@ -83,9 +83,37 @@ DMG_NAME="Hikaria-${VERSION}-macos-${ARCH}.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
 rm -f "$DMG_PATH"
 
+detach_existing_volumes() {
+  local vol
+  for vol in "/Volumes/Hikaria 琉光"*; do
+    if [[ -e "$vol" ]]; then
+      hdiutil detach -force "$vol" 2>/dev/null || true
+    fi
+  done
+}
+
+run_with_retry() {
+  local attempt=1
+  local max_attempts=5
+  while true; do
+    if "$@"; then
+      return 0
+    fi
+    if (( attempt >= max_attempts )); then
+      echo "Command failed after ${max_attempts} attempts: $*" >&2
+      return 1
+    fi
+    echo "==> DMG creation attempt ${attempt}/${max_attempts} failed; cleaning up and retrying in 5s..." >&2
+    rm -f "$DMG_PATH"
+    detach_existing_volumes
+    sleep 5
+    attempt=$((attempt + 1))
+  done
+}
+
 if command -v create-dmg >/dev/null 2>&1; then
   echo "==> Creating DMG via create-dmg: $DMG_PATH"
-  create-dmg \
+  run_with_retry create-dmg \
     --volname "Hikaria 琉光" \
     --window-pos 200 120 \
     --window-size 620 400 \
@@ -100,8 +128,10 @@ else
   STAGE_DIR="$(mktemp -d)"
   trap 'rm -rf "$STAGE_DIR"' EXIT
   cp -R "$APP_PATH" "$STAGE_DIR/Hikaria.app"
+  # 清除扩展属性，减少 Spotlight/XProtect 短暂占用 staged 目录引发 Resource busy 的概率
+  xattr -cr "$STAGE_DIR/Hikaria.app" 2>/dev/null || true
   ln -s /Applications "$STAGE_DIR/Applications"
-  hdiutil create \
+  run_with_retry hdiutil create \
     -volname "Hikaria 琉光" \
     -srcfolder "$STAGE_DIR" \
     -ov \
