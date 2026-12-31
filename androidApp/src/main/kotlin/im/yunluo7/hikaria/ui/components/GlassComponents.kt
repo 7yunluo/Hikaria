@@ -393,10 +393,12 @@ fun GlassSearchField(
         fastCyclesPerSec = 0.52f,
     )
 
+    val isDark = isInDarkTheme()
+    val activeAiAccent = if (isDark) Color(0xFFC4B5FD) else Color(0xFF7C3AED)
     val isEmpty = query.isEmpty()
     val body1 = MiuixTheme.textStyles.body1
     val onBgVariant = MiuixTheme.colorScheme.onBackgroundVariant
-    val hintLerpColor = lerp(onBgVariant.copy(alpha = 0.55f), AiGlowEffect.AccentViolet.copy(alpha = 0.74f), aiProgress)
+    val hintLerpColor = lerp(onBgVariant.copy(alpha = 0.55f), activeAiAccent.copy(alpha = 0.80f), aiProgress)
     val textStyle = remember(isEmpty, hintLerpColor, body1) {
         if (isEmpty) body1.copy(color = hintLerpColor) else body1
     }
@@ -452,7 +454,7 @@ fun GlassSearchField(
                             size = 15.dp,
                             strokeWidth = 2.dp,
                             showBackdrop = false,
-                            ringColor = Color(0xFFA855F7),
+                            ringColor = activeAiAccent,
                         )
                     }
                 } else {
@@ -460,7 +462,7 @@ fun GlassSearchField(
                         modifier = Modifier
                             .padding(end = 6.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFA855F7).copy(alpha = 0.16f))
+                            .background(activeAiAccent.copy(alpha = if (isDark) 0.20f else 0.14f))
                             .clickable(enabled = enabled) { onSearch?.invoke() }
                             .padding(horizontal = 9.dp, vertical = 5.dp),
                         contentAlignment = Alignment.Center,
@@ -469,27 +471,30 @@ fun GlassSearchField(
                             text = "检索",
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFA855F7),
+                            color = activeAiAccent,
                         )
                     }
                 }
             }
             if (onToggleAiMode != null) {
-                val starTint = lerp(Color(0xFF8B5CF6), Color.White, aiProgress)
-                val labelTint = lerp(MiuixTheme.colorScheme.onBackgroundVariant, Color.White, aiProgress)
-                val neutralBg = MiuixTheme.colorScheme.surfaceContainerHighest
-                val dividerLine = MiuixTheme.colorScheme.dividerLine
+                val idleAlpha = (1f - aiProgress).coerceIn(0f, 1f)
+                val onSurface = MiuixTheme.colorScheme.onSurface
+                val idleBg = onSurface.copy(alpha = (if (isDark) 0.10f else 0.06f) * idleAlpha)
+                val idleBorder = onSurface.copy(alpha = (if (isDark) 0.12f else 0.09f) * idleAlpha)
+                val idleStar = lerp(onBgVariant, MiuixTheme.colorScheme.primary, 0.86f)
+                val starTint = lerp(idleStar, Color.White, aiProgress)
+                val labelTint = lerp(onSurface.copy(alpha = 0.78f), Color.White, aiProgress)
                 Box(
                     modifier = Modifier
                         .padding(end = 8.dp)
-                        .height(30.dp)
+                        .height(28.dp)
                         .graphicsLayer {
                             val s = buttonBounce.value
                             scaleX = s
                             scaleY = s
                         }
                         .clip(CircleShape)
-                        .background(neutralBg.copy(alpha = 0.85f * (1f - aiProgress)), CircleShape)
+                        .background(idleBg, CircleShape)
                         .then(
                             if (aiProgress > 0.01f) {
                                 Modifier.drawBehind {
@@ -511,10 +516,10 @@ fun GlassSearchField(
                             },
                         )
                         .then(
-                            if (aiProgress < 0.99f) {
+                            if (idleAlpha > 0.01f) {
                                 Modifier.border(
                                     0.75.dp,
-                                    dividerLine.copy(alpha = 0.6f * (1f - aiProgress)),
+                                    idleBorder,
                                     CircleShape,
                                 )
                             } else {

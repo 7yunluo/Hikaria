@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -17,6 +18,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -338,9 +342,10 @@ fun DesktopSearchField(
                     runCatching { focusRequester.requestFocus() }
                 }
             }
-            .padding(start = 12.dp, end = if (onToggleAiMode != null) 5.dp else 12.dp),
+            .padding(start = 12.dp, end = if (onToggleAiMode != null) 6.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val activeAiAccent = if (liuli.isDark) Color(0xFFC4B5FD) else Color(0xFF7C3AED)
         Box(
             modifier = Modifier.size(16.dp),
             contentAlignment = Alignment.Center,
@@ -365,7 +370,7 @@ fun DesktopSearchField(
                     text = "✦",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFA855F7),
+                    color = activeAiAccent,
                     modifier = Modifier.graphicsLayer {
                         alpha = aiProgress
                         val s = 0.55f + 0.45f * aiProgress
@@ -384,7 +389,7 @@ fun DesktopSearchField(
             if (isTextEmpty) {
                 val hintColor = lerp(
                     liuli.onGlassSecondary.copy(alpha = 0.60f),
-                    Color(0xFFA855F7).copy(alpha = 0.74f),
+                    activeAiAccent.copy(alpha = 0.80f),
                     aiProgress,
                 )
                 Text(
@@ -462,14 +467,14 @@ fun DesktopSearchField(
                             size = 14.dp,
                             strokeWidth = 2.dp,
                             showBackdrop = false,
-                            ringColor = Color(0xFFA855F7),
+                            ringColor = activeAiAccent,
                         )
                     }
                 } else {
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color(0xFFA855F7).copy(alpha = 0.16f))
+                            .background(activeAiAccent.copy(alpha = if (liuli.isDark) 0.20f else 0.14f))
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSubmit?.invoke() }
                             .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -479,7 +484,7 @@ fun DesktopSearchField(
                             text = "检索",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFA855F7),
+                            color = activeAiAccent,
                         )
                     }
                 }
@@ -487,18 +492,41 @@ fun DesktopSearchField(
         }
         if (onToggleAiMode != null) {
             Spacer(modifier = Modifier.width(4.dp))
-            val starTint = lerp(Color(0xFF8B5CF6), Color.White, aiProgress)
-            val labelTint = lerp(liuli.onGlassSecondary, Color.White, aiProgress)
+            val aiBtnInteraction = remember { MutableInteractionSource() }
+            val aiBtnHovered by aiBtnInteraction.collectIsHoveredAsState()
+            val idleBgBase by animateColorAsState(
+                targetValue = when {
+                    aiBtnHovered -> liuli.brand.copy(alpha = if (liuli.isDark) 0.20f else 0.13f)
+                    liuli.isDark -> Color.White.copy(alpha = 0.08f)
+                    else -> Color.Black.copy(alpha = 0.055f)
+                },
+                animationSpec = tween(durationMillis = 160),
+                label = "desktop_ai_btn_idle_bg",
+            )
+            val idleBorderBase by animateColorAsState(
+                targetValue = when {
+                    aiBtnHovered -> liuli.brand.copy(alpha = if (liuli.isDark) 0.42f else 0.34f)
+                    liuli.isDark -> Color.White.copy(alpha = 0.10f)
+                    else -> Color.Black.copy(alpha = 0.08f)
+                },
+                animationSpec = tween(durationMillis = 160),
+                label = "desktop_ai_btn_idle_border",
+            )
+            val idleStarBase = lerp(liuli.onGlassSecondary, liuli.brand, if (aiBtnHovered) 1f else 0.86f)
+            val idleLabelBase = if (aiBtnHovered) liuli.onGlass else liuli.onGlass.copy(alpha = 0.78f)
+            val starTint = lerp(idleStarBase, Color.White, aiProgress)
+            val labelTint = lerp(idleLabelBase, Color.White, aiProgress)
+            val idleAlpha = (1f - aiProgress).coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
-                    .height(26.dp)
+                    .height(24.dp)
                     .graphicsLayer {
                         val s = buttonBounce.value
                         scaleX = s
                         scaleY = s
                     }
                     .clip(CircleShape)
-                    .background(liuli.hoverOverlay.copy(alpha = 0.85f * (1f - aiProgress)), CircleShape)
+                    .background(idleBgBase.copy(alpha = idleBgBase.alpha * idleAlpha), CircleShape)
                     .then(
                         if (aiProgress > 0.01f) {
                             Modifier.drawBehind {
@@ -520,18 +548,22 @@ fun DesktopSearchField(
                         },
                     )
                     .then(
-                        if (aiProgress < 0.99f) {
+                        if (idleAlpha > 0.01f) {
                             Modifier.border(
                                 0.75.dp,
-                                liuli.hairline.copy(alpha = liuli.hairline.alpha * (1f - aiProgress)),
+                                idleBorderBase.copy(alpha = idleBorderBase.alpha * idleAlpha),
                                 CircleShape,
                             )
                         } else {
                             Modifier
                         },
                     )
+                    .hoverable(aiBtnInteraction)
                     .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable {
+                    .clickable(
+                        interactionSource = aiBtnInteraction,
+                        indication = null,
+                    ) {
                         onToggleAiMode()
                         runCatching { focusRequester.requestFocus() }
                     }
