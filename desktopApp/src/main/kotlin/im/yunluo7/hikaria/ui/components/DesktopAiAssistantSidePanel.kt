@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,7 @@ import im.yunluo7.hikaria.ai.DEFAULT_AI_PERSONA_ID
 import im.yunluo7.hikaria.ai.MAX_AI_CONTEXT_TOKENS
 import im.yunluo7.hikaria.ai.MIN_AI_CONTEXT_TOKENS
 import im.yunluo7.hikaria.ai.formatAiTemperature
+import im.yunluo7.hikaria.ai.formatAiWorkspaceFileSize
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.ui.dialogs.DesktopAiBriefingEditorDialog
@@ -118,9 +120,17 @@ fun WindowScope.DesktopAiAssistantSidePanel(
     var quickSearchQuery by remember { mutableStateOf("") }
     var showPrivacyList by remember { mutableStateOf(false) }
     var privacyFilter by remember { mutableStateOf("") }
+    var showWorkspaceFiles by remember { mutableStateOf(false) }
+    var confirmClearWorkspace by remember { mutableStateOf(false) }
     var confirmClearHistory by remember { mutableStateOf(false) }
     var editingBriefingTask by remember { mutableStateOf<AiBriefingTask?>(null) }
     var showCreateBriefingDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(store.supportsBridgeAiWorkspace, showWorkspaceFiles) {
+        if (store.supportsBridgeAiWorkspace && (showWorkspaceFiles || store.aiWorkspaceSummary == null)) {
+            store.refreshAiWorkspace(silent = true)
+        }
+    }
 
     val realRooms = remember(store.rooms) {
         store.rooms.filterNot { AiAssistantIds.isAiAssistantRoom(it.roomId) }
@@ -819,6 +829,9 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                 AiPermissionRow("调用 AI 模糊检索", profile.allowSearchHistoryTool) { v ->
                     store.updateAiAssistantProfile { it.copy(allowSearchHistoryTool = v) }
                 }
+                AiPermissionRow("工作区文件读写（隔离沙盒）", profile.allowWorkspaceFilesTool) { v ->
+                    store.updateAiAssistantProfile { it.copy(allowWorkspaceFilesTool = v) }
+                }
 
                 Row(
                     modifier = Modifier
@@ -894,6 +907,183 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                                         fontSize = 10.sp,
                                         color = if (isExcluded) Color(0xFFEF4444) else liuli.onGlassSecondary,
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5.5 隔离云端沙盒工作区
+            val wsSummary = store.aiWorkspaceSummary
+            val wsFileEntries = remember(wsSummary) {
+                wsSummary?.entries?.filter { !it.isDir }.orEmpty()
+            }
+            AiSideCard(
+                title = "隔离云端工作区",
+                trailing = if (store.supportsBridgeAiWorkspace) {
+                    if (showWorkspaceFiles) "收起" else "展开 (${wsSummary?.totalFiles ?: 0})"
+                } else {
+                    "需升级"
+                },
+                onHeaderClick = {
+                    if (store.supportsBridgeAiWorkspace) {
+                        showWorkspaceFiles = !showWorkspaceFiles
+                        if (showWorkspaceFiles) store.refreshAiWorkspace(silent = true)
+                    }
+                },
+            ) {
+                if (!store.supportsBridgeAiWorkspace) {
+                    Text(
+                        text = "连接最新版 Bifröst 后启用：支持文本/代码、Word/Excel/PDF/PPT 与 ZIP 压缩包沙盒读写，双端同步共享。",
+                        fontSize = 10.5.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                } else {
+                    val usedText = if (wsSummary != null) {
+                        "${wsSummary.totalFiles} 个文件 · 已用 ${formatAiWorkspaceFileSize(wsSummary.totalBytes)} / ${formatAiWorkspaceFileSize(wsSummary.maxBytes)}"
+                    } else if (store.aiWorkspaceLoading) {
+                        "正在读取沙盒工作区…"
+                    } else {
+                        "沙盒目录隔离于 Bifröst 服务端，跨端共享"
+                    }
+                    Text(
+                        text = if (store.aiWorkspaceUploadingCount > 0) {
+                            "$usedText · 正在上传 ${store.aiWorkspaceUploadingCount} 个文件…"
+                        } else {
+                            usedText
+                        },
+                        fontSize = 10.5.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AiChoiceTag(
+                            text = if (store.aiWorkspaceLoading) "刷新中…" else "刷新列表",
+                            selected = false,
+                            onClick = {
+                                if (!store.aiWorkspaceLoading) {
+                                    showWorkspaceFiles = true
+                                    store.refreshAiWorkspace(silent = false)
+                                }
+                            },
+                        )
+                        if (wsFileEntries.isNotEmpty()) {
+                            AiChoiceTag(
+                                text = if (confirmClearWorkspace) "确认清空工作区？" else "清空工作区",
+                                selected = confirmClearWorkspace,
+                                onClick = {
+                                    if (confirmClearWorkspace) {
+                                        confirmClearWorkspace = false
+                                        store.clearAiWorkspace()
+                                    } else {
+                                        confirmClearWorkspace = true
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    AnimatedVisibility(visible = showWorkspaceFiles) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (wsFileEntries.isEmpty()) {
+                                Text(
+                                    text = "工作区暂无文件。直接在聊天窗口发送或拖入文档，即可交给助手整理、修改并回传。",
+                                    fontSize = 10.5.sp,
+                                    color = liuli.onGlassSecondary,
+                                )
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 180.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    wsFileEntries.take(60).forEach { entry ->
+                                        val dirBadge = when {
+                                            entry.path.startsWith("inbox/") -> "收件"
+                                            entry.path.startsWith("output/") -> "产出"
+                                            else -> ""
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(AiPanelChipShape)
+                                                .background(liuli.surfaceCardSubtle)
+                                                .clickable {
+                                                    store.openAiWorkspaceFile(entry) { localFile, _ ->
+                                                        if (!DesktopPlatform.openFileWithSystem(localFile)) {
+                                                            DesktopPlatform.openDirectoryInFileManager(localFile)
+                                                        }
+                                                    }
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = entry.name,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = liuli.onGlass,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = buildString {
+                                                        if (dirBadge.isNotEmpty()) append("$dirBadge · ")
+                                                        append(formatAiWorkspaceFileSize(entry.size))
+                                                        if (entry.path != entry.name) {
+                                                            append(" · ${entry.path.substringBeforeLast('/', "")}")
+                                                        }
+                                                    },
+                                                    fontSize = 9.5.sp,
+                                                    color = liuli.onGlassSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Text(
+                                                text = "另存",
+                                                fontSize = 10.sp,
+                                                color = liuli.brand,
+                                                modifier = Modifier
+                                                    .clip(AiPanelChipShape)
+                                                    .clickable {
+                                                        store.openAiWorkspaceFile(entry) { localFile, _ ->
+                                                            scope.launch {
+                                                                withContext(Dispatchers.IO) {
+                                                                    DesktopPlatform.saveFileToDestination(entry.name, localFile)
+                                                                }.onSuccess { saved ->
+                                                                    store.emitLocalToast("已保存至 ${saved.name}")
+                                                                }.onFailure { err ->
+                                                                    val m = err.message.orEmpty()
+                                                                    if (m.isNotBlank() && !m.contains("取消")) {
+                                                                        store.emitLocalToast("保存失败：$m")
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                            )
+                                            Text(
+                                                text = "删",
+                                                fontSize = 10.sp,
+                                                color = Color(0xFFEF4444),
+                                                modifier = Modifier
+                                                    .clip(AiPanelChipShape)
+                                                    .clickable { store.deleteAiWorkspaceFile(entry.path) }
+                                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import im.yunluo7.hikaria.ai.AiAssistantAgent
+import im.yunluo7.hikaria.ai.AiAssistantFileAttachment
 import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ai.AiAssistantImagePreview
 import im.yunluo7.hikaria.ai.AiAssistantMessage
@@ -17,6 +18,9 @@ import im.yunluo7.hikaria.ai.AiAssistantMessageRole
 import im.yunluo7.hikaria.ai.AiAssistantProfile
 import im.yunluo7.hikaria.ai.AiAssistantRuntimeNotification
 import im.yunluo7.hikaria.ai.AiAssistantRuntimeStateSnapshot
+import im.yunluo7.hikaria.ai.AiWorkspaceEntry
+import im.yunluo7.hikaria.ai.AiWorkspaceSummary
+import im.yunluo7.hikaria.ai.AiWorkspaceUpdateEvent
 import im.yunluo7.hikaria.ai.AiFollowUpMode
 import im.yunluo7.hikaria.ai.AiPendingFollowUp
 import im.yunluo7.hikaria.ai.AiServerSearchProgress
@@ -2282,6 +2286,21 @@ class AppStore(
                     }
                 }
 
+                override fun onAiWorkspaceCapabilityChanged(supported: Boolean) = onMain {
+                    supportsBridgeAiWorkspace = supported
+                    if (supported) {
+                        refreshAiWorkspace(silent = true)
+                    } else {
+                        aiWorkspaceSummary = null
+                    }
+                }
+
+                override fun onAiWorkspaceUpdated(event: AiWorkspaceUpdateEvent) = onMain {
+                    if (event.assistantId == aiAssistantProfile.assistantId) {
+                        refreshAiWorkspace(silent = true)
+                    }
+                }
+
                 override fun onAiConfigUpdated(config: AiConfig) = onMain {
                     val clean = config.sanitized()
                     if (clean != prefsState.aiConfig.sanitized()) {
@@ -2389,6 +2408,8 @@ class AppStore(
                     supportsBridgeSendMessageDedup = false
                     supportsBridgeAiAssistantSync = false
                     supportsBridgeAiRuntime = false
+                    supportsBridgeAiWorkspace = false
+                    aiWorkspaceSummary = null
                     scheduledMessagesRefreshJob?.cancel()
                     scheduledMessagesRefreshJob = null
                     stickerSyncDebounceJob?.cancel()
@@ -7497,6 +7518,13 @@ class AppStore(
         persistToMessage: Boolean = true,
     ): String? {
         if (!bridgeClient.isConnected) return null
+        val workspaceRelPath = AiAssistantIds.parseWorkspaceFilePath(file.fid)
+        if (workspaceRelPath != null) {
+            return bridgeClient.getAiWorkspaceDownloadUrl(
+                assistantId = aiAssistantProfile.assistantId,
+                path = workspaceRelPath,
+            ).getOrNull()
+        }
         val normalizedPrevious = previousUrl?.trim()?.takeIf { it.isNotEmpty() }?.let {
             BridgeJsonMapper.resolveBridgeAssetUrl(it, currentBridgeBaseUrl, file.type)
         }
@@ -7747,23 +7775,59 @@ class AppStore(
         val mimeType = file.type.trim().ifBlank {
             if (file.isVideo) "video/mp4" else "application/octet-stream"
         }
-        val fileHash = bridgeClient.uploadFileForForward(fileName, localFile).getOrElse {
-            return@withPreparedForwardAttachmentFile Result.failure(it)
-        }
+        val aiTargets = resolvedTargets.filter { AiAssistantIds.isAiAssistantRoom(it.first) }
+        val qqTargets = resolvedTargets.filterNot { AiAssistantIds.isAiAssistantRoom(it.first) }
         var sentTargets = 0
-        for ((targetRoomId, _) in resolvedTargets) {
-            val ok = bridgeClient.emitUploadedFileMessage(
-                targetRoomId = targetRoomId,
-                fileHash = fileHash,
-                fileName = fileName,
-                fileSize = localFile.length(),
-                mimeType = mimeType,
-                asVideo = file.isVideo,
-                videoWidth = file.width,
-                videoHeight = file.height,
-                videoDurationSec = file.durationSec,
-            )
-            if (ok) sentTargets += 1
+        if (aiTargets.isNotEmpty()) {
+            val maxBytes = 25L * 1024L * 1024L
+            if (localFile.length() > maxBytes) {
+                if (qqTargets.isEmpty()) {
+                    return@withPreparedForwardAttachmentFile Result.failure(
+                        IllegalStateException("转发至 AI 助手的文件不能超过 25 MB"),
+                    )
+                }
+            } else if (supportsBridgeAiWorkspace && supportsBridgeAiRuntime) {
+                val bytes = runCatching { localFile.readBytes() }.getOrNull()
+                if (bytes != null) {
+                    val uploaded = bridgeClient.uploadAiWorkspaceFile(
+                        assistantId = aiAssistantProfile.assistantId,
+                        fileName = fileName,
+                        bytes = bytes,
+                        mimeType = mimeType,
+                        dir = "inbox",
+                    ).getOrNull()
+                    if (uploaded != null) {
+                        val sendRes = bridgeClient.sendAiAssistantRuntimeMessage(
+                            text = "",
+                            images = emptyList(),
+                            files = listOf(uploaded),
+                        )
+                        if (sendRes.isSuccess) {
+                            sentTargets += aiTargets.size
+                        }
+                    }
+                }
+            }
+        }
+        if (qqTargets.isNotEmpty()) {
+            val fileHash = bridgeClient.uploadFileForForward(fileName, localFile).getOrElse {
+                if (sentTargets > 0) return@withPreparedForwardAttachmentFile Result.success(sentTargets)
+                return@withPreparedForwardAttachmentFile Result.failure(it)
+            }
+            for ((targetRoomId, _) in qqTargets) {
+                val ok = bridgeClient.emitUploadedFileMessage(
+                    targetRoomId = targetRoomId,
+                    fileHash = fileHash,
+                    fileName = fileName,
+                    fileSize = localFile.length(),
+                    mimeType = mimeType,
+                    asVideo = file.isVideo,
+                    videoWidth = file.width,
+                    videoHeight = file.height,
+                    videoDurationSec = file.durationSec,
+                )
+                if (ok) sentTargets += 1
+            }
         }
         if (sentTargets > 0) {
             Result.success(sentTargets)
@@ -9173,6 +9237,10 @@ class AppStore(
         fileBytes: ByteArray,
         mimeType: String = "application/octet-stream",
     ) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            sendAiAssistantFileBytes(fileName = fileName, fileBytes = fileBytes, mimeType = mimeType)
+            return
+        }
         if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法上传文件")
             return
@@ -9290,6 +9358,10 @@ class AppStore(
         displayNames: List<String?> = emptyList(),
     ) {
         if (files.isEmpty()) return
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            sendAiAssistantFiles(files = files, displayNames = displayNames)
+            return
+        }
         if (!isBridgeReadyForOutgoing()) {
             emitToast("Bifröst 未连接，无法上传文件")
             return
@@ -10166,6 +10238,24 @@ class AppStore(
         file: MessageFile,
         onResolved: (String) -> Unit,
     ) {
+        val workspaceRelPath = AiAssistantIds.parseWorkspaceFilePath(file.fid)
+        if (workspaceRelPath != null) {
+            if (!bridgeClient.isConnected) {
+                emitToast("Bifröst 未连接，无法下载工作区文件")
+                return
+            }
+            ioScope.launch {
+                val res = bridgeClient.getAiWorkspaceDownloadUrl(
+                    assistantId = aiAssistantProfile.assistantId,
+                    path = workspaceRelPath,
+                )
+                onMain {
+                    res.onSuccess { url -> onResolved(url) }
+                        .onFailure { err -> emitToast(err.message ?: "获取工作区文件下载链接失败") }
+                }
+            }
+            return
+        }
         val initial = BridgeJsonMapper.resolveBridgeAssetUrl(file.url, currentBridgeBaseUrl, file.type)
         val isUsableDirectUri = isHttpAssetUrl(initial) ||
             initial.startsWith("file://", ignoreCase = true) ||
@@ -12453,6 +12543,14 @@ class AppStore(
         private set
     var supportsBridgeAiRuntime by mutableStateOf(false)
         private set
+    var supportsBridgeAiWorkspace by mutableStateOf(false)
+        private set
+    var aiWorkspaceSummary by mutableStateOf<AiWorkspaceSummary?>(null)
+        private set
+    var aiWorkspaceLoading by mutableStateOf(false)
+        private set
+    var aiWorkspaceUploadingCount by mutableIntStateOf(0)
+        private set
     private var activeServerAiSearchId: String? = null
     var aiAssistantProfile by mutableStateOf(AiAssistantProfile())
         private set
@@ -13130,19 +13228,223 @@ class AppStore(
         }
     }
 
+    fun refreshAiWorkspace(silent: Boolean = false) {
+        if (!bridgeClient.isConnected || !supportsBridgeAiWorkspace) {
+            if (!silent) emitLocalToast("当前 Bifröst 暂不支持 AI 云端工作区")
+            return
+        }
+        aiWorkspaceLoading = true
+        val aid = aiAssistantProfile.assistantId
+        ioScope.launch {
+            val res = bridgeClient.listAiWorkspaceFiles(assistantId = aid)
+            onMain {
+                aiWorkspaceLoading = false
+                res.onSuccess { summary ->
+                    aiWorkspaceSummary = summary
+                }.onFailure { err ->
+                    if (!silent) emitLocalToast(err.message ?: "刷新 AI 工作区失败")
+                }
+            }
+        }
+    }
+
+    fun deleteAiWorkspaceFile(path: String) {
+        val clean = path.trim()
+        if (clean.isEmpty()) return
+        if (!bridgeClient.isConnected || !supportsBridgeAiWorkspace) {
+            emitLocalToast("Bifröst 未连接，无法删除工作区文件")
+            return
+        }
+        val aid = aiAssistantProfile.assistantId
+        ioScope.launch {
+            val res = bridgeClient.deleteAiWorkspaceFile(assistantId = aid, path = clean)
+            onMain {
+                res.onSuccess {
+                    emitLocalToast("已删除工作区文件")
+                    refreshAiWorkspace(silent = true)
+                }.onFailure { err ->
+                    emitLocalToast(err.message ?: "删除工作区文件失败")
+                }
+            }
+        }
+    }
+
+    fun clearAiWorkspace() {
+        if (!bridgeClient.isConnected || !supportsBridgeAiWorkspace) {
+            emitLocalToast("Bifröst 未连接，无法清空工作区")
+            return
+        }
+        val aid = aiAssistantProfile.assistantId
+        ioScope.launch {
+            val res = bridgeClient.clearAiWorkspace(assistantId = aid)
+            onMain {
+                res.onSuccess { count ->
+                    emitLocalToast(if (count > 0) "已清空工作区（共清理 $count 个文件）" else "工作区已是空的")
+                    refreshAiWorkspace(silent = true)
+                }.onFailure { err ->
+                    emitLocalToast(err.message ?: "清空工作区失败")
+                }
+            }
+        }
+    }
+
+    fun openAiWorkspaceFile(
+        entry: AiWorkspaceEntry,
+        onReady: (File, String) -> Unit,
+    ) {
+        if (entry.isDir) return
+        val fakeFile = MessageFile(
+            type = entry.mimeType.ifBlank { "application/octet-stream" },
+            url = "",
+            size = entry.size.takeIf { it > 0L },
+            name = entry.name,
+            fid = AiAssistantIds.buildWorkspaceFileFid(entry.path),
+        )
+        downloadAndOpenFile(
+            roomId = aiAssistantProfile.roomId,
+            messageId = "aiws_${entry.updatedAt}_${entry.size}",
+            file = fakeFile,
+            onReady = onReady,
+        )
+    }
+
+    fun sendAiAssistantFileBytes(
+        fileName: String,
+        fileBytes: ByteArray,
+        mimeType: String = "application/octet-stream",
+        caption: String = "",
+    ) {
+        if (!bridgeClient.isConnected || !supportsBridgeAiRuntime || !supportsBridgeAiWorkspace) {
+            emitLocalToast("发送文件给 AI 助手需要连接到最新版 Bifröst 服务端")
+            return
+        }
+        val maxBytes = 25 * 1024 * 1024
+        if (fileBytes.isEmpty()) {
+            emitLocalToast("无法发送空文件：$fileName")
+            return
+        }
+        if (fileBytes.size > maxBytes) {
+            emitLocalToast("AI 工作区单文件不能超过 25 MB：$fileName")
+            return
+        }
+        val roomId = aiAssistantProfile.roomId
+        val effectiveCaption = caption.trim().ifBlank {
+            val draft = draftFor(roomId).trim()
+            if (draft.isNotEmpty()) clearDraftAfterSend(roomId, clearText = true, clearReply = true)
+            draft
+        }
+        val aid = aiAssistantProfile.assistantId
+        aiWorkspaceUploadingCount += 1
+        ioScope.launch {
+            try {
+                val uploaded = bridgeClient.uploadAiWorkspaceFile(
+                    assistantId = aid,
+                    fileName = fileName,
+                    bytes = fileBytes,
+                    mimeType = mimeType,
+                    dir = "inbox",
+                ).getOrElse { err ->
+                    onMain { emitLocalToast(err.message ?: "上传文件到 AI 工作区失败") }
+                    return@launch
+                }
+                bridgeClient.sendAiAssistantRuntimeMessage(
+                    text = effectiveCaption,
+                    images = emptyList(),
+                    files = listOf(uploaded),
+                ).onFailure { err ->
+                    onMain { emitLocalToast(err.message ?: "发送文件消息失败") }
+                }
+                onMain { refreshAiWorkspace(silent = true) }
+            } finally {
+                onMain { aiWorkspaceUploadingCount = (aiWorkspaceUploadingCount - 1).coerceAtLeast(0) }
+            }
+        }
+    }
+
+    fun sendAiAssistantFiles(
+        files: List<Pair<File, String>>,
+        displayNames: List<String?> = emptyList(),
+        caption: String = "",
+    ) {
+        if (files.isEmpty()) return
+        if (!bridgeClient.isConnected || !supportsBridgeAiRuntime || !supportsBridgeAiWorkspace) {
+            emitLocalToast("发送文件给 AI 助手需要连接到最新版 Bifröst 服务端")
+            return
+        }
+        val roomId = aiAssistantProfile.roomId
+        val effectiveCaption = caption.trim().ifBlank {
+            val draft = draftFor(roomId).trim()
+            if (draft.isNotEmpty()) clearDraftAfterSend(roomId, clearText = true, clearReply = true)
+            draft
+        }
+        val aid = aiAssistantProfile.assistantId
+        val maxBytes = 25L * 1024L * 1024L
+        aiWorkspaceUploadingCount += 1
+        ioScope.launch {
+            try {
+                val uploaded = mutableListOf<AiAssistantFileAttachment>()
+                files.forEachIndexed { idx, (file, mimeType) ->
+                    val name = displayNames.getOrNull(idx)?.takeIf { it.isNotBlank() }
+                        ?: file.name.ifBlank { "file_${System.currentTimeMillis()}" }
+                    if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                        onMain { emitLocalToast("无法读取文件：$name") }
+                        return@forEachIndexed
+                    }
+                    if (file.length() > maxBytes) {
+                        onMain { emitLocalToast("AI 工作区单文件不能超过 25 MB：$name") }
+                        return@forEachIndexed
+                    }
+                    val bytes = runCatching { file.readBytes() }.getOrElse {
+                        onMain { emitLocalToast("读取文件失败：$name") }
+                        return@forEachIndexed
+                    }
+                    val res = bridgeClient.uploadAiWorkspaceFile(
+                        assistantId = aid,
+                        fileName = name,
+                        bytes = bytes,
+                        mimeType = mimeType.ifBlank { "application/octet-stream" },
+                        dir = "inbox",
+                    )
+                    res.onSuccess { uploaded.add(it) }
+                        .onFailure { err -> onMain { emitLocalToast(err.message ?: "上传失败：$name") } }
+                }
+                if (uploaded.isNotEmpty()) {
+                    bridgeClient.sendAiAssistantRuntimeMessage(
+                        text = effectiveCaption,
+                        images = emptyList(),
+                        files = uploaded,
+                    ).onFailure { err ->
+                        onMain { emitLocalToast(err.message ?: "发送文件消息失败") }
+                    }
+                    onMain { refreshAiWorkspace(silent = true) }
+                } else if (effectiveCaption.isNotEmpty()) {
+                    bridgeClient.sendAiAssistantRuntimeMessage(effectiveCaption, emptyList(), emptyList())
+                        .onFailure { err -> onMain { emitLocalToast(err.message ?: "发送 AI 助手消息失败") } }
+                }
+            } finally {
+                onMain { aiWorkspaceUploadingCount = (aiWorkspaceUploadingCount - 1).coerceAtLeast(0) }
+            }
+        }
+    }
+
     fun sendAiAssistantMessage(
         rawText: String,
         images: List<AiChatImageAttachment> = emptyList(),
+        files: List<AiAssistantFileAttachment> = emptyList(),
     ): String? {
         val text = rawText.trim()
-        if (text.isEmpty() && images.isEmpty()) return null
+        if (text.isEmpty() && images.isEmpty() && files.isEmpty()) return null
         if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
             ioScope.launch {
-                bridgeClient.sendAiAssistantRuntimeMessage(text, images).onFailure { err ->
+                bridgeClient.sendAiAssistantRuntimeMessage(text, images, files).onFailure { err ->
                     onMain { emitLocalToast(err.message ?: "发送 AI 助手消息失败") }
                 }
             }
             return "bridge_sent_${System.currentTimeMillis()}"
+        }
+        if (files.isNotEmpty()) {
+            emitLocalToast("发送文件给 AI 助手需要连接到支持云端工作区的 Bifröst 服务端")
+            return null
         }
         if (images.isEmpty() && (text.equals("/new", ignoreCase = true) || text == "/新对话" || text.equals("/clear", ignoreCase = true))) {
             if (aiAssistantGenerating) stopAiAssistantGeneration()

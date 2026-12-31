@@ -7,6 +7,7 @@ import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.SendStatus
@@ -24,9 +25,22 @@ object AiAssistantIds {
     const val ROOM_ID_MAX = 900_000_000_999_999L
     const val PRIMARY_ROOM_ID = 900_000_000_000_001L
     const val JUMP_LINK_SCHEME = "hikaria://jump/"
+    const val WORKSPACE_FID_PREFIX = "aiws:"
 
     fun isAiAssistantRoom(roomId: Long?): Boolean =
         roomId != null && roomId in ROOM_ID_BASE..ROOM_ID_MAX
+
+    fun buildWorkspaceFileFid(relPath: String): String {
+        val clean = relPath.replace('\\', '/').trimStart('/').trim()
+        return "$WORKSPACE_FID_PREFIX$clean"
+    }
+
+    fun parseWorkspaceFilePath(fid: String?): String? {
+        if (fid.isNullOrBlank()) return null
+        if (!fid.startsWith(WORKSPACE_FID_PREFIX)) return null
+        val path = fid.substring(WORKSPACE_FID_PREFIX.length).replace('\\', '/').trimStart('/').trim()
+        return path.takeIf { it.isNotEmpty() && !it.contains("..") }
+    }
 
     fun buildJumpUrl(roomId: Long, messageId: String): String {
         val encoded = URLEncoder.encode(messageId.trim(), "UTF-8").replace("+", "%20")
@@ -89,6 +103,50 @@ data class AiAssistantImagePreview(
     val base64Data: String,
 )
 
+@Immutable
+data class AiAssistantFileAttachment(
+    val path: String,
+    val name: String,
+    val size: Long = 0L,
+    val mimeType: String = "application/octet-stream",
+)
+
+@Immutable
+data class AiWorkspaceEntry(
+    val path: String,
+    val name: String,
+    val isDir: Boolean = false,
+    val size: Long = 0L,
+    val mimeType: String = "application/octet-stream",
+    val updatedAt: Long = 0L,
+    val category: String = "text",
+)
+
+@Immutable
+data class AiWorkspaceSummary(
+    val assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+    val totalFiles: Int = 0,
+    val totalBytes: Long = 0L,
+    val maxBytes: Long = 500L * 1024L * 1024L,
+    val entries: List<AiWorkspaceEntry> = emptyList(),
+)
+
+@Immutable
+data class AiWorkspaceUpdateEvent(
+    val assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+    val revision: Long = 0L,
+    val updatedAt: Long = 0L,
+)
+
+fun formatAiWorkspaceFileSize(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+        safe < 1024L -> "$safe B"
+        safe < 1024L * 1024L -> "${String.format(Locale.US, "%.1f", safe / 1024.0)} KB"
+        else -> "${String.format(Locale.US, "%.2f", safe / (1024.0 * 1024.0))} MB"
+    }
+}
+
 enum class AiAssistantMessageRole(val wireValue: String) {
     USER("user"),
     ASSISTANT("assistant"),
@@ -130,11 +188,16 @@ data class AiPendingFollowUp(
     val id: String,
     val text: String,
     val images: List<AiChatImageAttachment> = emptyList(),
+    val fileCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis(),
 ) {
     val previewText: String
         get() = text.trim().ifBlank {
-            if (images.isNotEmpty()) "[${images.size} 张图片]" else ""
+            when {
+                fileCount > 0 -> "[$fileCount 个文件]"
+                images.isNotEmpty() -> "[${images.size} 张图片]"
+                else -> ""
+            }
         }
 }
 
@@ -221,6 +284,7 @@ data class AiAssistantProfile(
     val allowReadMessagesTool: Boolean = true,
     val allowSearchHistoryTool: Boolean = true,
     val allowSummarizeTool: Boolean = true,
+    val allowWorkspaceFilesTool: Boolean = true,
     val excludedRoomIds: List<Long> = emptyList(),
     val preferredModelId: String = "",
     val lastReadTime: Long = 0L,
@@ -238,6 +302,11 @@ data class AiAssistantProfile(
             latestMessage.role == AiAssistantMessageRole.BRIEFING ->
                 "📰 ${latestMessage.briefingTitle.ifBlank { "AI 简报" }}：${flattenMarkdownPreview(latestMessage.content)}"
             latestMessage.content.isNotBlank() -> flattenMarkdownPreview(latestMessage.content)
+            latestMessage.fileAttachments.isNotEmpty() -> {
+                val first = latestMessage.fileAttachments.first().name
+                if (latestMessage.fileAttachments.size == 1) "[文件] $first"
+                else "[${latestMessage.fileAttachments.size} 个文件] $first"
+            }
             latestMessage.imagePreviews.isNotEmpty() -> "[图片]"
             else -> ""
         }
@@ -312,6 +381,7 @@ data class AiAssistantMessage(
     val toolTraces: List<AiToolTraceItem> = emptyList(),
     val jumpRefs: List<AiMessageJumpRef> = emptyList(),
     val imagePreviews: List<AiAssistantImagePreview> = emptyList(),
+    val fileAttachments: List<AiAssistantFileAttachment> = emptyList(),
     val briefingTaskId: String = "",
     val briefingTitle: String = "",
     val modelLabel: String = "",
@@ -339,6 +409,26 @@ data class AiAssistantMessage(
             isStreaming && content.isBlank() -> "正在思考…"
             else -> content
         }
+        val mappedFiles = fileAttachments.map { att ->
+            val rawMime = att.mimeType.trim().lowercase(Locale.ROOT)
+            val cardType = if (
+                rawMime.isEmpty() ||
+                rawMime.startsWith("image/") ||
+                rawMime.startsWith("audio/") ||
+                rawMime.startsWith("video/")
+            ) {
+                "application/octet-stream"
+            } else {
+                att.mimeType.trim()
+            }
+            MessageFile(
+                type = cardType,
+                url = "",
+                size = att.size.takeIf { it > 0L },
+                name = att.name.ifBlank { att.path.substringAfterLast('/') },
+                fid = AiAssistantIds.buildWorkspaceFileFid(att.path),
+            )
+        }
         return Message(
             id = id,
             roomId = roomId,
@@ -348,6 +438,7 @@ data class AiAssistantMessage(
             timestamp = MessageFormatter.formatMessageTimestamp("", createdAt, showSeconds = false),
             date = ChatDateFormatter.formatChatDayLabel(createdAt, nowMs = nowMs),
             time = createdAt,
+            files = mappedFiles,
             isSelf = isUser,
             system = isDivider,
             isMarkdown = !isUser && !isDivider,
@@ -543,6 +634,7 @@ object AiAssistantCodec {
             put("allowReadMessagesTool", clean.allowReadMessagesTool)
             put("allowSearchHistoryTool", clean.allowSearchHistoryTool)
             put("allowSummarizeTool", clean.allowSummarizeTool)
+            put("allowWorkspaceFilesTool", clean.allowWorkspaceFilesTool)
             put("excludedRoomIds", JSONArray().apply { clean.excludedRoomIds.forEach { put(it) } })
             put("preferredModelId", clean.preferredModelId)
             put("lastReadTime", clean.lastReadTime)
@@ -603,6 +695,7 @@ object AiAssistantCodec {
             allowReadMessagesTool = obj.optBoolean("allowReadMessagesTool", true),
             allowSearchHistoryTool = obj.optBoolean("allowSearchHistoryTool", true),
             allowSummarizeTool = obj.optBoolean("allowSummarizeTool", true),
+            allowWorkspaceFilesTool = obj.optBoolean("allowWorkspaceFilesTool", true),
             excludedRoomIds = excluded,
             preferredModelId = obj.optString("preferredModelId", ""),
             lastReadTime = obj.optLong("lastReadTime", 0L),
@@ -619,6 +712,7 @@ object AiAssistantCodec {
         put("toolTraces", encodeToolTraces(msg.toolTraces))
         put("jumpRefs", encodeJumpRefs(msg.jumpRefs))
         put("imagePreviews", encodeImagePreviews(msg.imagePreviews))
+        put("fileAttachments", encodeFileAttachments(msg.fileAttachments))
         put("briefingTaskId", msg.briefingTaskId)
         put("briefingTitle", msg.briefingTitle)
         put("modelLabel", msg.modelLabel)
@@ -647,6 +741,7 @@ object AiAssistantCodec {
             toolTraces = decodeToolTraces(obj.optJSONArray("toolTraces")),
             jumpRefs = decodeJumpRefs(obj.optJSONArray("jumpRefs")),
             imagePreviews = decodeImagePreviews(obj.optJSONArray("imagePreviews")),
+            fileAttachments = decodeFileAttachments(obj.optJSONArray("fileAttachments")),
             briefingTaskId = obj.optString("briefingTaskId", ""),
             briefingTitle = obj.optString("briefingTitle", ""),
             modelLabel = obj.optString("modelLabel", ""),
@@ -759,6 +854,80 @@ object AiAssistantCodec {
                 )
             }
         }
+    }
+
+    fun encodeFileAttachments(items: List<AiAssistantFileAttachment>): JSONArray = JSONArray().apply {
+        items.take(12).forEach { item ->
+            put(
+                JSONObject().apply {
+                    put("path", item.path)
+                    put("name", item.name)
+                    put("size", item.size.coerceAtLeast(0L))
+                    put("mimeType", item.mimeType.ifBlank { "application/octet-stream" })
+                },
+            )
+        }
+    }
+
+    fun decodeFileAttachment(obj: JSONObject?): AiAssistantFileAttachment? {
+        if (obj == null) return null
+        val relPath = obj.optString("path", "").replace('\\', '/').trimStart('/').trim()
+        if (relPath.isEmpty() || relPath.contains("..")) return null
+        val fallbackName = relPath.substringAfterLast('/')
+        val name = obj.optString("name", fallbackName).trim().ifEmpty { fallbackName }
+        return AiAssistantFileAttachment(
+            path = relPath,
+            name = name,
+            size = obj.optLong("size", 0L).coerceAtLeast(0L),
+            mimeType = obj.optString("mimeType", "application/octet-stream").trim()
+                .ifEmpty { "application/octet-stream" },
+        )
+    }
+
+    fun decodeFileAttachments(arr: JSONArray?): List<AiAssistantFileAttachment> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val seen = HashSet<String>()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val item = decodeFileAttachment(arr.optJSONObject(i)) ?: continue
+                if (seen.add(item.path)) add(item)
+            }
+        }
+    }
+
+    fun decodeWorkspaceSummary(obj: JSONObject?): AiWorkspaceSummary {
+        if (obj == null) return AiWorkspaceSummary()
+        val entries = buildList {
+            val arr = obj.optJSONArray("entries")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val e = arr.optJSONObject(i) ?: continue
+                    val relPath = e.optString("path", "").replace('\\', '/').trimStart('/').trim()
+                    if (relPath.isEmpty()) continue
+                    val name = e.optString("name", relPath.substringAfterLast('/')).trim()
+                        .ifEmpty { relPath.substringAfterLast('/') }
+                    add(
+                        AiWorkspaceEntry(
+                            path = relPath,
+                            name = name,
+                            isDir = e.optString("kind", "file").equals("dir", ignoreCase = true),
+                            size = e.optLong("size", 0L).coerceAtLeast(0L),
+                            mimeType = e.optString("mimeType", "application/octet-stream"),
+                            updatedAt = e.optLong("updatedAt", 0L),
+                            category = e.optString("category", "text"),
+                        ),
+                    )
+                }
+            }
+        }
+        return AiWorkspaceSummary(
+            assistantId = obj.optString("assistantId", AiAssistantIds.PRIMARY_ASSISTANT_ID)
+                .trim().ifEmpty { AiAssistantIds.PRIMARY_ASSISTANT_ID },
+            totalFiles = obj.optInt("totalFiles", entries.count { !it.isDir }).coerceAtLeast(0),
+            totalBytes = obj.optLong("totalBytes", 0L).coerceAtLeast(0L),
+            maxBytes = obj.optLong("maxBytes", 500L * 1024L * 1024L).coerceAtLeast(1L),
+            entries = entries,
+        )
     }
 
     fun encodeBriefingTask(task: AiBriefingTask): JSONObject = JSONObject().apply {

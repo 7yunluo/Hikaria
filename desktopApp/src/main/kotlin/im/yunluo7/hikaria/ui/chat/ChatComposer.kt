@@ -1284,11 +1284,20 @@ fun ChatComposer(
                 captionRemaining = ""
             }
             if (others.isNotEmpty()) {
-                store.sendFiles(
-                    roomId = room.roomId,
-                    files = others.map { it.file to it.mimeType },
-                    displayNames = others.map { it.displayName },
-                )
+                if (im.yunluo7.hikaria.ai.AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                    store.sendAiAssistantFiles(
+                        files = others.map { it.file to it.mimeType },
+                        displayNames = others.map { it.displayName },
+                        caption = captionRemaining,
+                    )
+                    captionRemaining = ""
+                } else {
+                    store.sendFiles(
+                        roomId = room.roomId,
+                        files = others.map { it.file to it.mimeType },
+                        displayNames = others.map { it.displayName },
+                    )
+                }
             }
             if (captionRemaining.isNotEmpty()) {
                 store.sendMessage(room.roomId, captionRemaining, activeMentions)

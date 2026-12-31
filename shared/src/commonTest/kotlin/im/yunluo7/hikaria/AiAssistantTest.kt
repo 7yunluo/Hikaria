@@ -445,4 +445,68 @@ class AiAssistantTest {
         assertEquals("22:15", decodedTask.formattedTime)
         assertEquals(listOf(1, 3, 5), decodedTask.daysOfWeek)
     }
+
+    @Test
+    fun workspaceFileAttachmentCodecAndChatCardMapping() {
+        val fid = AiAssistantIds.buildWorkspaceFileFid("output/整理报告.docx")
+        assertEquals("aiws:output/整理报告.docx", fid)
+        assertEquals("output/整理报告.docx", AiAssistantIds.parseWorkspaceFilePath(fid))
+        assertNull(AiAssistantIds.parseWorkspaceFilePath("aiws:../escape.txt"))
+        assertNull(AiAssistantIds.parseWorkspaceFilePath("regular_qq_fid"))
+
+        val profile = AiAssistantProfile(allowWorkspaceFilesTool = false)
+        val decodedProfile = AiAssistantCodec.decodeProfile(AiAssistantCodec.encodeProfile(profile))
+        assertNotNull(decodedProfile)
+        assertFalse(decodedProfile.allowWorkspaceFilesTool)
+
+        val msg = AiAssistantMessage(
+            id = "ws_m1",
+            role = AiAssistantMessageRole.ASSISTANT,
+            content = "已整理完成",
+            fileAttachments = listOf(
+                im.yunluo7.hikaria.ai.AiAssistantFileAttachment(
+                    path = "output/report.docx",
+                    name = "report.docx",
+                    size = 42_500L,
+                    mimeType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                ),
+                im.yunluo7.hikaria.ai.AiAssistantFileAttachment(
+                    path = "output/chart.svg",
+                    name = "chart.svg",
+                    size = 2_048L,
+                    mimeType = "image/svg+xml",
+                ),
+            ),
+        )
+        val decoded = AiAssistantCodec.decodeMessage(AiAssistantCodec.encodeMessage(msg))
+        assertNotNull(decoded)
+        assertEquals(2, decoded.fileAttachments.size)
+        assertEquals("output/report.docx", decoded.fileAttachments[0].path)
+
+        val chatMsg = decoded.toChatMessage(
+            roomId = AiAssistantIds.PRIMARY_ROOM_ID,
+            assistantName = "Hikaria 助手",
+            selfUin = 10001L,
+            selfName = "我",
+        )
+        assertEquals(2, chatMsg.files.size)
+        assertEquals("aiws:output/report.docx", chatMsg.files[0].fid)
+        assertFalse(chatMsg.files[0].isImage)
+        // Media MIME attachments must still render as clickable file cards, not broken inline images
+        assertEquals("aiws:output/chart.svg", chatMsg.files[1].fid)
+        assertFalse(chatMsg.files[1].isImage)
+
+        val roomPreview = profile.toVirtualRoom(
+            latestMessage = AiAssistantMessage(
+                id = "ws_u1",
+                role = AiAssistantMessageRole.USER,
+                content = "",
+                fileAttachments = listOf(
+                    im.yunluo7.hikaria.ai.AiAssistantFileAttachment("inbox/data.xlsx", "data.xlsx", 1024L),
+                ),
+            ),
+            unreadCount = 0,
+        )
+        assertEquals("[文件] data.xlsx", roomPreview.lastMessage.content)
+    }
 }

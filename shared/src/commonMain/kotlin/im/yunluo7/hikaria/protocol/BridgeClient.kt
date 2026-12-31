@@ -4,12 +4,16 @@
 package im.yunluo7.hikaria.protocol
 
 import im.yunluo7.hikaria.ai.AiAssistantCodec
+import im.yunluo7.hikaria.ai.AiAssistantFileAttachment
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ai.AiAssistantMessage
 import im.yunluo7.hikaria.ai.AiAssistantProfile
 import im.yunluo7.hikaria.ai.AiAssistantRuntimeNotification
 import im.yunluo7.hikaria.ai.AiAssistantRuntimeStateSnapshot
 import im.yunluo7.hikaria.ai.AiAssistantSyncEvent
 import im.yunluo7.hikaria.ai.AiAssistantSyncSnapshot
+import im.yunluo7.hikaria.ai.AiWorkspaceSummary
+import im.yunluo7.hikaria.ai.AiWorkspaceUpdateEvent
 import im.yunluo7.hikaria.ai.AiBriefingClaimResult
 import im.yunluo7.hikaria.ai.AiBriefingTask
 import im.yunluo7.hikaria.ai.AiChatImageAttachment
@@ -216,6 +220,8 @@ interface BridgeCallbacks {
     fun onAiAssistantSyncCapabilityChanged(supported: Boolean) = Unit
     fun onAiAssistantSyncUpdated(event: AiAssistantSyncEvent) = Unit
     fun onAiRuntimeCapabilityChanged(supported: Boolean) = Unit
+    fun onAiWorkspaceCapabilityChanged(supported: Boolean) = Unit
+    fun onAiWorkspaceUpdated(event: AiWorkspaceUpdateEvent) = Unit
     fun onAiConfigUpdated(config: AiConfig) = Unit
     fun onAiAssistantRuntimeStateUpdated(state: AiAssistantRuntimeStateSnapshot) = Unit
     fun onAiAssistantNotificationReceived(notification: AiAssistantRuntimeNotification) = Unit
@@ -401,6 +407,9 @@ class BridgeClient(
     private var aiRuntime: Boolean = false
 
     @Volatile
+    private var aiWorkspace: Boolean = false
+
+    @Volatile
     private var supportsNotifyMode: Boolean = false
 
     @Volatile
@@ -444,6 +453,7 @@ class BridgeClient(
     val supportsScheduledMessages: Boolean get() = scheduledMessages && isConnected
     val supportsAiAssistantSync: Boolean get() = aiAssistantSync && isConnected
     val supportsAiRuntime: Boolean get() = aiRuntime && isConnected
+    val supportsAiWorkspace: Boolean get() = aiWorkspace && isConnected
     val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
     val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
     val supportsMessageReactionUsersCapability: Boolean get() = supportsMessageReactionUsers && isConnected
@@ -631,6 +641,7 @@ class BridgeClient(
         scheduledMessages = false
         aiAssistantSync = false
         aiRuntime = false
+        aiWorkspace = false
         supportsNotifyMode = false
         supportsNotificationSync = false
         supportsHistorySyncProgress = false
@@ -714,6 +725,7 @@ class BridgeClient(
             val nextScheduledMessages = cap?.optBoolean("scheduledMessages", false) == true
             val nextAiAssistantSync = cap?.optBoolean("aiAssistantSync", false) == true
             val nextAiRuntime = cap?.optBoolean("aiRuntime", false) == true
+            val nextAiWorkspace = cap?.optBoolean("aiWorkspace", false) == true
             val nextNotifyMode = cap?.optBoolean("notifyMode", false) == true
             val nextNotificationSync = cap?.optBoolean("syncNotificationSettings", false) == true
             val nextHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
@@ -745,6 +757,7 @@ class BridgeClient(
             scheduledMessages = nextScheduledMessages
             aiAssistantSync = nextAiAssistantSync
             aiRuntime = nextAiRuntime
+            aiWorkspace = nextAiWorkspace
             supportsNotifyMode = nextNotifyMode
             supportsNotificationSync = nextNotificationSync
             supportsHistorySyncProgress = nextHistorySyncProgress
@@ -761,6 +774,7 @@ class BridgeClient(
                 callbacks.onScheduledMessagesCapabilityChanged(nextScheduledMessages)
                 callbacks.onAiAssistantSyncCapabilityChanged(nextAiAssistantSync)
                 callbacks.onAiRuntimeCapabilityChanged(nextAiRuntime)
+                callbacks.onAiWorkspaceCapabilityChanged(nextAiWorkspace)
                 callbacks.onNotificationCapabilitiesChanged(nextNotifyMode, nextNotificationSync)
                 callbacks.onHistorySyncCapabilityChanged(nextHistorySyncProgress)
                 callbacks.onVoiceCallCapabilityChanged(nextVoiceCall)
@@ -1099,6 +1113,21 @@ class BridgeClient(
             val obj = args.firstOrNull() as? JSONObject ?: return@on
             dispatchInbound(s, gen) {
                 callbacks.onAiConfigUpdated(AiConfigCodec.decode(obj))
+            }
+        }
+
+        s.on("aiWorkspaceUpdated") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                callbacks.onAiWorkspaceUpdated(
+                    AiWorkspaceUpdateEvent(
+                        assistantId = obj.optString("assistantId", AiAssistantIds.PRIMARY_ASSISTANT_ID)
+                            .trim().ifEmpty { AiAssistantIds.PRIMARY_ASSISTANT_ID },
+                        revision = obj.optLong("revision", 0L),
+                        updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                    ),
+                )
             }
         }
 
@@ -4262,6 +4291,7 @@ class BridgeClient(
     suspend fun sendAiAssistantRuntimeMessage(
         text: String,
         images: List<AiChatImageAttachment> = emptyList(),
+        files: List<AiAssistantFileAttachment> = emptyList(),
     ): Result<String> {
         val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
@@ -4283,6 +4313,9 @@ class BridgeClient(
                     },
                 )
             }
+            if (files.isNotEmpty()) {
+                put("files", AiAssistantCodec.encodeFileAttachments(files))
+            }
         }
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
@@ -4297,6 +4330,189 @@ class BridgeClient(
             return Result.failure(IllegalStateException(obj.optString("error", "发送 AI 消息失败")))
         }
         return Result.success(obj.optString("id", ""))
+    }
+
+    suspend fun uploadAiWorkspaceFile(
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+        fileName: String,
+        bytes: ByteArray,
+        mimeType: String = "application/octet-stream",
+        dir: String = "inbox",
+    ): Result<AiAssistantFileAttachment> {
+        val s = socket?.takeIf { authenticated && it.connected() }
+            ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiWorkspace) {
+            return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 工作区文件功能，请升级 Bifröst"))
+        }
+        val token = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<String?> { cont ->
+                s.emit(
+                    "requestToken",
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull()?.toString()) },
+                )
+            }
+        }?.takeIf { it.isNotBlank() } ?: return Result.failure(IllegalStateException("获取工作区上传凭证超时"))
+
+        val base = baseUrl.trimEnd('/')
+        val uploadUrl = "$base/api/$token/aiWorkspace/upload".toHttpUrlOrNull()?.newBuilder()
+            ?.addQueryParameter("assistantId", assistantId.ifBlank { AiAssistantIds.PRIMARY_ASSISTANT_ID })
+            ?.addQueryParameter("fileName", fileName.ifBlank { "upload.bin" })
+            ?.addQueryParameter("dir", dir.ifBlank { "inbox" })
+            ?.addQueryParameter("mimeType", mimeType.ifBlank { "application/octet-stream" })
+            ?.build()
+            ?: return Result.failure(IllegalStateException("无效的 Bifröst 地址"))
+
+        return withContext(Dispatchers.IO) {
+            try {
+                currentCoroutineContext().ensureActive()
+                val body = bytes.toRequestBody("application/octet-stream".toMediaType())
+                val request = Request.Builder()
+                    .url(uploadUrl)
+                    .post(body)
+                    .header("Connection", "close")
+                    .build()
+                val activeUpload = if (BridgeHealthClient.isLocalAddress(baseUrl)) localUploadHttpClient else uploadHttpClient
+                val call = activeUpload.newCall(request)
+                val response = suspendCancellableCoroutine<Response> { cont ->
+                    cont.invokeOnCancellation { call.cancel() }
+                    call.enqueue(
+                        object : Callback {
+                            override fun onFailure(call: Call, e: IOException) {
+                                if (cont.isActive) cont.resumeWithException(e)
+                            }
+
+                            override fun onResponse(call: Call, response: Response) {
+                                if (cont.isActive) cont.resume(response) else response.close()
+                            }
+                        },
+                    )
+                }
+                response.use { res ->
+                    val rawBody = res.body?.string().orEmpty()
+                    val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+                    if (!res.isSuccessful || parsed?.optBoolean("ok", false) != true) {
+                        val errMsg = parsed?.optString("error", "")?.takeIf { it.isNotBlank() }
+                            ?: if (res.code == 413) "文件超过 25 MB 限制" else "上传失败（HTTP ${res.code}）"
+                        throw IllegalStateException(errMsg)
+                    }
+                    val fileObj = parsed.optJSONObject("file")
+                    val attachment = AiAssistantCodec.decodeFileAttachment(fileObj)
+                        ?: throw IllegalStateException("服务端未返回有效的文件元数据")
+                    Result.success(attachment)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+    }
+
+    suspend fun listAiWorkspaceFiles(
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+        dir: String = "",
+    ): Result<AiWorkspaceSummary> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiWorkspace) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 工作区"))
+        val payload = JSONObject().apply {
+            put("assistantId", assistantId.ifBlank { AiAssistantIds.PRIMARY_ASSISTANT_ID })
+            if (dir.isNotBlank()) put("dir", dir)
+        }
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiWorkspaceList",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取 AI 工作区文件列表超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "拉取工作区文件失败")))
+        }
+        return Result.success(AiAssistantCodec.decodeWorkspaceSummary(obj))
+    }
+
+    suspend fun deleteAiWorkspaceFile(
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+        path: String,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiWorkspace) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 工作区"))
+        val payload = JSONObject().apply {
+            put("assistantId", assistantId.ifBlank { AiAssistantIds.PRIMARY_ASSISTANT_ID })
+            put("path", path)
+        }
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiWorkspaceDelete",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("删除工作区文件超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "删除工作区文件失败")))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun clearAiWorkspace(
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+    ): Result<Int> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiWorkspace) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 工作区"))
+        val payload = JSONObject().put("assistantId", assistantId.ifBlank { AiAssistantIds.PRIMARY_ASSISTANT_ID })
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiWorkspaceClear",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("清空工作区超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "清空工作区失败")))
+        }
+        return Result.success(obj.optInt("clearedFiles", 0))
+    }
+
+    suspend fun getAiWorkspaceDownloadUrl(
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+        path: String,
+    ): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiWorkspace) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 工作区"))
+        val payload = JSONObject().apply {
+            put("assistantId", assistantId.ifBlank { AiAssistantIds.PRIMARY_ASSISTANT_ID })
+            put("path", path)
+        }
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiWorkspaceGetDownloadUrl",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取工作区文件下载链接超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "获取工作区文件下载链接失败")))
+        }
+        val downloadPath = obj.optString("downloadPath", "").trim()
+        if (downloadPath.isEmpty()) {
+            return Result.failure(IllegalStateException("服务端未返回有效下载链接"))
+        }
+        val fullUrl = if (downloadPath.startsWith("http://", ignoreCase = true) ||
+            downloadPath.startsWith("https://", ignoreCase = true)
+        ) {
+            downloadPath
+        } else {
+            "${baseUrl.trimEnd('/')}/${downloadPath.trimStart('/')}"
+        }
+        return Result.success(fullUrl)
     }
 
     suspend fun regenerateAiAssistantRuntimeReply(messageId: String): Result<Unit> {
@@ -4507,11 +4723,19 @@ class BridgeClient(
                     if (id.isEmpty()) continue
                     val text = item.optString("text", "")
                     val imgCount = item.optInt("imageCount", 0)
-                    val display = text.ifBlank { if (imgCount > 0) "[$imgCount 张图片]" else "" }
+                    val fileCount = item.optInt("fileCount", 0)
+                    val display = text.ifBlank {
+                        when {
+                            fileCount > 0 -> "[$fileCount 个文件]"
+                            imgCount > 0 -> "[$imgCount 张图片]"
+                            else -> ""
+                        }
+                    }
                     add(
                         AiPendingFollowUp(
                             id = id,
                             text = display,
+                            fileCount = fileCount,
                             createdAt = item.optLong("createdAt", System.currentTimeMillis()),
                         ),
                     )
