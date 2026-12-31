@@ -228,6 +228,7 @@ class MediaCacheManager(
     @Volatile
     private var indexLoaded = false
     private val indexLoadLock = Any()
+    private val removedBeforeIndexLoad = ConcurrentHashMap.newKeySet<String>()
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val downloadCoordinator = SingleFlightDownloadCoordinator(bgScope)
 
@@ -352,27 +353,11 @@ class MediaCacheManager(
             if (indexLoaded) return
             val entries = store.listAllMediaEntries()
             for (entry in entries) {
-                val cleanUrl = sanitizeSourceUrl(entry.sourceUrl)
-                val tracked = if (cleanUrl == entry.sourceUrl) entry else entry.copy(sourceUrl = cleanUrl)
-                val previous = memoryIndex.put(tracked.cacheKey, tracked)
-                if (previous == null) {
-                    incrementLocalPathRef(tracked.localPath)
-                } else if (previous.localPath != tracked.localPath) {
-                    decrementLocalPathRef(previous.localPath)
-                    incrementLocalPathRef(tracked.localPath)
+                // 避免启动异步加载的旧 SQLite 快照复活已删除条目或覆盖更新的内存状态
+                if (entry.cacheKey in removedBeforeIndexLoad || memoryIndex.containsKey(entry.cacheKey)) {
+                    continue
                 }
-                if (previous != null && (previous.roomId != tracked.roomId || previous.messageId != tracked.messageId)) {
-                    unindexEntryByMessage(previous)
-                }
-                indexEntryByMessage(tracked)
-                if (previous != null && previous.sourceUrl != cleanUrl) {
-                    if (previous.sourceUrl.isNotBlank()) {
-                        urlToCacheKey.remove(previous.sourceUrl, tracked.cacheKey)
-                    }
-                    unindexEntryByIdentity(previous)
-                }
-                recordUrlMapping(cleanUrl, tracked.cacheKey)
-                indexEntryByIdentity(tracked)
+                trackMemoryEntryUnlocked(entry)
             }
             val probes = store.listAllMediaProbes()
             for (probe in probes) {
@@ -380,11 +365,12 @@ class MediaCacheManager(
                     probeCache.putIfAbsent(probe.identity, probe)
                 }
             }
+            removedBeforeIndexLoad.clear()
             indexLoaded = true
         }
     }
 
-    private fun trackMemoryEntry(entry: MediaCacheEntry) {
+    private fun trackMemoryEntryUnlocked(entry: MediaCacheEntry): MediaCacheEntry {
         val cleanUrl = sanitizeSourceUrl(entry.sourceUrl)
         val tracked = if (cleanUrl == entry.sourceUrl) entry else entry.copy(sourceUrl = cleanUrl)
         val previous = memoryIndex.put(tracked.cacheKey, tracked)
@@ -406,6 +392,23 @@ class MediaCacheManager(
         }
         recordUrlMapping(cleanUrl, tracked.cacheKey)
         indexEntryByIdentity(tracked)
+        return tracked
+    }
+
+    private fun trackMemoryEntry(entry: MediaCacheEntry) {
+        val tracked = if (!indexLoaded) {
+            synchronized(indexLoadLock) {
+                if (!indexLoaded) {
+                    removedBeforeIndexLoad.remove(entry.cacheKey)
+                    trackMemoryEntryUnlocked(entry)
+                } else {
+                    null
+                }
+            }
+        } else {
+            null
+        } ?: trackMemoryEntryUnlocked(entry)
+        val cleanUrl = tracked.sourceUrl
         if (!tracked.cacheKey.endsWith(":thumb720") && !tracked.cacheKey.endsWith(":vposter")) {
             val identity = stableIdentityForUrl(cleanUrl)
             if (identity.isNotEmpty() && isHashIndexedImageCategory(tracked.category)) {
@@ -434,7 +437,7 @@ class MediaCacheManager(
         }
     }
 
-    private fun untrackMemoryEntry(cacheKey: String) {
+    private fun untrackMemoryEntryUnlocked(cacheKey: String) {
         val removed = memoryIndex.remove(cacheKey)
         pendingTouchUpdates.remove(cacheKey)
         if (removed != null) {
@@ -445,6 +448,19 @@ class MediaCacheManager(
             }
             unindexEntryByIdentity(removed)
         }
+    }
+
+    private fun untrackMemoryEntry(cacheKey: String) {
+        if (!indexLoaded) {
+            synchronized(indexLoadLock) {
+                if (!indexLoaded) {
+                    removedBeforeIndexLoad.add(cacheKey)
+                    untrackMemoryEntryUnlocked(cacheKey)
+                    return
+                }
+            }
+        }
+        untrackMemoryEntryUnlocked(cacheKey)
     }
 
     fun resolveLocalFile(localPath: String): File = File(mediaRootDir, localPath)
@@ -2594,6 +2610,7 @@ class MediaCacheManager(
             localPathRefCounts.clear()
             verifiedFilePaths.clear()
             pendingTouchUpdates.clear()
+            removedBeforeIndexLoad.clear()
             store.clearAllMediaEntries()
             indexLoaded = true
         }

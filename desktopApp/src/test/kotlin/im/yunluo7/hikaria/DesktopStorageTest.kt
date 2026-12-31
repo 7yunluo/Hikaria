@@ -921,4 +921,34 @@ class DesktopStorageTest {
             store.close()
         }
     }
+
+    @Test
+    fun aliasCachedEntryDuringStartupIndexLoadDoesNotResurrectPendingKey() {
+        val payload = byteArrayOf(1, 2, 3, 4, 5)
+        repeat(30) { i ->
+            val iterRoot = File(tempFolder.root, "startup-race-$i")
+            val store = LocalCacheStore(File(iterRoot, "data/hikaria_cache.db"))
+            val manager = MediaCacheManager(File(iterRoot, "cache"), store)
+            try {
+                val pendingKey = "pending_img:pending-race-$i"
+                val realKey = "msg:-10001:srv-race-$i:ord_0"
+                val file = manager.putBytes(
+                    cacheKey = pendingKey,
+                    roomId = -10001L,
+                    messageId = "pending-race-$i",
+                    category = MediaCacheCategory.PHOTOS,
+                    bytes = payload,
+                    suggestedName = null,
+                    mimeType = "image/jpeg",
+                )
+                assertNotNull(file)
+                assertTrue(manager.aliasCachedEntry(pendingKey, realKey, -10001L, "srv-race-$i", "https://example.com/race-$i.jpg"))
+                assertNull("Iteration $i resurrected pending key", manager.getCachedFile(pendingKey, touchAccess = false))
+                assertEquals(file!!.absolutePath, manager.getCachedFile(realKey, touchAccess = false)?.absolutePath)
+            } finally {
+                manager.close()
+                store.close()
+            }
+        }
+    }
 }
