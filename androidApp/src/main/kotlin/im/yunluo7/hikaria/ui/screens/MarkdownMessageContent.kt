@@ -6,6 +6,7 @@ package im.yunluo7.hikaria.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.util.LruCache
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,17 +15,17 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -44,23 +45,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
@@ -71,8 +85,12 @@ import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.MarkdownBlock
+import im.yunluo7.hikaria.protocol.MarkdownCodeHighlighter
+import im.yunluo7.hikaria.protocol.MarkdownCodeTokenKind
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.protocol.MarkdownInline
+import im.yunluo7.hikaria.protocol.MarkdownTableAlignment
+import im.yunluo7.hikaria.protocol.MarkdownTableLayoutMath
 import im.yunluo7.hikaria.protocol.MarkdownTexNode
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -90,10 +108,13 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.util.Locale
 
 private val MarkdownImageShape = RoundedCornerShape(8.dp)
-private val MarkdownCodeShape = RoundedCornerShape(8.dp)
+private val MarkdownCodeShape = RoundedCornerShape(10.dp)
 private val MarkdownPillShape = RoundedCornerShape(6.dp)
-private val MarkdownTableShape = RoundedCornerShape(8.dp)
-private val MarkdownQuoteBarShape = RoundedCornerShape(2.dp)
+private val MarkdownTableShape = RoundedCornerShape(10.dp)
+private val MarkdownQuoteShape = RoundedCornerShape(topStart = 3.dp, bottomStart = 3.dp, topEnd = 8.dp, bottomEnd = 8.dp)
+private val MarkdownCheckboxShape = RoundedCornerShape(4.dp)
+
+private const val INLINE_CODE_ANNOTATION_TAG = "md_inline_code"
 
 private val MarkdownBoldStyle = SpanStyle(fontWeight = FontWeight.Bold)
 private val MarkdownBoldUnderlineStyle = SpanStyle(
@@ -196,32 +217,38 @@ private fun MarkdownBlockColumn(
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        blocks.forEach { block ->
+        blocks.forEachIndexed { blockIdx, block ->
             when (block) {
                 is MarkdownBlock.Spacer -> {
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                 }
 
                 is MarkdownBlock.HorizontalRule -> {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 3.dp)
-                            .height(1.dp)
-                            .background(textColor.copy(alpha = 0.18f)),
+                            .padding(vertical = 5.dp)
+                            .height(0.85.dp)
+                            .background(textColor.copy(alpha = 0.16f)),
                     )
                 }
 
                 is MarkdownBlock.Heading -> {
                     val scale = when (block.level) {
-                        1 -> 1.32f
-                        2 -> 1.18f
-                        else -> 1.08f
+                        1 -> 1.34f
+                        2 -> 1.20f
+                        3 -> 1.10f
+                        else -> 1.03f
                     }
                     val fontSize = (baseFontSizeSp * scale).sp
-                    val lineHeight = (baseFontSizeSp * scale * 1.32f).sp
+                    val lineHeight = (baseFontSizeSp * scale * 1.36f).sp
+                    val topPad = when {
+                        blockIdx == 0 -> 0.dp
+                        block.level <= 2 -> 6.dp
+                        else -> 4.dp
+                    }
                     val annotated = remember(block.inlines, textColor, linkColor, baseFontSizeSp, previewMode) {
                         buildInlineAnnotatedString(
                             lines = listOf(block.inlines),
@@ -233,19 +260,34 @@ private fun MarkdownBlockColumn(
                         )
                     }
                     val appFontFamily = LocalAppFontFamily.current
-                    val headingStyle = remember(textColor, fontSize, lineHeight, appFontFamily) {
+                    val headingWeight = if (block.level <= 2) FontWeight.Bold else FontWeight.SemiBold
+                    val headingStyle = remember(textColor, fontSize, lineHeight, headingWeight, appFontFamily) {
                         TextStyle(
                             color = textColor,
                             fontSize = fontSize,
                             lineHeight = lineHeight,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = headingWeight,
                             fontFamily = appFontFamily,
                         )
                     }
-                    BasicText(
-                        text = annotated,
-                        style = headingStyle,
-                    )
+                    Column(
+                        modifier = Modifier.padding(top = topPad),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        MarkdownRichText(
+                            text = annotated,
+                            style = headingStyle,
+                            textColor = textColor,
+                        )
+                        if (block.level == 1) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.75.dp)
+                                    .background(textColor.copy(alpha = 0.13f)),
+                            )
+                        }
+                    }
                 }
 
                 is MarkdownBlock.Paragraph -> {
@@ -262,18 +304,21 @@ private fun MarkdownBlockColumn(
                 }
 
                 is MarkdownBlock.BlockQuote -> {
-                    Row(
+                    val quoteBarColor = linkColor.copy(alpha = 0.55f)
+                    val quoteBgColor = textColor.copy(alpha = 0.045f)
+                    Box(
                         modifier = Modifier
-                            .height(IntrinsicSize.Min),
+                            .clip(MarkdownQuoteShape)
+                            .background(quoteBgColor)
+                            .drawBehind {
+                                drawRect(
+                                    color = quoteBarColor,
+                                    topLeft = Offset.Zero,
+                                    size = Size(3.dp.toPx(), size.height),
+                                )
+                            }
+                            .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .clip(MarkdownQuoteBarShape)
-                                .background(textColor.copy(alpha = 0.28f)),
-                        )
-                        Spacer(modifier = Modifier.width(9.dp))
                         MarkdownBlockColumn(
                             blocks = block.blocks,
                             textColor = textColor.copy(alpha = 0.88f),
@@ -283,7 +328,6 @@ private fun MarkdownBlockColumn(
                             onLinkClick = onLinkClick,
                             onImageClick = onImageClick,
                             onLongClick = onLongClick,
-                            modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                 }
@@ -350,7 +394,7 @@ private fun MarkdownParagraphBlock(
     onLongClick: () -> Unit,
 ) {
     val parts = remember(lines) { splitParagraphParts(lines) }
-    val lineHeightSp = baseFontSizeSp * 1.42f
+    val lineHeightSp = baseFontSizeSp * 1.48f
     val appFontFamily = LocalAppFontFamily.current
     val paragraphStyle = remember(textColor, baseFontSizeSp, lineHeightSp, appFontFamily) {
         TextStyle(
@@ -388,9 +432,10 @@ private fun MarkdownParagraphBlock(
                             onLinkClick = linkClickForwarder,
                         )
                     }
-                    BasicText(
+                    MarkdownRichText(
                         text = annotated,
                         style = paragraphStyle,
+                        textColor = textColor,
                     )
                 }
             }
@@ -576,30 +621,73 @@ private fun MarkdownBulletListBlock(
     onLinkClick: (String) -> Unit,
     onImageClick: (url: String, alt: String) -> Unit,
     onLongClick: () -> Unit,
+    depth: Int = 0,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    val unorderedBullet = when (depth) {
+        0 -> "•"
+        1 -> "◦"
+        else -> "▪"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         list.items.forEachIndexed { idx, item ->
-            val marker = if (list.ordered) "${list.startNumber + idx}." else "•"
             Row(
                 verticalAlignment = Alignment.Top,
             ) {
-                Text(
-                    text = marker,
-                    fontSize = baseFontSizeSp.sp,
-                    lineHeight = (baseFontSizeSp * 1.42f).sp,
-                    fontWeight = FontWeight.Medium,
-                    color = textColor.copy(alpha = 0.78f),
-                    modifier = Modifier.widthIn(min = 18.dp),
-                )
-                Spacer(modifier = Modifier.width(4.dp))
+                if (item.checked != null) {
+                    val checked = item.checked == true
+                    val boxTopPad = ((baseFontSizeSp * 1.48f - 14f) / 2f).coerceAtLeast(2f).dp
+                    Box(
+                        modifier = Modifier
+                            .padding(top = boxTopPad, end = 7.dp)
+                            .size(14.dp)
+                            .clip(MarkdownCheckboxShape)
+                            .background(if (checked) linkColor.copy(alpha = 0.85f) else Color.Transparent)
+                            .border(
+                                width = 1.1.dp,
+                                color = if (checked) linkColor else textColor.copy(alpha = 0.42f),
+                                shape = MarkdownCheckboxShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (checked) {
+                            Canvas(modifier = Modifier.size(9.dp)) {
+                                val path = Path().apply {
+                                    moveTo(size.width * 0.14f, size.height * 0.52f)
+                                    lineTo(size.width * 0.42f, size.height * 0.78f)
+                                    lineTo(size.width * 0.88f, size.height * 0.24f)
+                                }
+                                drawPath(
+                                    path = path,
+                                    color = Color.White,
+                                    style = Stroke(
+                                        width = 1.6.dp.toPx(),
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val marker = if (list.ordered) "${list.startNumber + idx}." else unorderedBullet
+                    Text(
+                        text = marker,
+                        fontSize = baseFontSizeSp.sp,
+                        lineHeight = (baseFontSizeSp * 1.48f).sp,
+                        fontWeight = if (list.ordered) FontWeight.Medium else FontWeight.SemiBold,
+                        color = textColor.copy(alpha = 0.72f),
+                        modifier = Modifier.widthIn(min = if (list.ordered) 20.dp else 14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
                 Column(
                     modifier = Modifier.weight(1f, fill = false),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (item.lines.isNotEmpty()) {
                         MarkdownParagraphBlock(
                             lines = item.lines,
-                            textColor = textColor,
+                            textColor = if (item.checked == true) textColor.copy(alpha = 0.72f) else textColor,
                             linkColor = linkColor,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
@@ -618,6 +706,7 @@ private fun MarkdownBulletListBlock(
                             onLinkClick = onLinkClick,
                             onImageClick = onImageClick,
                             onLongClick = onLongClick,
+                            depth = depth + 1,
                         )
                     }
                 }
@@ -636,30 +725,45 @@ private fun MarkdownCodeBlock(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var copied by remember(block.code) { mutableStateOf(false) }
+    val isDarkSurface = textColor.luminance() > 0.5f
+    val borderColor = textColor.copy(alpha = 0.14f)
+    val headerBg = textColor.copy(alpha = if (isDarkSurface) 0.075f else 0.06f)
+    val bodyBg = if (isDarkSurface) Color.Black.copy(alpha = 0.22f) else textColor.copy(alpha = 0.035f)
+    val highlightedCode = remember(block.code, block.language, isDarkSurface) {
+        buildHighlightedCodeAnnotatedString(
+            code = block.code,
+            language = block.language,
+            isDarkSurface = isDarkSurface,
+        )
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(MarkdownCodeShape)
-            .background(textColor.copy(alpha = 0.08f))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .background(bodyBg)
+            .border(0.8.dp, borderColor, MarkdownCodeShape),
     ) {
         DisableSelection {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerBg)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = block.language.ifBlank { "code" },
+                    text = block.language.ifBlank { "text" },
                     fontSize = 11.sp,
-                    color = textColor.copy(alpha = 0.6f),
+                    fontWeight = FontWeight.Medium,
+                    color = textColor.copy(alpha = 0.68f),
                     fontFamily = FontFamily.Monospace,
                 )
                 Box(
                     modifier = Modifier
                         .clip(MarkdownPillShape)
-                        .background(textColor.copy(alpha = 0.10f))
+                        .background(textColor.copy(alpha = 0.09f))
                         .clickable(enabled = !previewMode) {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
                             clipboard?.setPrimaryClip(ClipData.newPlainText("code", block.code))
@@ -669,34 +773,40 @@ private fun MarkdownCodeBlock(
                                 copied = false
                             }
                         }
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                        .padding(horizontal = 9.dp, vertical = 2.5.dp),
                 ) {
                     Text(
                         text = if (copied) "已复制" else "复制",
                         fontSize = 11.sp,
-                        color = textColor.copy(alpha = 0.85f),
+                        color = textColor.copy(alpha = 0.88f),
                     )
                 }
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(borderColor),
+        )
         val codeScrollState = rememberScrollState()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScrollbar(codeScrollState, compact = true)
-                .horizontalScroll(codeScrollState),
+                .horizontalScroll(codeScrollState)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
         ) {
             val codeTextStyle = remember(textColor, baseFontSizeSp) {
                 TextStyle(
                     color = textColor,
                     fontFamily = FontFamily.Monospace,
                     fontSize = (baseFontSizeSp * 0.86f).sp,
-                    lineHeight = (baseFontSizeSp * 1.24f).sp,
+                    lineHeight = (baseFontSizeSp * 1.32f).sp,
                 )
             }
             BasicText(
-                text = block.code,
+                text = highlightedCode,
                 style = codeTextStyle,
             )
         }
@@ -768,6 +878,13 @@ private fun MarkdownDisplayMathBlock(
     }
 }
 
+private class TableGridGeometry {
+    var colWidths: IntArray = IntArray(0)
+    var rowHeights: IntArray = IntArray(0)
+    var dividerPx: Int = 1
+    var headerDividerPx: Int = 1
+}
+
 @Composable
 private fun MarkdownTableBlock(
     table: MarkdownBlock.Table,
@@ -777,101 +894,342 @@ private fun MarkdownTableBlock(
     previewMode: Boolean,
     onLinkClick: (String) -> Unit,
 ) {
+    val columnCount = table.headers.size
+    if (columnCount <= 0) return
+
+    val isDarkSurface = textColor.luminance() > 0.5f
     val borderColor = textColor.copy(alpha = 0.18f)
-    val headerBg = textColor.copy(alpha = 0.08f)
-    val cellFontSize = (baseFontSizeSp * 0.9f).sp
-    val cellLineHeight = (baseFontSizeSp * 1.3f).sp
+    val headerDividerColor = textColor.copy(alpha = 0.20f)
+    val rowDividerColor = textColor.copy(alpha = 0.11f)
+    val colDividerColor = textColor.copy(alpha = 0.10f)
+    val surfaceBg = textColor.copy(alpha = if (isDarkSurface) 0.03f else 0.02f)
+    val headerBg = textColor.copy(alpha = if (isDarkSurface) 0.095f else 0.075f)
+    val zebraBg = textColor.copy(alpha = if (isDarkSurface) 0.032f else 0.025f)
+    val cellFontSizeSp = baseFontSizeSp * 0.92f
+    val cellFontSize = cellFontSizeSp.sp
+    val cellLineHeight = (cellFontSizeSp * 1.42f).sp
     val appFontFamily = LocalAppFontFamily.current
-    val headerCellStyle = remember(textColor, cellFontSize, cellLineHeight, appFontFamily) {
-        TextStyle(
-            color = textColor,
-            fontSize = cellFontSize,
-            lineHeight = cellLineHeight,
-            fontWeight = FontWeight.SemiBold,
-            fontFamily = appFontFamily,
-        )
-    }
-    val bodyCellStyle = remember(textColor, cellFontSize, cellLineHeight, appFontFamily) {
-        TextStyle(
-            color = textColor,
-            fontSize = cellFontSize,
-            lineHeight = cellLineHeight,
-            fontFamily = appFontFamily,
-        )
-    }
 
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
     val tableScrollState = rememberScrollState()
-    Box(
-        modifier = Modifier
-            .horizontalScrollbar(tableScrollState, compact = true)
-            .horizontalScroll(tableScrollState),
-    ) {
-        Column(
+    val density = LocalDensity.current
+    val dividerPx = with(density) { 0.75.dp.roundToPx().coerceAtLeast(1) }
+    val headerDividerPx = with(density) { 1.dp.roundToPx().coerceAtLeast(1) }
+    val borderStrokePx = with(density) { 0.85.dp.roundToPx().coerceAtLeast(1) }
+    val minColPx = with(density) { 48.dp.roundToPx() }
+    val softMinColPx = with(density) { 88.dp.roundToPx() }
+    val maxScrollColPx = with(density) { 260.dp.roundToPx() }
+    val geometry = remember { TableGridGeometry() }
+
+    val allRows = remember(table.headers, table.rows) {
+        buildList(table.rows.size + 1) {
+            add(table.headers)
+            addAll(table.rows)
+        }
+    }
+    val rowCount = allRows.size
+
+    BoxWithConstraints {
+        val availableTotalPx = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            with(density) { 320.dp.roundToPx() }
+        }
+        val availableInnerPx = (availableTotalPx - dividerPx * (columnCount - 1) - borderStrokePx * 2)
+            .coerceAtLeast(minColPx)
+
+        Box(
             modifier = Modifier
-                .clip(MarkdownTableShape)
-                .border(0.75.dp, borderColor, MarkdownTableShape),
+                .horizontalScrollbar(tableScrollState, compact = true)
+                .horizontalScroll(tableScrollState),
         ) {
-            Row(modifier = Modifier.background(headerBg)) {
-                table.headers.forEachIndexed { colIdx, cell ->
-                    if (colIdx > 0) {
-                        Box(
-                            modifier = Modifier
-                                .width(0.75.dp)
-                                .height(IntrinsicSize.Min)
-                                .background(borderColor),
+            Layout(
+                modifier = Modifier
+                    .clip(MarkdownTableShape)
+                    .background(surfaceBg)
+                    .drawBehind {
+                        val cols = geometry.colWidths
+                        val rows = geometry.rowHeights
+                        if (cols.isEmpty() || rows.isEmpty()) return@drawBehind
+                        val divPx = geometry.dividerPx.toFloat()
+                        val headDivPx = geometry.headerDividerPx.toFloat()
+
+                        val headerH = rows[0].toFloat()
+                        drawRect(
+                            color = headerBg,
+                            topLeft = Offset.Zero,
+                            size = Size(size.width, headerH),
+                        )
+
+                        var y = headerH
+                        for (r in 1 until rows.size) {
+                            val hDiv = if (r == 1) headDivPx else divPx
+                            drawRect(
+                                color = if (r == 1) headerDividerColor else rowDividerColor,
+                                topLeft = Offset(0f, y),
+                                size = Size(size.width, hDiv),
+                            )
+                            y += hDiv
+                            val rowH = rows[r].toFloat()
+                            if (r % 2 == 0) {
+                                drawRect(
+                                    color = zebraBg,
+                                    topLeft = Offset(0f, y),
+                                    size = Size(size.width, rowH),
+                                )
+                            }
+                            y += rowH
+                        }
+
+                        var x = 0f
+                        for (c in 0 until cols.size - 1) {
+                            x += cols[c].toFloat()
+                            drawRect(
+                                color = colDividerColor,
+                                topLeft = Offset(x, 0f),
+                                size = Size(divPx, size.height),
+                            )
+                            x += divPx
+                        }
+                    }
+                    .border(0.85.dp, borderColor, MarkdownTableShape),
+                content = {
+                    allRows.forEachIndexed { rowIdx, rowCells ->
+                        val isHeader = rowIdx == 0
+                        for (colIdx in 0 until columnCount) {
+                            val cell = rowCells.getOrNull(colIdx).orEmpty()
+                            val align = table.alignments.getOrNull(colIdx) ?: MarkdownTableAlignment.LEFT
+                            val boxAlign = when (align) {
+                                MarkdownTableAlignment.CENTER -> Alignment.Center
+                                MarkdownTableAlignment.RIGHT -> Alignment.CenterEnd
+                                MarkdownTableAlignment.LEFT -> Alignment.CenterStart
+                            }
+                            val textAlign = when (align) {
+                                MarkdownTableAlignment.CENTER -> TextAlign.Center
+                                MarkdownTableAlignment.RIGHT -> TextAlign.End
+                                MarkdownTableAlignment.LEFT -> TextAlign.Start
+                            }
+                            val annotated = remember(cell, textColor, linkColor, cellFontSizeSp, previewMode) {
+                                buildInlineAnnotatedString(
+                                    lines = listOf(cell),
+                                    textColor = textColor,
+                                    linkColor = linkColor,
+                                    baseFontSizeSp = cellFontSizeSp,
+                                    previewMode = previewMode,
+                                    onLinkClick = linkClickForwarder,
+                                )
+                            }
+                            val cellStyle = remember(textColor, cellFontSize, cellLineHeight, isHeader, textAlign, appFontFamily) {
+                                TextStyle(
+                                    color = textColor,
+                                    fontSize = cellFontSize,
+                                    lineHeight = cellLineHeight,
+                                    fontWeight = if (isHeader) FontWeight.SemiBold else FontWeight.Normal,
+                                    textAlign = textAlign,
+                                    fontFamily = appFontFamily,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier.padding(
+                                    horizontal = 10.dp,
+                                    vertical = if (isHeader) 8.dp else 7.dp,
+                                ),
+                                contentAlignment = boxAlign,
+                            ) {
+                                MarkdownRichText(
+                                    text = annotated,
+                                    style = cellStyle,
+                                    textColor = textColor,
+                                )
+                            }
+                        }
+                    }
+                },
+            ) { measurables, _ ->
+                val naturalColW = IntArray(columnCount)
+                for (r in 0 until rowCount) {
+                    for (c in 0 until columnCount) {
+                        val idx = r * columnCount + c
+                        val w = measurables[idx].maxIntrinsicWidth(Constraints.Infinity) + 4
+                        if (w > naturalColW[c]) naturalColW[c] = w
+                    }
+                }
+
+                val colWidths = MarkdownTableLayoutMath.computeColumnWidths(
+                    naturalWidthsPx = naturalColW,
+                    availableInnerWidthPx = availableInnerPx,
+                    minColumnWidthPx = minColPx,
+                    softMinColumnWidthPx = softMinColPx,
+                    maxScrollColumnWidthPx = maxScrollColPx,
+                )
+
+                val placeables = Array(rowCount) { r ->
+                    Array(columnCount) { c ->
+                        val colW = colWidths[c].coerceAtLeast(1)
+                        measurables[r * columnCount + c].measure(
+                            Constraints(
+                                minWidth = colW,
+                                maxWidth = colW,
+                                minHeight = 0,
+                                maxHeight = Constraints.Infinity,
+                            ),
                         )
                     }
-                    val annotated = remember(cell, textColor, linkColor, baseFontSizeSp, previewMode) {
-                        buildInlineAnnotatedString(
-                            lines = listOf(cell),
-                            textColor = textColor,
-                            linkColor = linkColor,
-                            baseFontSizeSp = baseFontSizeSp * 0.9f,
-                            previewMode = previewMode,
-                            onLinkClick = linkClickForwarder,
-                        )
+                }
+
+                val rowHeights = IntArray(rowCount) { r ->
+                    var maxH = 0
+                    for (c in 0 until columnCount) {
+                        val h = placeables[r][c].height
+                        if (h > maxH) maxH = h
                     }
-                    BasicText(
-                        text = annotated,
-                        style = headerCellStyle,
-                        modifier = Modifier
-                            .widthIn(min = 64.dp, max = 180.dp)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    maxH
+                }
+
+                val totalW = colWidths.sum() + dividerPx * (columnCount - 1)
+                val totalH = rowHeights.sum() + if (rowCount > 1) {
+                    headerDividerPx + dividerPx * (rowCount - 2)
+                } else {
+                    0
+                }
+
+                geometry.colWidths = colWidths
+                geometry.rowHeights = rowHeights
+                geometry.dividerPx = dividerPx
+                geometry.headerDividerPx = headerDividerPx
+
+                layout(totalW.coerceAtLeast(1), totalH.coerceAtLeast(1)) {
+                    var y = 0
+                    for (r in 0 until rowCount) {
+                        var x = 0
+                        val rowH = rowHeights[r]
+                        for (c in 0 until columnCount) {
+                            val p = placeables[r][c]
+                            val cellY = if (r == 0) y + (rowH - p.height) / 2 else y
+                            p.placeRelative(x, cellY)
+                            x += colWidths[c] + dividerPx
+                        }
+                        y += rowH + if (r == 0) headerDividerPx else dividerPx
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarkdownRichText(
+    text: AnnotatedString,
+    style: TextStyle,
+    textColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val codeRanges = remember(text) {
+        text.getStringAnnotations(INLINE_CODE_ANNOTATION_TAG, 0, text.length)
+    }
+    if (codeRanges.isEmpty()) {
+        BasicText(
+            text = text,
+            style = style,
+            modifier = modifier,
+        )
+        return
+    }
+    val isDarkSurface = textColor.luminance() > 0.5f
+    val pillBg = textColor.copy(alpha = if (isDarkSurface) 0.115f else 0.075f)
+    val pillBorder = textColor.copy(alpha = if (isDarkSurface) 0.15f else 0.11f)
+    var textLayoutResult by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
+
+    BasicText(
+        text = text,
+        style = style,
+        onTextLayout = { textLayoutResult = it },
+        modifier = modifier.drawBehind {
+            val layout = textLayoutResult ?: return@drawBehind
+            val textLen = text.length
+            if (textLen <= 0 || layout.layoutInput.text.length != textLen) return@drawBehind
+            val cornerPx = 4.5.dp.toPx()
+            val strokePx = 0.65.dp.toPx()
+            val vPadPx = 1.dp.toPx()
+            val lineInsetPx = 0.5.dp.toPx()
+            val radius = CornerRadius(cornerPx, cornerPx)
+
+            for (ann in codeRanges) {
+                val start = ann.start.coerceIn(0, textLen - 1)
+                val end = ann.end.coerceIn(start + 1, textLen)
+                val firstLine = layout.getLineForOffset(start)
+                val lastLine = layout.getLineForOffset((end - 1).coerceAtLeast(start))
+                for (line in firstLine..lastLine) {
+                    val segStart = maxOf(start, layout.getLineStart(line))
+                    val segEnd = minOf(end, layout.getLineEnd(line, visibleEnd = true))
+                    if (segEnd <= segStart) continue
+                    var minLeft = Float.POSITIVE_INFINITY
+                    var maxRight = Float.NEGATIVE_INFINITY
+                    var minTop = Float.POSITIVE_INFINITY
+                    var maxBottom = Float.NEGATIVE_INFINITY
+                    for (idx in segStart until segEnd) {
+                        val box = layout.getBoundingBox(idx)
+                        if (box.right > box.left) {
+                            if (box.left < minLeft) minLeft = box.left
+                            if (box.right > maxRight) maxRight = box.right
+                            if (box.top < minTop) minTop = box.top
+                            if (box.bottom > maxBottom) maxBottom = box.bottom
+                        }
+                    }
+                    if (!minLeft.isFinite() || maxRight <= minLeft) continue
+                    val lineTop = layout.getLineTop(line) + lineInsetPx
+                    val lineBottom = layout.getLineBottom(line) - lineInsetPx
+                    val rectTop = (minTop - vPadPx).coerceAtLeast(lineTop)
+                    val rectBottom = (maxBottom + vPadPx).coerceAtMost(lineBottom)
+                    val finalTop = if (rectBottom > rectTop) rectTop else lineTop
+                    val finalBottom = if (rectBottom > rectTop) rectBottom else lineBottom
+                    val pillW = maxRight - minLeft
+                    val pillH = (finalBottom - finalTop).coerceAtLeast(1f)
+                    drawRoundRect(
+                        color = pillBg,
+                        topLeft = Offset(minLeft, finalTop),
+                        size = Size(pillW, pillH),
+                        cornerRadius = radius,
+                    )
+                    drawRoundRect(
+                        color = pillBorder,
+                        topLeft = Offset(minLeft, finalTop),
+                        size = Size(pillW, pillH),
+                        cornerRadius = radius,
+                        style = Stroke(width = strokePx),
                     )
                 }
             }
+        },
+    )
+}
 
-            table.rows.forEach { row ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(0.75.dp)
-                        .background(borderColor),
-                )
-                Row {
-                    row.forEachIndexed { colIdx, cell ->
-                        val annotated = remember(cell, textColor, linkColor, baseFontSizeSp, previewMode) {
-                            buildInlineAnnotatedString(
-                                lines = listOf(cell),
-                                textColor = textColor,
-                                linkColor = linkColor,
-                                baseFontSizeSp = baseFontSizeSp * 0.9f,
-                                previewMode = previewMode,
-                                onLinkClick = linkClickForwarder,
-                            )
-                        }
-                        BasicText(
-                            text = annotated,
-                            style = bodyCellStyle,
-                            modifier = Modifier
-                                .widthIn(min = 64.dp, max = 180.dp)
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                        )
-                    }
-                }
+private fun buildHighlightedCodeAnnotatedString(
+    code: String,
+    language: String,
+    isDarkSurface: Boolean,
+): AnnotatedString {
+    val tokens = MarkdownCodeHighlighter.tokenize(code, language)
+    if (tokens.isEmpty()) return AnnotatedString(code)
+    val keywordColor = if (isDarkSurface) Color(0xFF7DD3FC) else Color(0xFF2563EB)
+    val stringColor = if (isDarkSurface) Color(0xFF86EFAC) else Color(0xFF15803D)
+    val commentColor = if (isDarkSurface) Color(0xFF94A3B8) else Color(0xFF64748B)
+    val numberColor = if (isDarkSurface) Color(0xFFFCD34D) else Color(0xFFB45309)
+    val typeColor = if (isDarkSurface) Color(0xFFC4B5FD) else Color(0xFF7C3AED)
+    val propertyColor = if (isDarkSurface) Color(0xFF67E8F9) else Color(0xFF0F766E)
+    return buildAnnotatedString {
+        append(code)
+        for (token in tokens) {
+            val style = when (token.kind) {
+                MarkdownCodeTokenKind.KEYWORD -> SpanStyle(color = keywordColor, fontWeight = FontWeight.Medium)
+                MarkdownCodeTokenKind.STRING -> SpanStyle(color = stringColor)
+                MarkdownCodeTokenKind.COMMENT -> SpanStyle(color = commentColor, fontStyle = FontStyle.Italic)
+                MarkdownCodeTokenKind.NUMBER -> SpanStyle(color = numberColor)
+                MarkdownCodeTokenKind.TYPE_OR_ANNOTATION -> SpanStyle(color = typeColor)
+                MarkdownCodeTokenKind.PROPERTY -> SpanStyle(color = propertyColor)
             }
+            addStyle(style, token.start, token.end)
         }
     }
 }
@@ -884,8 +1242,12 @@ private class InlineStyleCache(
     val codeSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
         SpanStyle(
             fontFamily = FontFamily.Monospace,
-            fontSize = (baseFontSizeSp * 0.88f).sp,
-            background = textColor.copy(alpha = 0.10f),
+            fontSize = (baseFontSizeSp * 0.87f).sp,
+        )
+    }
+    val codePadStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
+        SpanStyle(
+            fontSize = (baseFontSizeSp * 0.42f).sp,
         )
     }
     val linkSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
@@ -929,10 +1291,14 @@ private fun AnnotatedString.Builder.appendInlines(
         when (val inline = inlines[i]) {
             is MarkdownInline.Text -> append(inline.text)
 
-            is MarkdownInline.Code -> withStyle(styles.codeSpanStyle) {
-                append(" ")
-                append(inline.code)
-                append(" ")
+            is MarkdownInline.Code -> {
+                if (inline.code.isNotEmpty()) {
+                    val startIdx = length
+                    withStyle(styles.codePadStyle) { append("\u00A0") }
+                    withStyle(styles.codeSpanStyle) { append(inline.code) }
+                    withStyle(styles.codePadStyle) { append("\u00A0") }
+                    addStringAnnotation(INLINE_CODE_ANNOTATION_TAG, "", startIdx, length)
+                }
             }
 
             is MarkdownInline.Bold -> withStyle(MarkdownBoldStyle) {

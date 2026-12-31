@@ -55,13 +55,22 @@ sealed interface MarkdownBlock {
     data class Table(
         val headers: List<List<MarkdownInline>>,
         val rows: List<List<List<MarkdownInline>>>,
+        val alignments: List<MarkdownTableAlignment> = emptyList(),
     ) : MarkdownBlock
+}
+
+@Immutable
+enum class MarkdownTableAlignment {
+    LEFT,
+    CENTER,
+    RIGHT,
 }
 
 @Immutable
 data class MarkdownListItem(
     val lines: List<List<MarkdownInline>>,
     val nestedLists: List<MarkdownBlock.BulletList> = emptyList(),
+    val checked: Boolean? = null,
 )
 
 @Immutable
@@ -137,7 +146,9 @@ object MessageMarkdownParser {
     private val HEADING_REGEX = Regex("""^\s{0,3}(#{1,6})\s+(.+?)\s*$""")
     private val HORIZONTAL_RULE_REGEX = Regex("""^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$""")
     private val LIST_LINE_REGEX = Regex("""^(\s*)([-+*]|\d+\.)\s+(.+)$""")
-    private val TABLE_DELIMITER_REGEX = Regex("""^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*(?::?-{3,}:?\s*\|?)?\s*$""")
+    private val TASK_LIST_PREFIX_REGEX = Regex("""^\[([ xX])]\s+(.+)$""")
+    private val TABLE_DELIMITER_REGEX = Regex("""^\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*(?::?-{1,}:?\s*\|?)?\s*$""")
+    private val TABLE_DELIMITER_CELL_REGEX = Regex("""^:?-{1,}:?$""")
     private val IMAGE_DIMENSIONS_REGEX = Regex("""\s*#(\d+)px(?:\s+#(\d+)px)?\s*$""", RegexOption.IGNORE_CASE)
     private val TEX_COLOR_CMD_REGEX = Regex("""\\(colorbox|textcolor)\b\s*""")
     private val TEX_COMMAND_REGEX = Regex("""\\([a-zA-Z]+|[^a-zA-Z\s])""")
@@ -428,7 +439,12 @@ object MessageMarkdownParser {
     private fun listToPlainText(list: MarkdownBlock.BulletList): String {
         val lines = mutableListOf<String>()
         list.items.forEachIndexed { idx, item ->
-            val prefix = if (list.ordered) "${list.startNumber + idx}. " else "• "
+            val prefix = when {
+                item.checked == true -> "☑ "
+                item.checked == false -> "☐ "
+                list.ordered -> "${list.startNumber + idx}. "
+                else -> "• "
+            }
             val body = item.lines.joinToString(" ") { inlinesToPlainText(it) }.trim()
             if (body.isNotEmpty()) lines.add("$prefix$body")
             item.nestedLists.forEach { nested ->
@@ -614,7 +630,10 @@ object MessageMarkdownParser {
             val current = matchListLine(lines[index]) ?: break
             if (current.indent != first.indent || current.ordered != first.ordered) break
 
-            val itemLines = mutableListOf(parseInlines(current.content))
+            val taskMatch = if (!first.ordered) TASK_LIST_PREFIX_REGEX.matchEntire(current.content) else null
+            val checked = taskMatch?.groupValues?.get(1)?.let { it.equals("x", ignoreCase = true) }
+            val firstLineContent = taskMatch?.groupValues?.get(2) ?: current.content
+            val itemLines = mutableListOf(parseInlines(firstLineContent))
             val nestedLists = mutableListOf<MarkdownBlock.BulletList>()
             index++
 
@@ -636,7 +655,7 @@ object MessageMarkdownParser {
                 index++
             }
 
-            items.add(MarkdownListItem(lines = itemLines, nestedLists = nestedLists))
+            items.add(MarkdownListItem(lines = itemLines, nestedLists = nestedLists, checked = checked))
         }
 
         return MarkdownBlock.BulletList(
@@ -656,10 +675,20 @@ object MessageMarkdownParser {
         val headerCells = splitTableRow(headerLine)
         if (headerCells.isEmpty()) return null
         val delimCells = splitTableRow(delimLine)
-        if (delimCells.isEmpty()) return null
+        if (delimCells.isEmpty() || delimCells.any { !TABLE_DELIMITER_CELL_REGEX.matches(it) }) return null
 
         val columnCount = headerCells.size
         val headers = headerCells.map { parseInlines(it) }
+        val alignments = List(columnCount) { col ->
+            val raw = delimCells.getOrNull(col)?.trim().orEmpty()
+            val leftColon = raw.startsWith(':')
+            val rightColon = raw.endsWith(':')
+            when {
+                leftColon && rightColon -> MarkdownTableAlignment.CENTER
+                rightColon -> MarkdownTableAlignment.RIGHT
+                else -> MarkdownTableAlignment.LEFT
+            }
+        }
         val rows = mutableListOf<List<List<MarkdownInline>>>()
         var index = start + 2
 
@@ -676,7 +705,7 @@ object MessageMarkdownParser {
             index++
         }
 
-        return MarkdownBlock.Table(headers = headers, rows = rows) to index
+        return MarkdownBlock.Table(headers = headers, rows = rows, alignments = alignments) to index
     }
 
     private fun splitTableRow(line: String): List<String> {
@@ -688,14 +717,27 @@ object MessageMarkdownParser {
         val cells = mutableListOf<String>()
         val current = StringBuilder()
         var i = 0
+        var inCodeFenceLen = 0
         while (i < trimmed.length) {
             val ch = trimmed[i]
+            if (ch == '`') {
+                var ticks = 0
+                while (i + ticks < trimmed.length && trimmed[i + ticks] == '`') ticks++
+                if (inCodeFenceLen == 0) {
+                    inCodeFenceLen = ticks
+                } else if (ticks == inCodeFenceLen) {
+                    inCodeFenceLen = 0
+                }
+                repeat(ticks) { current.append('`') }
+                i += ticks
+                continue
+            }
             if (ch == '\\' && i + 1 < trimmed.length && trimmed[i + 1] == '|') {
                 current.append('|')
                 i += 2
                 continue
             }
-            if (ch == '|') {
+            if (ch == '|' && inCodeFenceLen == 0) {
                 cells.add(current.toString().trim())
                 current.clear()
                 i++

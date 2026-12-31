@@ -4,7 +4,11 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.protocol.MarkdownBlock
+import im.yunluo7.hikaria.protocol.MarkdownCodeHighlighter
+import im.yunluo7.hikaria.protocol.MarkdownCodeTokenKind
 import im.yunluo7.hikaria.protocol.MarkdownInline
+import im.yunluo7.hikaria.protocol.MarkdownTableAlignment
+import im.yunluo7.hikaria.protocol.MarkdownTableLayoutMath
 import im.yunluo7.hikaria.protocol.MarkdownTexNode
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
@@ -291,5 +295,103 @@ class MessageMarkdownParserTest {
         // stripMetadataLines fast path when no "](" is present returns identical string
         val plain = "第一行普通消息\n第二行没有链接"
         assertEquals(plain, MessageMarkdownParser.stripMetadataLines(plain))
+    }
+
+    @Test
+    fun parsesTableAlignmentsCodePipesShortDashesAndTaskLists() {
+        val source = """
+            | 项 | 读数 | 数值 |
+            | -- | :---: | ---: |
+            | 管道 | `a | b` | 42 |
+            - [ ] 待办任务
+            - [x] 已完成任务
+        """.trimIndent()
+
+        val blocks = MessageMarkdownParser.parse(source)
+        assertEquals(2, blocks.size)
+
+        val table = blocks[0] as MarkdownBlock.Table
+        assertEquals(
+            listOf(
+                MarkdownTableAlignment.LEFT,
+                MarkdownTableAlignment.CENTER,
+                MarkdownTableAlignment.RIGHT,
+            ),
+            table.alignments,
+        )
+        assertEquals(1, table.rows.size)
+        assertEquals(listOf(MarkdownInline.Code("a | b")), table.rows[0][1])
+        assertEquals(listOf(MarkdownInline.Text("42")), table.rows[0][2])
+
+        val list = blocks[1] as MarkdownBlock.BulletList
+        assertEquals(2, list.items.size)
+        assertEquals(false, list.items[0].checked)
+        assertEquals(true, list.items[1].checked)
+        assertEquals(listOf(MarkdownInline.Text("待办任务")), list.items[0].lines[0])
+        assertTrue(MessageMarkdownParser.toPlainText(source).contains("☑ 已完成任务"))
+        assertTrue(MessageMarkdownParser.toPlainText(source).contains("☐ 待办任务"))
+    }
+
+    @Test
+    fun computesAdaptiveTableColumnWidthsAndCodeHighlightTokens() {
+        // Tiny table stays compact without over-stretching
+        val tiny = MarkdownTableLayoutMath.computeColumnWidths(
+            naturalWidthsPx = intArrayOf(60, 70),
+            availableInnerWidthPx = 640,
+            minColumnWidthPx = 52,
+            softMinColumnWidthPx = 104,
+            maxScrollColumnWidthPx = 360,
+        )
+        assertEquals(60, tiny[0])
+        assertEquals(70, tiny[1])
+
+        // Medium key-value table fills available bubble width while keeping label column compact
+        val cpuTable = MarkdownTableLayoutMath.computeColumnWidths(
+            naturalWidthsPx = intArrayOf(58, 380),
+            availableInnerWidthPx = 640,
+            minColumnWidthPx = 52,
+            softMinColumnWidthPx = 104,
+            maxScrollColumnWidthPx = 360,
+        )
+        assertEquals(640, cpuTable.sum())
+        assertTrue("compact label column should stay narrow", cpuTable[0] < 120)
+        assertTrue("value column should absorb remaining width", cpuTable[1] > 500)
+
+        // Mobile narrow screen fits 2-column table without forcing horizontal scroll
+        val mobile = MarkdownTableLayoutMath.computeColumnWidths(
+            naturalWidthsPx = intArrayOf(56, 380),
+            availableInnerWidthPx = 290,
+            minColumnWidthPx = 48,
+            softMinColumnWidthPx = 88,
+            maxScrollColumnWidthPx = 260,
+        )
+        assertEquals(290, mobile.sum())
+        assertEquals(56, mobile[0])
+        assertEquals(234, mobile[1])
+
+        // Many-column wide table falls back to readable scroll column widths
+        val wideMulti = MarkdownTableLayoutMath.computeColumnWidths(
+            naturalWidthsPx = intArrayOf(120, 140, 150, 160, 170),
+            availableInnerWidthPx = 300,
+            minColumnWidthPx = 48,
+            softMinColumnWidthPx = 88,
+            maxScrollColumnWidthPx = 260,
+        )
+        assertTrue(wideMulti.sum() > 300)
+        assertEquals(120, wideMulti[0])
+
+        // Syntax highlighter classifies keywords, strings, comments, numbers, and JSON keys
+        val ktTokens = MarkdownCodeHighlighter.tokenize("val count = 42 // ok\n@Composable fun Test() = \"hi\"", "kotlin")
+        assertTrue(ktTokens.any { it.kind == MarkdownCodeTokenKind.KEYWORD })
+        assertTrue(ktTokens.any { it.kind == MarkdownCodeTokenKind.NUMBER })
+        assertTrue(ktTokens.any { it.kind == MarkdownCodeTokenKind.COMMENT })
+        assertTrue(ktTokens.any { it.kind == MarkdownCodeTokenKind.TYPE_OR_ANNOTATION })
+        assertTrue(ktTokens.any { it.kind == MarkdownCodeTokenKind.STRING })
+
+        val jsonTokens = MarkdownCodeHighlighter.tokenize("""{"name": "hikaria", "ok": true, "n": 3}""", "json")
+        assertTrue(jsonTokens.any { it.kind == MarkdownCodeTokenKind.PROPERTY })
+        assertTrue(jsonTokens.any { it.kind == MarkdownCodeTokenKind.STRING })
+        assertTrue(jsonTokens.any { it.kind == MarkdownCodeTokenKind.KEYWORD })
+        assertTrue(jsonTokens.any { it.kind == MarkdownCodeTokenKind.NUMBER })
     }
 }
