@@ -4,6 +4,11 @@
 package im.yunluo7.hikaria.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -62,7 +68,6 @@ import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import java.util.Locale
 
@@ -227,7 +232,10 @@ fun WindowScope.DesktopAiAssistantSidePanel(
             }
 
             // 2. 当前模型与对话操作
-            AiSideCard(title = "对话模型", trailing = activeModelProfile?.displayName ?: "未配置") {
+            AiSideCard(
+                title = "对话模型",
+                trailing = activeModelProfile?.let { aiConfig.modelDisplayLabel(it) } ?: "未配置",
+            ) {
                 if (configuredProfiles.isEmpty()) {
                     Text(
                         text = "尚未配置 API 模型，请先前往 AI 设置填写自有密钥与地址。",
@@ -246,16 +254,17 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                         )
                         configuredProfiles.forEach { prof ->
                             AiChoiceTag(
-                                text = prof.displayName,
+                                text = aiConfig.modelDisplayLabel(prof),
                                 selected = profile.preferredModelId == prof.id,
                                 onClick = { store.updateAiAssistantProfile { it.copy(preferredModelId = prof.id) } },
                             )
                         }
                     }
                 }
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     AiSmallActionPill(
                         text = "管理模型与槽位",
@@ -276,44 +285,48 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                         .clip(AiPanelChipShape)
                         .background(liuli.surfaceCardSubtle)
                         .border(1.dp, liuli.hairline, AiPanelChipShape)
-                        .padding(horizontal = 8.dp, vertical = 7.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                        .padding(horizontal = 9.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    Text(
+                        text = "生成中发送消息",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.onGlass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(liuli.surfaceCard)
+                            .border(0.8.dp, liuli.hairline, RoundedCornerShape(8.dp))
+                            .padding(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Text(
-                            text = "生成中发送消息",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = liuli.onGlass,
-                        )
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(liuli.surfaceCard)
-                                .border(0.8.dp, liuli.hairline, CircleShape)
-                                .padding(2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            AiFollowUpMode.entries.forEach { mode ->
-                                val selected = profile.followUpMode == mode
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (selected) liuli.selectedContainer else Color.Transparent)
-                                        .clickable { store.setAiAssistantFollowUpMode(mode) }
-                                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                                ) {
-                                    Text(
-                                        text = mode.label,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (selected) liuli.onSelectedContainer else liuli.onGlassSecondary,
-                                    )
-                                }
+                        AiFollowUpMode.entries.forEach { mode ->
+                            val selected = profile.followUpMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) liuli.selectedContainer else Color.Transparent)
+                                    .clickable { store.setAiAssistantFollowUpMode(mode) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) liuli.onSelectedContainer else liuli.onGlassSecondary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -324,6 +337,7 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                             "工具运行中自动注入引导；输出正文时立即插话改向"
                         },
                         fontSize = 10.sp,
+                        lineHeight = 14.sp,
                         color = liuli.onGlassSecondary,
                     )
                 }
@@ -365,18 +379,23 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                         .clickable { showQuickSummary = !showQuickSummary }
                         .padding(horizontal = 9.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = "✦ 总结指定群聊 / 私聊",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Medium,
                         color = liuli.onGlass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     Text(
                         text = if (showQuickSummary) "收起" else "展开",
                         fontSize = 10.5.sp,
                         color = liuli.brand,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
 
@@ -809,17 +828,22 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                         .clickable { showPrivacyList = !showPrivacyList }
                         .padding(horizontal = 9.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = "隐私排除会话（已排除 ${profile.excludedRoomIds.size} 个）",
                         fontSize = 11.sp,
                         color = liuli.onGlass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                     Text(
                         text = if (showPrivacyList) "收起" else "管理",
                         fontSize = 10.5.sp,
                         color = liuli.brand,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 AnimatedVisibility(visible = showPrivacyList) {
@@ -923,7 +947,7 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
@@ -942,7 +966,7 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                     }
-                                    Switch(
+                                    AiCompactSwitch(
                                         checked = task.enabled,
                                         onCheckedChange = { enabled ->
                                             store.toggleAiBriefingTaskEnabled(task.id, enabled)
@@ -966,9 +990,10 @@ fun WindowScope.DesktopAiAssistantSidePanel(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                Row(
+                                FlowRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     AiChoiceTag(
                                         text = if (isRunning) "生成中…" else "立即生成",
@@ -1053,13 +1078,16 @@ private fun AiSideCard(
                 .fillMaxWidth()
                 .then(if (onHeaderClick != null) Modifier.clickable(onClick = onHeaderClick) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = title,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = liuli.onGlass,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
             if (trailing.isNotBlank()) {
                 Text(
@@ -1067,11 +1095,61 @@ private fun AiSideCard(
                     fontSize = 10.5.sp,
                     color = liuli.brand,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         content()
+    }
+}
+
+@Composable
+internal fun AiCompactSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val trackWidth = 34.dp
+    val trackHeight = 19.dp
+    val thumbSize = 15.dp
+    val trackPadding = 2.dp
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) {
+            liuli.brand
+        } else if (liuli.isDark) {
+            Color(0x38FFFFFF)
+        } else {
+            Color(0x2E0F172A)
+        },
+        animationSpec = tween(durationMillis = 160),
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) trackWidth - thumbSize - trackPadding else trackPadding,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+    )
+    Box(
+        modifier = modifier
+            .width(trackWidth)
+            .height(trackHeight)
+            .clip(CircleShape)
+            .background(trackColor)
+            .border(
+                width = 0.75.dp,
+                color = if (checked) Color.Transparent else liuli.hairline,
+                shape = CircleShape,
+            )
+            .clickable { onCheckedChange(!checked) },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(Color.White),
+        )
     }
 }
 
@@ -1083,17 +1161,21 @@ private fun AiPermissionRow(
 ) {
     val liuli = LocalLiuliPalette.current
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = label,
             fontSize = 11.5.sp,
             color = liuli.onGlass,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Switch(
+        AiCompactSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
         )
@@ -1121,6 +1203,7 @@ private fun AiChoiceTag(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) liuli.onSelectedContainer else liuli.onGlassSecondary,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -1159,6 +1242,7 @@ private fun AiSmallActionPill(
             fontWeight = FontWeight.Medium,
             color = if (accent) Color.White else liuli.onGlass,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis,
         )
     }

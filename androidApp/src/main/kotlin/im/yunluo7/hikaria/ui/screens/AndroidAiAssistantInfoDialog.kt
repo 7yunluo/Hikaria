@@ -183,7 +183,7 @@ fun AndroidAiAssistantInfoDialog(
                                 else -> " · 仅本机"
                             }
                             Text(
-                                text = (activeModel?.displayName ?: "未配置模型") + runtimeStatusLabel,
+                                text = (activeModel?.let { aiConfig.modelDisplayLabel(it) } ?: "未配置模型") + runtimeStatusLabel,
                                 fontSize = 11.sp,
                                 color = MiuixTheme.colorScheme.primary,
                             )
@@ -219,7 +219,7 @@ fun AndroidAiAssistantInfoDialog(
                                     store.updateAiAssistantProfile { it.copy(preferredModelId = "") }
                                 }
                                 configuredProfiles.forEach { prof ->
-                                    AndroidAssistantTag(prof.displayName, profile.preferredModelId == prof.id) {
+                                    AndroidAssistantTag(aiConfig.modelDisplayLabel(prof), profile.preferredModelId == prof.id) {
                                         store.updateAiAssistantProfile { it.copy(preferredModelId = prof.id) }
                                     }
                                 }
@@ -230,47 +230,46 @@ fun AndroidAiAssistantInfoDialog(
                     // 生成中发送消息策略（排队发送 / 插话引导）
                     AndroidAssistantSection("生成中发送消息") {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
-                                text = if (profile.followUpMode == AiFollowUpMode.QUEUE) {
-                                    "当前回复或工具完成后按序发送，不打断任务"
-                                } else {
-                                    "工具执行中自动注入引导；输出正文时立即插话"
-                                },
-                                fontSize = 11.5.sp,
-                                color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
-                                    .padding(2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                AiFollowUpMode.entries.forEach { mode ->
-                                    val selected = profile.followUpMode == mode
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(if (selected) MiuixTheme.colorScheme.primary else Color.Transparent)
-                                            .clickable { store.setAiAssistantFollowUpMode(mode) }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    ) {
-                                        Text(
-                                            text = mode.label,
-                                            fontSize = 11.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = if (selected) Color.White else MiuixTheme.colorScheme.onSurface,
-                                        )
-                                    }
+                            AiFollowUpMode.entries.forEach { mode ->
+                                val selected = profile.followUpMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (selected) MiuixTheme.colorScheme.primary else Color.Transparent)
+                                        .clickable { store.setAiAssistantFollowUpMode(mode) }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) Color.White else MiuixTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
                         }
+                        Text(
+                            text = if (profile.followUpMode == AiFollowUpMode.QUEUE) {
+                                "当前回复或工具完成后按序发送，不打断进行中的任务"
+                            } else {
+                                "工具执行中自动注入引导；输出正文时立即插话改向"
+                            },
+                            fontSize = 11.5.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
                     }
 
                     // 快捷站内能力
@@ -710,10 +709,23 @@ fun AndroidAiAssistantInfoDialog(
                                 .clickable { showPrivacyList = !showPrivacyList }
                                 .padding(horizontal = 12.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("隐私排除会话（已排除 ${profile.excludedRoomIds.size} 个）", fontSize = 12.5.sp, color = MiuixTheme.colorScheme.onSurface)
-                            Text(if (showPrivacyList) "收起" else "管理", fontSize = 12.sp, color = MiuixTheme.colorScheme.primary)
+                            Text(
+                                text = "隐私排除会话（已排除 ${profile.excludedRoomIds.size} 个）",
+                                fontSize = 12.5.sp,
+                                color = MiuixTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = if (showPrivacyList) "收起" else "管理",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                         AnimatedVisibility(visible = showPrivacyList) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

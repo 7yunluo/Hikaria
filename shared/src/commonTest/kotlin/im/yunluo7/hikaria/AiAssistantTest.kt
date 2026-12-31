@@ -24,6 +24,7 @@ import im.yunluo7.hikaria.ai.AiModelConfig
 import im.yunluo7.hikaria.ai.AiModelProfile
 import im.yunluo7.hikaria.ai.AiModelSlot
 import im.yunluo7.hikaria.ai.AiModelSlots
+import im.yunluo7.hikaria.ai.AiProviderConfig
 import im.yunluo7.hikaria.ai.AiToolCall
 import im.yunluo7.hikaria.ai.AiToolDefinition
 import im.yunluo7.hikaria.ai.AiToolParameterSchema
@@ -85,6 +86,88 @@ class AiAssistantTest {
         // 空槽位应自动回退到主力对话模型
         assertEquals("claude-sonnet", roundTrip.resolveModel(AiModelSlot.BRIEFING).model)
         assertEquals("claude-sonnet", roundTrip.defaultModel.model)
+        // v2 平铺模型应自动按端点归并生成对应提供商
+        assertEquals(2, roundTrip.providers.size)
+        assertTrue(roundTrip.profiles.all { it.providerId.isNotEmpty() })
+    }
+
+    @Test
+    fun providerModelSeparationPropagatesCredentialsAndGroupsLegacyV2Profiles() {
+        // 1. 两个遗留 v2 模型共用相同 API 地址和 Key 时，自动归并到同一提供商
+        val legacyV2 = """
+            {
+              "version": 2,
+              "profiles": [
+                {
+                  "id": "m1",
+                  "name": "deepseek-chat",
+                  "apiFormat": "openai_compatible",
+                  "baseUrl": "https://api.deepseek.com/v1/",
+                  "apiKey": "sk-shared",
+                  "model": "deepseek-chat"
+                },
+                {
+                  "id": "m2",
+                  "name": "deepseek-reasoner",
+                  "apiFormat": "openai_compatible",
+                  "baseUrl": "https://api.deepseek.com/v1",
+                  "apiKey": "sk-shared",
+                  "model": "deepseek-reasoner"
+                }
+              ],
+              "slots": { "chatProfileId": "m1", "summaryProfileId": "m2" }
+            }
+        """.trimIndent()
+        val migrated = AiConfigCodec.decodeString(legacyV2)
+        assertEquals(1, migrated.providers.size)
+        assertEquals("DeepSeek", migrated.providers[0].displayName)
+        assertEquals(migrated.providers[0].id, migrated.profiles[0].providerId)
+        assertEquals(migrated.providers[0].id, migrated.profiles[1].providerId)
+
+        // 2. 只改一次提供商的 API Key 与地址，旗下所有模型自动继承更新
+        val updatedProvider = migrated.providers[0].copy(
+            name = "主力中转",
+            baseUrl = "https://relay.example.com/v1",
+            apiKey = "sk-rotated-key",
+        )
+        val propagated = migrated.copy(providers = listOf(updatedProvider)).sanitized()
+        assertEquals("https://relay.example.com/v1", propagated.resolveModel(AiModelSlot.CHAT).baseUrl)
+        assertEquals("sk-rotated-key", propagated.resolveModel(AiModelSlot.CHAT).apiKey)
+        assertEquals("https://relay.example.com/v1", propagated.resolveModel(AiModelSlot.SUMMARY).baseUrl)
+        assertEquals("sk-rotated-key", propagated.resolveModel(AiModelSlot.SUMMARY).apiKey)
+
+        // 3. 仅添加提供商但尚未添加模型时，提供商应完整保留且不伪造幽灵模型
+        val providerOnly = AiConfig(
+            providers = listOf(
+                AiProviderConfig(
+                    id = "p_empty",
+                    name = "OpenRouter",
+                    apiFormat = AiApiFormat.OPENAI_COMPATIBLE,
+                    baseUrl = "https://openrouter.ai/api/v1",
+                    apiKey = "sk-or-123",
+                ),
+            ),
+            profiles = emptyList(),
+        ).sanitized()
+        val roundTrippedEmpty = AiConfigCodec.decodeString(AiConfigCodec.encodeString(providerOnly))
+        assertEquals(1, roundTrippedEmpty.providers.size)
+        assertTrue(roundTrippedEmpty.profiles.isEmpty())
+        assertFalse(roundTrippedEmpty.isConfigured)
+        assertTrue(roundTrippedEmpty.hasAnyConfiguredProvider)
+
+        // 4. 不同提供商存在同名模型时，显示名应自动附带提供商区分
+        val dupNames = AiConfig(
+            providers = listOf(
+                AiProviderConfig("p1", "官方", AiApiFormat.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "k1"),
+                AiProviderConfig("p2", "中转站", AiApiFormat.OPENAI_COMPATIBLE, "https://relay.example.com/v1", "k2"),
+            ),
+            profiles = listOf(
+                AiModelProfile(id = "m_a", name = "gpt-4o", providerId = "p1", model = "gpt-4o"),
+                AiModelProfile(id = "m_b", name = "gpt-4o", providerId = "p2", model = "gpt-4o"),
+            ),
+        ).sanitized()
+        assertEquals("gpt-4o (官方)", dupNames.modelDisplayLabel(dupNames.profiles[0]))
+        assertEquals("gpt-4o (中转站)", dupNames.modelDisplayLabel(dupNames.profiles[1]))
     }
 
     @Test

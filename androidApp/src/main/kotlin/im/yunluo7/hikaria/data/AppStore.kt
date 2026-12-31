@@ -4220,7 +4220,7 @@ class AppStore(
                     )
                 }
                 markRoomRead(id)
-                if (!windowStateFor(id).hasMoreNewer && bridgeClient.isConnected) {
+                if (!AiAssistantIds.isAiAssistantRoom(id) && !windowStateFor(id).hasMoreNewer && bridgeClient.isConnected) {
                     messagesByRoom[id]?.lastOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }?.let { last ->
                         bridgeClient.reportRead(last.id)
                     }
@@ -13489,11 +13489,11 @@ class AppStore(
             bridgeClient.fetchBridgeAiConfig().onSuccess { remoteCfg ->
                 onMain {
                     val localCfg = prefsState.aiConfig.sanitized()
-                    if (remoteCfg.isConfigured) {
+                    if (remoteCfg.isConfigured || remoteCfg.hasAnyConfiguredProvider) {
                         if (remoteCfg != localCfg) {
                             updatePrefs { it.copy(aiConfig = remoteCfg) }
                         }
-                    } else if (localCfg.isConfigured) {
+                    } else if (localCfg.isConfigured || localCfg.hasAnyConfiguredProvider) {
                         ioScope.launch { bridgeClient.saveBridgeAiConfig(localCfg) }
                     }
                 }
@@ -13538,7 +13538,7 @@ class AppStore(
                 toolTraces = state.toolTraces,
                 modelLabel = state.streamingModelLabel.ifBlank { existing?.modelLabel.orEmpty() },
                 createdAt = createdAt,
-                updatedAt = System.currentTimeMillis(),
+                updatedAt = createdAt,
                 isStreaming = true,
             )
             val withoutStale = aiAssistantMessages.filterNot { it.id == streamId || it.isStreaming }
@@ -13546,8 +13546,21 @@ class AppStore(
                 .sortedWith(compareBy<AiAssistantMessage> { it.createdAt }.thenBy { it.id })
             syncVirtualAiAssistantRoomAndMessages()
         } else if (!state.generating && aiAssistantMessages.any { it.isStreaming }) {
-            aiAssistantMessages = aiAssistantMessages.filterNot { it.isStreaming }
+            var hadUnfinalizedNonEmpty = false
+            aiAssistantMessages = aiAssistantMessages.mapNotNull { msg ->
+                if (!msg.isStreaming) {
+                    msg
+                } else if (msg.content.isNotBlank() || msg.toolTraces.isNotEmpty()) {
+                    hadUnfinalizedNonEmpty = true
+                    msg.copy(isStreaming = false)
+                } else {
+                    null
+                }
+            }
             syncVirtualAiAssistantRoomAndMessages()
+            if (hadUnfinalizedNonEmpty) {
+                pullAiAssistantSyncSnapshot()
+            }
         }
     }
 
@@ -13763,8 +13776,8 @@ class AppStore(
             aiAssistantMessages.filterNot { it.deleted }.forEach { byId[it.id] = it }
             remoteMsgs.filterNot { it.deleted }.forEach { remote ->
                 val cur = byId[remote.id]
-                if (cur == null || remote.updatedAt >= cur.updatedAt) {
-                    byId[remote.id] = remote
+                if (cur == null || cur.isStreaming || remote.updatedAt >= cur.updatedAt) {
+                    byId[remote.id] = remote.copy(isStreaming = false)
                 }
             }
             aiAssistantMessages = byId.values.sortedWith(compareBy<AiAssistantMessage> { it.createdAt }.thenBy { it.id })
@@ -13856,11 +13869,11 @@ class AppStore(
                 if (event.message.deleted) {
                     if (idx >= 0) next.removeAt(idx)
                 } else if (idx >= 0) {
-                    if (event.message.updatedAt >= next[idx].updatedAt) {
-                        next[idx] = event.message
+                    if (next[idx].isStreaming || event.message.updatedAt >= next[idx].updatedAt) {
+                        next[idx] = event.message.copy(isStreaming = false)
                     }
                 } else {
-                    next.add(event.message)
+                    next.add(event.message.copy(isStreaming = false))
                 }
                 aiAssistantMessages = next.sortedWith(compareBy<AiAssistantMessage> { it.createdAt }.thenBy { it.id })
                 syncVirtualAiAssistantRoomAndMessages()

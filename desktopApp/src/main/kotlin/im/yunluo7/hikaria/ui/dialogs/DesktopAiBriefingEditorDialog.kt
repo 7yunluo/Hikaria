@@ -46,9 +46,9 @@ import im.yunluo7.hikaria.ai.AiBriefingTask
 import im.yunluo7.hikaria.ai.AiSummaryDetailLevel
 import im.yunluo7.hikaria.ai.DEFAULT_AI_BRIEFING_PRESETS
 import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.ui.components.AiCompactSwitch
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
-import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import java.util.Locale
 
@@ -396,10 +396,15 @@ fun DesktopAiBriefingEditorDialog(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("时段内无新消息时静默跳过", fontSize = 11.5.sp, color = liuli.onGlass)
-                        Switch(checked = skipWhenQuiet, onCheckedChange = { skipWhenQuiet = it })
+                        Text(
+                            text = "时段内无新消息时静默跳过",
+                            fontSize = 11.5.sp,
+                            color = liuli.onGlass,
+                            modifier = Modifier.weight(1f),
+                        )
+                        AiCompactSwitch(checked = skipWhenQuiet, onCheckedChange = { skipWhenQuiet = it })
                     }
                     Text("若错过触发时刻（如电脑休眠），启动后补发容忍：", fontSize = 11.sp, color = liuli.onGlassSecondary)
                     FlowRow(

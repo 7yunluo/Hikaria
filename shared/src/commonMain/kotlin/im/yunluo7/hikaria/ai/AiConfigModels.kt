@@ -89,25 +89,106 @@ data class AiModelConfig(
     )
 }
 
+const val DEFAULT_AI_PROVIDER_ID = "default_provider"
+const val DEFAULT_AI_MODEL_PROFILE_ID = "default"
+
+@Immutable
+data class AiProviderConfig(
+    val id: String = DEFAULT_AI_PROVIDER_ID,
+    val name: String = "",
+    val apiFormat: AiApiFormat = AiApiFormat.OPENAI_COMPATIBLE,
+    val baseUrl: String = "",
+    val apiKey: String = "",
+) {
+    val isConfigured: Boolean
+        get() = AiEndpointPolicy.normalizeBaseUrl(baseUrl) != null
+
+    val hasAnyField: Boolean
+        get() = name.isNotBlank() || baseUrl.isNotBlank() || apiKey.isNotBlank()
+
+    val displayName: String
+        get() = name.trim().ifEmpty { inferAiProviderLabel(baseUrl, apiFormat) }
+
+    fun toModelConfig(model: String = ""): AiModelConfig = AiModelConfig(
+        apiFormat = apiFormat,
+        baseUrl = baseUrl.trim(),
+        apiKey = apiKey.trim(),
+        model = model.trim(),
+    )
+
+    fun sanitized(fallbackId: String = DEFAULT_AI_PROVIDER_ID): AiProviderConfig {
+        val cleanId = id.trim().ifEmpty { fallbackId }
+        val cleanUrl = baseUrl.trim().trimEnd('/')
+        val cleanKey = apiKey.trim()
+        val cleanName = name.trim().ifEmpty { inferAiProviderLabel(cleanUrl, apiFormat) }
+        return AiProviderConfig(
+            id = cleanId,
+            name = cleanName,
+            apiFormat = apiFormat,
+            baseUrl = cleanUrl,
+            apiKey = cleanKey,
+        )
+    }
+}
+
+fun inferAiProviderLabel(
+    rawBaseUrl: String,
+    apiFormat: AiApiFormat = AiApiFormat.OPENAI_COMPATIBLE,
+): String {
+    val normalized = AiEndpointPolicy.normalizeBaseUrl(rawBaseUrl)
+    val host = normalized?.toHttpUrlOrNull()?.host?.lowercase().orEmpty()
+    if (host.isEmpty()) return apiFormat.label
+    return when {
+        host == "api.openai.com" -> "OpenAI"
+        host == "api.anthropic.com" -> "Anthropic"
+        host == "generativelanguage.googleapis.com" -> "Google Gemini"
+        host == "api.deepseek.com" -> "DeepSeek"
+        host == "openrouter.ai" || host.endsWith(".openrouter.ai") -> "OpenRouter"
+        host == "api.siliconflow.cn" || host == "api.siliconflow.com" -> "SiliconFlow"
+        host == "open.bigmodel.cn" -> "智谱 AI"
+        host == "dashscope.aliyuncs.com" -> "阿里云百炼"
+        host == "api.moonshot.cn" || host == "api.moonshot.ai" -> "Moonshot"
+        host == "api.x.ai" -> "xAI"
+        host == "api.groq.com" -> "Groq"
+        BridgeHealthClient.isLocalAddress("http://$host") -> "本地接口"
+        else -> host
+    }
+}
+
 @Immutable
 data class AiModelProfile(
     val id: String,
     val name: String = "",
+    val providerId: String = "",
+    val model: String = "",
     val config: AiModelConfig = AiModelConfig(),
 ) {
+    val effectiveModel: String
+        get() = model.trim().ifEmpty { config.model.trim() }
+
     val isConfigured: Boolean
         get() = config.isConfigured
 
     val displayName: String
-        get() = name.trim().ifEmpty { config.model.trim().ifEmpty { "未命名模型" } }
+        get() = name.trim().ifEmpty { effectiveModel.ifEmpty { "未命名模型" } }
 
-    fun sanitized(fallbackId: String = DEFAULT_AI_MODEL_PROFILE_ID): AiModelProfile {
-        val cleanConfig = config.sanitized()
+    fun sanitized(
+        fallbackId: String = DEFAULT_AI_MODEL_PROFILE_ID,
+        resolvedProvider: AiProviderConfig? = null,
+    ): AiModelProfile {
+        val cleanModel = model.trim().ifEmpty { config.model.trim() }
+        val cleanConfig = if (resolvedProvider != null) {
+            resolvedProvider.toModelConfig(cleanModel)
+        } else {
+            config.copy(model = cleanModel).sanitized()
+        }
         val cleanId = id.trim().ifEmpty { fallbackId }
         val cleanName = name.trim().ifEmpty { cleanConfig.model.ifEmpty { "默认模型" } }
         return AiModelProfile(
             id = cleanId,
             name = cleanName,
+            providerId = resolvedProvider?.id ?: providerId.trim(),
+            model = cleanConfig.model,
             config = cleanConfig,
         )
     }
@@ -142,26 +223,27 @@ data class AiModelSlots(
     )
 }
 
-const val DEFAULT_AI_MODEL_PROFILE_ID = "default"
-
 /**
- * AI 配置容器：支持多模型配置列表与 4 个能力槽位，同时保持 [defaultModel] 字段向后兼容。
- * 所有 API Key 仅存储在客户端本地，绝不同步至远端服务。
+ * AI 配置容器：服务提供商（API 格式 / 地址 / Key）与模型分离管理，支持 4 个能力槽位，
+ * 并保持 [defaultModel] 及 v1/v2 配置结构向后兼容。
  */
 @Immutable
 data class AiConfig(
     val defaultModel: AiModelConfig = AiModelConfig(),
+    val providers: List<AiProviderConfig> = emptyList(),
     val profiles: List<AiModelProfile> = emptyList(),
     val slots: AiModelSlots = AiModelSlots(),
 ) {
     val effectiveProfiles: List<AiModelProfile>
         get() = if (profiles.isNotEmpty()) {
             profiles
-        } else if (defaultModel.hasAnyField) {
+        } else if (providers.isEmpty() && defaultModel.hasAnyField) {
             listOf(
                 AiModelProfile(
                     id = DEFAULT_AI_MODEL_PROFILE_ID,
                     name = defaultModel.model.trim().ifEmpty { "默认模型" },
+                    providerId = DEFAULT_AI_PROVIDER_ID,
+                    model = defaultModel.model.trim(),
                     config = defaultModel,
                 ),
             )
@@ -169,8 +251,32 @@ data class AiConfig(
             emptyList()
         }
 
+    val effectiveProviders: List<AiProviderConfig>
+        get() = if (providers.isNotEmpty()) {
+            providers
+        } else {
+            sanitized().providers
+        }
+
     val isConfigured: Boolean
-        get() = resolveProfile(AiModelSlot.CHAT) != null || defaultModel.isConfigured
+        get() = resolveProfile(AiModelSlot.CHAT) != null || (providers.isEmpty() && profiles.isEmpty() && defaultModel.isConfigured)
+
+    val hasAnyConfiguredProvider: Boolean
+        get() = effectiveProviders.any { it.isConfigured }
+
+    fun providerFor(profile: AiModelProfile): AiProviderConfig? =
+        providers.firstOrNull { it.id == profile.providerId }
+
+    fun profilesForProvider(providerId: String): List<AiModelProfile> =
+        effectiveProfiles.filter { it.providerId == providerId }
+
+    fun modelDisplayLabel(profile: AiModelProfile): String {
+        val base = profile.displayName
+        val sameNameCount = effectiveProfiles.count { it.displayName.equals(base, ignoreCase = true) }
+        if (sameNameCount <= 1) return base
+        val providerName = providerFor(profile)?.displayName.orEmpty()
+        return if (providerName.isNotEmpty()) "$base ($providerName)" else base
+    }
 
     fun resolveProfile(
         slot: AiModelSlot,
@@ -194,10 +300,12 @@ data class AiConfig(
             list.firstOrNull { it.id == chatId && it.isConfigured }?.let { return it }
         }
         list.firstOrNull { it.isConfigured }?.let { return it }
-        if (defaultModel.isConfigured) {
+        if (providers.isEmpty() && profiles.isEmpty() && defaultModel.isConfigured) {
             return AiModelProfile(
                 id = DEFAULT_AI_MODEL_PROFILE_ID,
                 name = defaultModel.model.trim().ifEmpty { "默认模型" },
+                providerId = DEFAULT_AI_PROVIDER_ID,
+                model = defaultModel.model.trim(),
                 config = defaultModel,
             )
         }
@@ -207,24 +315,70 @@ data class AiConfig(
     fun resolveModel(
         slot: AiModelSlot,
         overrideProfileId: String? = null,
-    ): AiModelConfig = resolveProfile(slot, overrideProfileId)?.config ?: defaultModel
+    ): AiModelConfig = resolveProfile(slot, overrideProfileId)?.config
+        ?: if (providers.isEmpty() && profiles.isEmpty()) defaultModel else AiModelConfig()
 
     fun sanitized(): AiConfig {
         val cleanDefault = defaultModel.sanitized()
+
+        // 1. 整理显式提供商列表并建立索引
+        val seenProviderIds = LinkedHashSet<String>()
+        val dedupedProviders = ArrayList<AiProviderConfig>()
+        val providerById = LinkedHashMap<String, AiProviderConfig>()
+        val providerByEndpointKey = LinkedHashMap<Triple<AiApiFormat, String, String>, AiProviderConfig>()
+
+        fun providerEndpointKey(apiFormat: AiApiFormat, baseUrl: String, apiKey: String): Triple<AiApiFormat, String, String> {
+            val normUrl = AiEndpointPolicy.normalizeBaseUrl(baseUrl)?.lowercase() ?: baseUrl.trim().trimEnd('/').lowercase()
+            return Triple(apiFormat, normUrl, apiKey.trim())
+        }
+
+        fun registerProvider(raw: AiProviderConfig, preferredFallbackId: String): AiProviderConfig {
+            val baseId = raw.id.trim().ifEmpty { preferredFallbackId }
+            var uniqueId = baseId
+            var suffix = 2
+            while (!seenProviderIds.add(uniqueId)) {
+                uniqueId = "${baseId}_$suffix"
+                suffix++
+            }
+            val clean = raw.sanitized(fallbackId = uniqueId).copy(id = uniqueId)
+            dedupedProviders.add(clean)
+            providerById[clean.id] = clean
+            if (clean.baseUrl.isNotEmpty() || clean.apiKey.isNotEmpty()) {
+                providerByEndpointKey.putIfAbsent(
+                    providerEndpointKey(clean.apiFormat, clean.baseUrl, clean.apiKey),
+                    clean,
+                )
+            }
+            return clean
+        }
+
+        providers.forEachIndexed { idx, provider ->
+            if (!provider.hasAnyField && providers.size > 1) return@forEachIndexed
+            registerProvider(
+                raw = provider,
+                preferredFallbackId = if (idx == 0) DEFAULT_AI_PROVIDER_ID else "provider_${idx + 1}",
+            )
+        }
+
+        // 2. 收集待整理的模型列表（仅当既无提供商也无模型时才兼容 v1 defaultModel）
         val rawProfiles = if (profiles.isNotEmpty()) {
             profiles
-        } else if (cleanDefault.hasAnyField) {
+        } else if (dedupedProviders.isEmpty() && cleanDefault.hasAnyField) {
             listOf(
                 AiModelProfile(
                     id = DEFAULT_AI_MODEL_PROFILE_ID,
                     name = cleanDefault.model.ifEmpty { "默认模型" },
+                    model = cleanDefault.model,
                     config = cleanDefault,
                 ),
             )
         } else {
             emptyList()
         }
-        val seenIds = LinkedHashSet<String>()
+
+        // 3. 将每个模型绑定到对应提供商并继承其 API 格式 / 地址 / Key；
+        //    对 v1/v2 遗留的平铺模型自动按 (apiFormat, baseUrl, apiKey) 归并到共享提供商。
+        val seenProfileIds = LinkedHashSet<String>()
         val dedupedProfiles = ArrayList<AiModelProfile>(rawProfiles.size)
         rawProfiles.forEachIndexed { idx, profile ->
             val baseId = profile.id.trim().ifEmpty {
@@ -232,12 +386,37 @@ data class AiConfig(
             }
             var uniqueId = baseId
             var suffix = 2
-            while (!seenIds.add(uniqueId)) {
+            while (!seenProfileIds.add(uniqueId)) {
                 uniqueId = "${baseId}_$suffix"
                 suffix++
             }
-            dedupedProfiles.add(profile.sanitized(fallbackId = uniqueId))
+            val directProvider = profile.providerId.trim().takeIf { it.isNotEmpty() }?.let { providerById[it] }
+            val resolvedProvider = directProvider ?: run {
+                val cfg = profile.config.sanitized()
+                if (cfg.baseUrl.isNotEmpty() || cfg.apiKey.isNotEmpty()) {
+                    val key = providerEndpointKey(cfg.apiFormat, cfg.baseUrl, cfg.apiKey)
+                    providerByEndpointKey[key] ?: registerProvider(
+                        raw = AiProviderConfig(
+                            id = if (dedupedProviders.isEmpty()) DEFAULT_AI_PROVIDER_ID else "provider_${dedupedProviders.size + 1}",
+                            name = inferAiProviderLabel(cfg.baseUrl, cfg.apiFormat),
+                            apiFormat = cfg.apiFormat,
+                            baseUrl = cfg.baseUrl,
+                            apiKey = cfg.apiKey,
+                        ),
+                        preferredFallbackId = if (dedupedProviders.isEmpty()) DEFAULT_AI_PROVIDER_ID else "provider_${dedupedProviders.size + 1}",
+                    )
+                } else {
+                    null
+                }
+            }
+            dedupedProfiles.add(
+                profile.sanitized(
+                    fallbackId = uniqueId,
+                    resolvedProvider = resolvedProvider,
+                ),
+            )
         }
+
         val validIds = dedupedProfiles.mapTo(LinkedHashSet()) { it.id }
         var cleanSlots = slots.sanitized(validIds)
         if (cleanSlots.chatProfileId.isEmpty() && dedupedProfiles.isNotEmpty()) {
@@ -247,9 +426,10 @@ data class AiConfig(
         val syncedDefault = dedupedProfiles.firstOrNull { it.id == cleanSlots.chatProfileId }?.config
             ?: dedupedProfiles.firstOrNull { it.isConfigured }?.config
             ?: dedupedProfiles.firstOrNull()?.config
-            ?: cleanDefault
+            ?: AiModelConfig()
         return AiConfig(
             defaultModel = syncedDefault,
+            providers = dedupedProviders,
             profiles = dedupedProfiles,
             slots = cleanSlots,
         )
@@ -410,17 +590,20 @@ object AiEndpointPolicy {
 }
 
 object AiConfigCodec {
-    private const val CURRENT_VERSION = 2
+    private const val CURRENT_VERSION = 3
     private const val KEY_VERSION = "version"
     private const val KEY_DEFAULT_MODEL = "defaultModel"
+    private const val KEY_PROVIDERS = "providers"
     private const val KEY_PROFILES = "profiles"
     private const val KEY_SLOTS = "slots"
     private const val KEY_ID = "id"
     private const val KEY_NAME = "name"
+    private const val KEY_PROVIDER_ID = "providerId"
     private const val KEY_API_FORMAT = "apiFormat"
     private const val KEY_BASE_URL = "baseUrl"
     private const val KEY_API_KEY = "apiKey"
     private const val KEY_MODEL = "model"
+    private const val KEY_CONFIG = "config"
     private const val KEY_SLOT_CHAT = "chatProfileId"
     private const val KEY_SLOT_SUMMARY = "summaryProfileId"
     private const val KEY_SLOT_SEARCH = "searchProfileId"
@@ -432,6 +615,22 @@ object AiConfigCodec {
             put(KEY_VERSION, CURRENT_VERSION)
             put(KEY_DEFAULT_MODEL, encodeModelConfig(clean.defaultModel))
             put(
+                KEY_PROVIDERS,
+                JSONArray().apply {
+                    clean.providers.forEach { provider ->
+                        put(
+                            JSONObject().apply {
+                                put(KEY_ID, provider.id)
+                                put(KEY_NAME, provider.name)
+                                put(KEY_API_FORMAT, provider.apiFormat.id)
+                                put(KEY_BASE_URL, provider.baseUrl)
+                                put(KEY_API_KEY, provider.apiKey)
+                            },
+                        )
+                    }
+                },
+            )
+            put(
                 KEY_PROFILES,
                 JSONArray().apply {
                     clean.profiles.forEach { profile ->
@@ -439,10 +638,12 @@ object AiConfigCodec {
                             JSONObject().apply {
                                 put(KEY_ID, profile.id)
                                 put(KEY_NAME, profile.name)
+                                put(KEY_PROVIDER_ID, profile.providerId)
+                                put(KEY_MODEL, profile.effectiveModel)
                                 put(KEY_API_FORMAT, profile.config.apiFormat.id)
                                 put(KEY_BASE_URL, profile.config.baseUrl)
                                 put(KEY_API_KEY, profile.config.apiKey)
-                                put(KEY_MODEL, profile.config.model)
+                                put(KEY_CONFIG, encodeModelConfig(profile.config))
                             },
                         )
                     }
@@ -464,23 +665,60 @@ object AiConfigCodec {
         if (obj == null) return AiConfig()
         val defaultObj = obj.optJSONObject(KEY_DEFAULT_MODEL) ?: obj
         val defaultModel = decodeModelConfig(defaultObj)
+        val providersArr = obj.optJSONArray(KEY_PROVIDERS)
+        val providers = if (providersArr != null && providersArr.length() > 0) {
+            buildList(providersArr.length()) {
+                for (i in 0 until providersArr.length()) {
+                    val item = providersArr.optJSONObject(i) ?: continue
+                    val id = optCleanString(item, KEY_ID).ifEmpty {
+                        if (i == 0) DEFAULT_AI_PROVIDER_ID else "provider_${i + 1}"
+                    }
+                    val format = AiApiFormat.fromId(optCleanString(item, KEY_API_FORMAT))
+                    val baseUrl = optCleanString(item, KEY_BASE_URL)
+                    val apiKey = optCleanString(item, KEY_API_KEY)
+                    val name = optCleanString(item, KEY_NAME).ifEmpty { inferAiProviderLabel(baseUrl, format) }
+                    add(
+                        AiProviderConfig(
+                            id = id,
+                            name = name,
+                            apiFormat = format,
+                            baseUrl = baseUrl,
+                            apiKey = apiKey,
+                        ),
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
         val profilesArr = obj.optJSONArray(KEY_PROFILES)
         val profiles = if (profilesArr != null && profilesArr.length() > 0) {
             buildList(profilesArr.length()) {
                 for (i in 0 until profilesArr.length()) {
                     val item = profilesArr.optJSONObject(i) ?: continue
-                    val cfgObj = item.optJSONObject("config") ?: item
+                    val cfgObj = item.optJSONObject(KEY_CONFIG) ?: item
                     val cfg = decodeModelConfig(cfgObj)
+                    val explicitModel = optCleanString(item, KEY_MODEL).ifEmpty { cfg.model }
                     val id = optCleanString(item, KEY_ID).ifEmpty { "model_${i + 1}" }
-                    val name = optCleanString(item, KEY_NAME).ifEmpty { cfg.model.ifEmpty { "模型 ${i + 1}" } }
-                    add(AiModelProfile(id = id, name = name, config = cfg))
+                    val providerId = optCleanString(item, KEY_PROVIDER_ID)
+                    val name = optCleanString(item, KEY_NAME).ifEmpty { explicitModel.ifEmpty { "模型 ${i + 1}" } }
+                    add(
+                        AiModelProfile(
+                            id = id,
+                            name = name,
+                            providerId = providerId,
+                            model = explicitModel,
+                            config = cfg.copy(model = explicitModel),
+                        ),
+                    )
                 }
             }
-        } else if (defaultModel.hasAnyField) {
+        } else if (providers.isEmpty() && defaultModel.hasAnyField) {
             listOf(
                 AiModelProfile(
                     id = DEFAULT_AI_MODEL_PROFILE_ID,
                     name = defaultModel.model.ifEmpty { "默认模型" },
+                    model = defaultModel.model,
                     config = defaultModel,
                 ),
             )
@@ -500,6 +738,7 @@ object AiConfigCodec {
         }
         return AiConfig(
             defaultModel = defaultModel,
+            providers = providers,
             profiles = profiles,
             slots = slots,
         ).sanitized()

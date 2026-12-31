@@ -75,7 +75,9 @@ import im.yunluo7.hikaria.ai.AiEndpointPolicy
 import im.yunluo7.hikaria.ai.AiModelConfig
 import im.yunluo7.hikaria.ai.AiModelProfile
 import im.yunluo7.hikaria.ai.AiModelSlot
+import im.yunluo7.hikaria.ai.AiProviderConfig
 import im.yunluo7.hikaria.ai.DEFAULT_AI_MODEL_PROFILE_ID
+import im.yunluo7.hikaria.ai.inferAiProviderLabel
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
@@ -2436,69 +2438,208 @@ private fun AndroidAiConfigSection(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val savedAiConfig = store.prefsState.aiConfig.sanitized()
+    val savedProviders = savedAiConfig.effectiveProviders
     val savedProfiles = savedAiConfig.effectiveProfiles
     val assistantProfile = store.aiAssistantProfile
 
-    var selectedProfileId by remember(savedProfiles.map { it.id }) {
+    var selectedProviderId by remember {
         mutableStateOf(
-            savedProfiles.firstOrNull { it.id == savedAiConfig.slots.chatProfileId }?.id
-                ?: savedProfiles.firstOrNull()?.id
-                ?: DEFAULT_AI_MODEL_PROFILE_ID,
+            savedAiConfig.resolveProfile(AiModelSlot.CHAT)?.providerId
+                ?.takeIf { pid -> savedProviders.any { it.id == pid } }
+                ?: savedProviders.firstOrNull()?.id.orEmpty(),
         )
     }
-    var creatingNew by remember { mutableStateOf(false) }
+    var creatingProvider by remember { mutableStateOf(savedProviders.isEmpty()) }
 
-    val activeSavedProfile = remember(savedProfiles, selectedProfileId, creatingNew) {
-        if (creatingNew) null else savedProfiles.firstOrNull { it.id == selectedProfileId }
+    val activeSavedProvider = remember(savedProviders, selectedProviderId, creatingProvider) {
+        if (creatingProvider) null else savedProviders.firstOrNull { it.id == selectedProviderId }
     }
-    val initialModel = activeSavedProfile?.config ?: AiModelConfig()
 
-    var profileName by remember(activeSavedProfile, creatingNew) {
-        mutableStateOf(activeSavedProfile?.name.orEmpty())
+    var providerName by remember(activeSavedProvider, creatingProvider) {
+        mutableStateOf(activeSavedProvider?.name.orEmpty())
     }
-    var apiFormat by remember(activeSavedProfile, creatingNew) { mutableStateOf(initialModel.apiFormat) }
-    var baseUrl by remember(activeSavedProfile, creatingNew) { mutableStateOf(initialModel.baseUrl) }
-    var apiKey by remember(activeSavedProfile, creatingNew) { mutableStateOf(initialModel.apiKey) }
-    var model by remember(activeSavedProfile, creatingNew) { mutableStateOf(initialModel.model) }
+    var apiFormat by remember(activeSavedProvider, creatingProvider) {
+        mutableStateOf(activeSavedProvider?.apiFormat ?: AiApiFormat.OPENAI_COMPATIBLE)
+    }
+    var baseUrl by remember(activeSavedProvider, creatingProvider) {
+        mutableStateOf(activeSavedProvider?.baseUrl.orEmpty())
+    }
+    var apiKey by remember(activeSavedProvider, creatingProvider) {
+        mutableStateOf(activeSavedProvider?.apiKey.orEmpty())
+    }
     var showApiKey by remember { mutableStateOf(false) }
+    var providerValidationError by remember { mutableStateOf<String?>(null) }
 
-    var isTesting by remember { mutableStateOf(false) }
-    var testResult by remember { mutableStateOf<AiConnectionTestResult?>(null) }
+    LaunchedEffect(savedProviders) {
+        if (savedProviders.isEmpty()) {
+            creatingProvider = true
+            selectedProviderId = ""
+        } else if (creatingProvider && providerName.isBlank() && baseUrl.isBlank() && apiKey.isBlank()) {
+            creatingProvider = false
+            val primaryPid = savedAiConfig.resolveProfile(AiModelSlot.CHAT)?.providerId
+            selectedProviderId = primaryPid?.takeIf { pid -> savedProviders.any { it.id == pid } }
+                ?: savedProviders.first().id
+        } else if (!creatingProvider && savedProviders.none { it.id == selectedProviderId }) {
+            selectedProviderId = savedProviders.first().id
+        }
+    }
+
+    var newModelId by remember(activeSavedProvider?.id, creatingProvider) { mutableStateOf("") }
+    var newModelAlias by remember(activeSavedProvider?.id, creatingProvider) { mutableStateOf("") }
+    var modelValidationError by remember(activeSavedProvider?.id, creatingProvider) { mutableStateOf<String?>(null) }
+    var editingModelProfileId by remember(activeSavedProvider?.id, creatingProvider) { mutableStateOf<String?>(null) }
+    var editingModelName by remember { mutableStateOf("") }
+    var editingModelAlias by remember { mutableStateOf("") }
+
     var isFetchingModels by remember { mutableStateOf(false) }
     var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var fetchModelsError by remember { mutableStateOf<String?>(null) }
     var showModelPickerDialog by remember { mutableStateOf(false) }
     var modelFilterQuery by remember { mutableStateOf("") }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    var testingProfileId by remember { mutableStateOf<String?>(null) }
+    var testResultByProfileId by remember { mutableStateOf<Map<String, AiConnectionTestResult>>(emptyMap()) }
 
-    val draftModel = remember(apiFormat, baseUrl, apiKey, model) {
-        AiModelConfig(
+    val draftProvider = remember(activeSavedProvider?.id, creatingProvider, providerName, apiFormat, baseUrl, apiKey) {
+        AiProviderConfig(
+            id = if (creatingProvider || activeSavedProvider == null) "" else activeSavedProvider.id,
+            name = providerName.trim(),
             apiFormat = apiFormat,
-            baseUrl = baseUrl,
-            apiKey = apiKey,
-            model = model,
-        ).sanitized()
+            baseUrl = baseUrl.trim().trimEnd('/'),
+            apiKey = apiKey.trim(),
+        )
     }
-    val isDirty = creatingNew ||
-        draftModel != initialModel.sanitized() ||
-        profileName.trim() != activeSavedProfile?.name?.trim().orEmpty()
-    val resolvedEndpoint = remember(apiFormat, baseUrl, model) {
+    val providerIsDirty = creatingProvider ||
+        activeSavedProvider == null ||
+        draftProvider.apiFormat != activeSavedProvider.apiFormat ||
+        draftProvider.baseUrl != activeSavedProvider.baseUrl ||
+        draftProvider.apiKey != activeSavedProvider.apiKey ||
+        draftProvider.displayName != activeSavedProvider.displayName
+
+    val resolvedEndpoint = remember(apiFormat, baseUrl) {
         AiEndpointPolicy.resolveChatEndpoint(
             format = apiFormat,
             rawBaseUrl = baseUrl,
-            model = model,
+            model = "",
             allowPlaceholderModel = true,
         )
     }
 
+    val providerModels = remember(savedProfiles, activeSavedProvider?.id, creatingProvider) {
+        if (creatingProvider || activeSavedProvider == null) {
+            emptyList()
+        } else {
+            savedProfiles.filter { it.providerId == activeSavedProvider.id }
+        }
+    }
+
+    fun persistCurrentProvider(onSaved: (AiConfig, AiProviderConfig) -> Unit = { _, _ -> }): Pair<AiConfig, AiProviderConfig>? {
+        if (draftProvider.baseUrl.isEmpty() || AiEndpointPolicy.normalizeBaseUrl(draftProvider.baseUrl) == null) {
+            providerValidationError = "请填写有效的 API 地址"
+            return null
+        }
+        providerValidationError = null
+        val targetId = if (creatingProvider || activeSavedProvider == null) {
+            "provider_${System.currentTimeMillis()}"
+        } else {
+            activeSavedProvider.id
+        }
+        val cleanProvider = draftProvider.copy(
+            id = targetId,
+            name = providerName.trim().ifEmpty { inferAiProviderLabel(draftProvider.baseUrl, draftProvider.apiFormat) },
+        ).sanitized(fallbackId = targetId)
+        val nextProviders = if (creatingProvider || activeSavedProvider == null) {
+            savedProviders + cleanProvider
+        } else {
+            savedProviders.map { if (it.id == targetId) cleanProvider else it }
+        }
+        val nextConfig = savedAiConfig.copy(providers = nextProviders).sanitized()
+        creatingProvider = false
+        selectedProviderId = cleanProvider.id
+        onSaved(nextConfig, cleanProvider)
+        return nextConfig to cleanProvider
+    }
+
+    fun addModelToCurrentProvider(rawModelId: String, rawAlias: String = "") {
+        val cleanModel = rawModelId.trim()
+        if (cleanModel.isEmpty()) {
+            modelValidationError = "请填写模型名称"
+            return
+        }
+        modelValidationError = null
+        val (baseConfig, provider) = if (!creatingProvider && activeSavedProvider != null && !providerIsDirty) {
+            savedAiConfig to activeSavedProvider
+        } else {
+            persistCurrentProvider() ?: return
+        }
+        val existing = baseConfig.profiles.firstOrNull {
+            it.providerId == provider.id && it.effectiveModel.equals(cleanModel, ignoreCase = true)
+        }
+        if (existing != null) {
+            modelValidationError = "模型「$cleanModel」已在该提供商下存在"
+            return
+        }
+        val newProfileId = "model_${System.currentTimeMillis()}_${(Math.random() * 1000).toInt()}"
+        val newProfile = AiModelProfile(
+            id = newProfileId,
+            name = rawAlias.trim().ifEmpty { cleanModel },
+            providerId = provider.id,
+            model = cleanModel,
+            config = provider.toModelConfig(cleanModel),
+        )
+        val nextConfig = baseConfig.copy(profiles = baseConfig.profiles + newProfile).sanitized()
+        store.setAiConfig(nextConfig)
+        newModelId = ""
+        newModelAlias = ""
+        Toast.makeText(context, "已添加模型「${newProfile.displayName}」", Toast.LENGTH_SHORT).show()
+    }
+
+    fun toggleFetchedModel(itemModel: String) {
+        val cleanModel = itemModel.trim()
+        if (cleanModel.isEmpty()) return
+        val existing = if (!creatingProvider && activeSavedProvider != null) {
+            savedProfiles.firstOrNull {
+                it.providerId == activeSavedProvider.id && it.effectiveModel.equals(cleanModel, ignoreCase = true)
+            }
+        } else {
+            null
+        }
+        if (existing != null) {
+            val nextProfiles = savedProfiles.filterNot { it.id == existing.id }
+            store.setAiConfig(savedAiConfig.copy(profiles = nextProfiles).sanitized())
+            return
+        }
+        val (baseConfig, provider) = if (!creatingProvider && activeSavedProvider != null && !providerIsDirty) {
+            savedAiConfig to activeSavedProvider
+        } else {
+            persistCurrentProvider() ?: return
+        }
+        val newProfileId = "model_${System.currentTimeMillis()}_${(Math.random() * 1000).toInt()}"
+        val newProfile = AiModelProfile(
+            id = newProfileId,
+            name = cleanModel,
+            providerId = provider.id,
+            model = cleanModel,
+            config = provider.toModelConfig(cleanModel),
+        )
+        store.setAiConfig(baseConfig.copy(profiles = baseConfig.profiles + newProfile).sanitized())
+    }
+
+    val currentProviderTitle = if (creatingProvider || activeSavedProvider == null) {
+        draftProvider.displayName.ifBlank { "当前提供商" }
+    } else {
+        activeSavedProvider.displayName
+    }
+
+    val configuredCount = savedProfiles.count { it.isConfigured }
     val hintText = when {
-        savedProfiles.count { it.isConfigured } > 1 -> "${savedProfiles.count { it.isConfigured }} 个模型已配置"
+        configuredCount > 1 -> "${savedProviders.size} 个提供商 · $configuredCount 个模型"
         savedAiConfig.isConfigured -> savedAiConfig.resolveProfile(AiModelSlot.CHAT)?.displayName ?: "已配置"
+        savedProviders.isNotEmpty() -> "${savedProviders.size} 个提供商 · 待添加模型"
         else -> "未配置"
     }
 
     SectionGroup(
-        title = "AI 模型与助手配置",
+        title = "AI 服务商与模型配置",
         hint = hintText,
     ) {
         Column(
@@ -2509,9 +2650,9 @@ private fun AndroidAiConfigSection(
         ) {
             Text(
                 text = if (store.supportsBridgeAiRuntime) {
-                    "纯自有接口（BYOK）。当前由 Bifröst 服务端 24×7 运行 AI 助手、定时简报、总结与检索，配置安全保存在你的 Bifröst 服务端并跨端共享。"
+                    "纯自有接口（BYOK）。提供商与模型分离管理，同一接口只需填写一次地址与 API Key 即可复用多个模型；当前由 Bifröst 服务端 24×7 运行并跨端共享。"
                 } else {
-                    "纯自有接口（BYOK），API Key 仅保存在本机。支持配置多个模型并分别为助手对话、消息总结、AI 检索和定时简报指定槽位。"
+                    "纯自有接口（BYOK），API Key 仅保存在本机。先添加服务提供商，再在其下添加多个模型并分配到不同场景槽位。"
                 },
                 fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onBackgroundVariant,
@@ -2567,182 +2708,266 @@ private fun AndroidAiConfigSection(
                 }
             }
 
+            // 1. 服务提供商选择
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "已配置模型",
+                    text = "1. 服务提供商（API 地址与密钥）",
                     fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     color = MiuixTheme.colorScheme.onSurface,
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    savedProfiles.forEach { prof ->
-                        val isPrimary = prof.id == savedAiConfig.slots.chatProfileId
-                        val selected = !creatingNew && selectedProfileId == prof.id
-                        val label = if (isPrimary) "${prof.displayName} · 主力" else prof.displayName
-                        AndroidAiChip(label = label, selected = selected) {
-                            creatingNew = false
-                            selectedProfileId = prof.id
-                            testResult = null
+                    savedProviders.forEach { provider ->
+                        val count = savedProfiles.count { it.providerId == provider.id }
+                        val label = if (count > 0) "${provider.displayName} ($count)" else provider.displayName
+                        AndroidAiChip(label = label, selected = !creatingProvider && selectedProviderId == provider.id) {
+                            creatingProvider = false
+                            selectedProviderId = provider.id
+                            providerValidationError = null
+                            modelValidationError = null
                             fetchModelsError = null
-                            validationError = null
+                            fetchedModels = emptyList()
+                            modelFilterQuery = ""
+                            showModelPickerDialog = false
+                            editingModelProfileId = null
                         }
                     }
-                    AndroidAiChip(label = "+ 新增模型", selected = creatingNew) {
-                        creatingNew = true
-                        profileName = ""
+                    AndroidAiChip(label = "+ 新增提供商", selected = creatingProvider) {
+                        creatingProvider = true
+                        providerName = ""
                         apiFormat = AiApiFormat.OPENAI_COMPATIBLE
                         baseUrl = ""
                         apiKey = ""
-                        model = ""
-                        testResult = null
+                        providerValidationError = null
+                        modelValidationError = null
                         fetchModelsError = null
-                        validationError = null
+                        fetchedModels = emptyList()
+                        modelFilterQuery = ""
+                        showModelPickerDialog = false
+                        editingModelProfileId = null
                     }
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "配置别名（可选）",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MiuixTheme.colorScheme.onSurface,
-                )
-                TextField(
-                    value = profileName,
-                    onValueChange = { profileName = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = "例如 主力对话 / 轻量快模型",
-                    useLabelAsPlaceholder = true,
-                    singleLine = true,
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "接口格式",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MiuixTheme.colorScheme.onSurface,
-                )
-                SegmentedSelector(
-                    options = AiApiFormat.entries.map { it.label },
-                    selectedIndex = AiApiFormat.entries.indexOf(apiFormat),
-                    onSelect = { idx ->
-                        AiApiFormat.entries.getOrNull(idx)?.let { fmt ->
-                            apiFormat = fmt
-                            testResult = null
-                            fetchModelsError = null
-                            validationError = null
-                        }
-                    },
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "API 地址",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = MiuixTheme.colorScheme.onSurface,
-                )
-                TextField(
-                    value = baseUrl,
-                    onValueChange = {
-                        baseUrl = it
-                        testResult = null
-                        validationError = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = apiFormat.urlPlaceholder,
-                    useLabelAsPlaceholder = true,
-                    singleLine = true,
-                )
-                if (baseUrl.isNotBlank()) {
-                    val isValidUrl = resolvedEndpoint != null
+            // 提供商编辑卡片
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = if (isValidUrl) "请求地址：$resolvedEndpoint" else "API 地址格式无效，请检查协议与域名",
-                        fontSize = 11.5.sp,
-                        color = if (isValidUrl) {
-                            MiuixTheme.colorScheme.onBackgroundVariant
-                        } else {
-                            Color(0xFFE53935)
+                        text = "提供商名称（可选）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    TextField(
+                        value = providerName,
+                        onValueChange = {
+                            providerName = it
+                            providerValidationError = null
                         },
-                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "例如 OpenAI / DeepSeek / 中转站 A",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "接口格式",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    SegmentedSelector(
+                        options = AiApiFormat.entries.map { it.label },
+                        selectedIndex = AiApiFormat.entries.indexOf(apiFormat),
+                        onSelect = { idx ->
+                            AiApiFormat.entries.getOrNull(idx)?.let { fmt ->
+                                apiFormat = fmt
+                                providerValidationError = null
+                                fetchModelsError = null
+                            }
+                        },
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "API 地址",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    TextField(
+                        value = baseUrl,
+                        onValueChange = {
+                            baseUrl = it
+                            providerValidationError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = apiFormat.urlPlaceholder,
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                    )
+                    if (baseUrl.isNotBlank()) {
+                        val isValidUrl = resolvedEndpoint != null
+                        Text(
+                            text = if (isValidUrl) "请求地址：$resolvedEndpoint" else "API 地址格式无效，请检查协议与域名",
+                            fontSize = 11.5.sp,
+                            color = if (isValidUrl) {
+                                MiuixTheme.colorScheme.onBackgroundVariant
+                            } else {
+                                Color(0xFFE53935)
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "API Key",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = if (showApiKey) "隐藏" else "显示",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showApiKey = !showApiKey }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    TextField(
+                        value = apiKey,
+                        onValueChange = {
+                            apiKey = it
+                            providerValidationError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "填写 API Key（本地 Ollama 可留空）",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
+                        visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    )
+                }
+
+                providerValidationError?.let { err ->
+                    Text(text = err, fontSize = 12.sp, color = Color(0xFFE53935))
+                }
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!creatingProvider && activeSavedProvider != null) {
+                        TextButton(
+                            text = if (savedProviders.size > 1) "删除提供商" else "清空全部",
+                            minHeight = 36.dp,
+                            onClick = {
+                                val removedCount = savedProfiles.count { it.providerId == activeSavedProvider.id }
+                                val remainingProviders = savedProviders.filterNot { it.id == activeSavedProvider.id }
+                                val remainingProfiles = savedProfiles.filterNot { it.providerId == activeSavedProvider.id }
+                                val nextConfig = if (remainingProviders.isEmpty()) {
+                                    AiConfig()
+                                } else {
+                                    savedAiConfig.copy(
+                                        providers = remainingProviders,
+                                        profiles = remainingProfiles,
+                                    ).sanitized()
+                                }
+                                store.setAiConfig(nextConfig)
+                                selectedProviderId = nextConfig.providers.firstOrNull()?.id.orEmpty()
+                                creatingProvider = nextConfig.providers.isEmpty()
+                                providerValidationError = null
+                                modelValidationError = null
+                                fetchModelsError = null
+                                val msg = when {
+                                    remainingProviders.isEmpty() -> "已清空 AI 配置"
+                                    removedCount > 0 -> "已删除提供商及其 $removedCount 个模型"
+                                    else -> "已删除提供商"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                    }
+                    TextButton(
+                        text = if (creatingProvider) "添加提供商" else if (providerIsDirty) "保存提供商" else "已保存",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        enabled = providerIsDirty && draftProvider.isConfigured,
+                        minHeight = 36.dp,
+                        onClick = {
+                            persistCurrentProvider { nextConfig, savedProvider ->
+                                store.setAiConfig(nextConfig)
+                                val count = nextConfig.profiles.count { it.providerId == savedProvider.id }
+                                val hint = if (count > 0) "（已同步 $count 个模型）" else ""
+                                Toast.makeText(context, "已保存提供商「${savedProvider.displayName}」$hint", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    )
+                }
+            }
+
+            // 2. 当前提供商下的模型
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "2. 「$currentProviderTitle」下的模型",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "API Key",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = if (showApiKey) "隐藏" else "显示",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showApiKey = !showApiKey }
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-                TextField(
-                    value = apiKey,
-                    onValueChange = {
-                        apiKey = it
-                        testResult = null
-                        validationError = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = "填写 API Key（本地 Ollama 可留空）",
-                    useLabelAsPlaceholder = true,
-                    singleLine = true,
-                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "模型名称",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
                     )
                     Text(
                         text = if (isFetchingModels) "获取中…" else "获取模型列表",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
-                        color = if (!isFetchingModels && baseUrl.isNotBlank()) {
+                        color = if (!isFetchingModels && draftProvider.isConfigured) {
                             MiuixTheme.colorScheme.primary
                         } else {
                             MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.5f)
                         },
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(enabled = !isFetchingModels && baseUrl.isNotBlank()) {
+                            .clickable(enabled = !isFetchingModels && draftProvider.isConfigured) {
                                 isFetchingModels = true
                                 fetchModelsError = null
                                 scope.launch {
-                                    val res = store.fetchAiModelList(draftModel)
+                                    val res = store.fetchAiModelList(draftProvider.toModelConfig())
                                     isFetchingModels = false
                                     res.fold(
                                         onSuccess = { list ->
@@ -2759,136 +2984,232 @@ private fun AndroidAiConfigSection(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
+
+                if (providerModels.isEmpty()) {
+                    Text(
+                        text = "该提供商下暂无模型。可直接输入模型名称添加，或点右上角「获取模型列表」一键勾选多个模型。",
+                        fontSize = 12.sp,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        providerModels.forEach { prof ->
+                            val isEditingThis = editingModelProfileId == prof.id
+                            val isTestingThis = testingProfileId == prof.id
+                            val testRes = testResultByProfileId[prof.id]
+                            val slotTags = buildList {
+                                if (savedAiConfig.slots.chatProfileId == prof.id) add("主力")
+                                if (savedAiConfig.slots.summaryProfileId == prof.id) add("总结")
+                                if (savedAiConfig.slots.searchProfileId == prof.id) add("检索")
+                                if (savedAiConfig.slots.briefingProfileId == prof.id) add("简报")
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MiuixTheme.colorScheme.surface.copy(alpha = 0.72f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (isEditingThis) {
+                                    TextField(
+                                        value = editingModelName,
+                                        onValueChange = { editingModelName = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = "模型 ID",
+                                        useLabelAsPlaceholder = true,
+                                        singleLine = true,
+                                    )
+                                    TextField(
+                                        value = editingModelAlias,
+                                        onValueChange = { editingModelAlias = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        label = "显示别名（可选）",
+                                        useLabelAsPlaceholder = true,
+                                        singleLine = true,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        TextButton(
+                                            text = "保存",
+                                            colors = ButtonDefaults.textButtonColorsPrimary(),
+                                            enabled = editingModelName.isNotBlank(),
+                                            minHeight = 32.dp,
+                                            onClick = {
+                                                val cleanM = editingModelName.trim()
+                                                val updated = prof.copy(
+                                                    name = editingModelAlias.trim().ifEmpty { cleanM },
+                                                    model = cleanM,
+                                                    config = prof.config.copy(model = cleanM),
+                                                )
+                                                store.setAiConfig(
+                                                    savedAiConfig.copy(
+                                                        profiles = savedProfiles.map { if (it.id == prof.id) updated else it },
+                                                    ).sanitized(),
+                                                )
+                                                editingModelProfileId = null
+                                                testResultByProfileId = testResultByProfileId - prof.id
+                                            },
+                                        )
+                                        TextButton(
+                                            text = "取消",
+                                            minHeight = 32.dp,
+                                            onClick = { editingModelProfileId = null },
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Text(
+                                                    text = prof.displayName,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MiuixTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                slotTags.forEach { tag ->
+                                                    Text(
+                                                        text = tag,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MiuixTheme.colorScheme.primary,
+                                                        modifier = Modifier
+                                                            .clip(RoundedCornerShape(4.dp))
+                                                            .background(MiuixTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                                            .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    )
+                                                }
+                                            }
+                                            if (prof.displayName != prof.effectiveModel) {
+                                                Text(
+                                                    text = prof.effectiveModel,
+                                                    fontSize = 11.sp,
+                                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        TextButton(
+                                            text = if (isTestingThis) "测试中…" else "测试连接",
+                                            enabled = !isTestingThis && prof.isConfigured,
+                                            minHeight = 32.dp,
+                                            onClick = {
+                                                testingProfileId = prof.id
+                                                val effectiveModelCfg = if (draftProvider.isConfigured) {
+                                                    draftProvider.toModelConfig(prof.effectiveModel)
+                                                } else {
+                                                    prof.config
+                                                }
+                                                scope.launch {
+                                                    val result = store.testAiModelConfig(effectiveModelCfg)
+                                                    testingProfileId = null
+                                                    testResultByProfileId = testResultByProfileId + (prof.id to result)
+                                                }
+                                            },
+                                        )
+                                        TextButton(
+                                            text = "编辑",
+                                            minHeight = 32.dp,
+                                            onClick = {
+                                                editingModelProfileId = prof.id
+                                                editingModelName = prof.effectiveModel
+                                                editingModelAlias = if (prof.name == prof.effectiveModel) "" else prof.name
+                                            },
+                                        )
+                                        TextButton(
+                                            text = "删除",
+                                            minHeight = 32.dp,
+                                            onClick = {
+                                                store.setAiConfig(
+                                                    savedAiConfig.copy(
+                                                        profiles = savedProfiles.filterNot { it.id == prof.id },
+                                                    ).sanitized(),
+                                                )
+                                                testResultByProfileId = testResultByProfileId - prof.id
+                                                Toast.makeText(context, "已删除模型「${prof.displayName}」", Toast.LENGTH_SHORT).show()
+                                            },
+                                        )
+                                    }
+                                }
+                                testRes?.let { res ->
+                                    Text(
+                                        text = if (res.ok) {
+                                            val previewSuffix = res.replyPreview.takeIf { it.isNotBlank() }?.let { " · 回复：$it" }.orEmpty()
+                                            "${res.message}$previewSuffix"
+                                        } else {
+                                            res.message
+                                        },
+                                        fontSize = 11.5.sp,
+                                        color = if (res.ok) Color(0xFF16A34A) else Color(0xFFE53935),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 快捷新增模型输入
                 TextField(
-                    value = model,
+                    value = newModelId,
                     onValueChange = {
-                        model = it
-                        testResult = null
-                        validationError = null
+                        newModelId = it
+                        modelValidationError = null
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = apiFormat.modelPlaceholder,
                     useLabelAsPlaceholder = true,
                     singleLine = true,
                 )
-                fetchModelsError?.let { err ->
-                    Text(
-                        text = err,
-                        fontSize = 12.sp,
-                        color = Color(0xFFE53935),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TextField(
+                        value = newModelAlias,
+                        onValueChange = { newModelAlias = it },
+                        modifier = Modifier.weight(1f),
+                        label = "显示别名（可选）",
+                        useLabelAsPlaceholder = true,
+                        singleLine = true,
                     )
-                }
-            }
-
-            validationError?.let { err ->
-                Text(
-                    text = err,
-                    fontSize = 12.sp,
-                    color = Color(0xFFE53935),
-                )
-            }
-            testResult?.let { res ->
-                Text(
-                    text = if (res.ok) {
-                        val previewSuffix = res.replyPreview.takeIf { it.isNotBlank() }?.let { " · 回复：$it" }.orEmpty()
-                        "${res.message}$previewSuffix"
-                    } else {
-                        res.message
-                    },
-                    fontSize = 12.sp,
-                    color = if (res.ok) Color(0xFF16A34A) else Color(0xFFE53935),
-                )
-            }
-
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                TextButton(
-                    text = if (isTesting) "测试中…" else "测试连接",
-                    enabled = !isTesting && draftModel.isConfigured,
-                    minHeight = 36.dp,
-                    onClick = {
-                        isTesting = true
-                        testResult = null
-                        validationError = null
-                        scope.launch {
-                            val result = store.testAiModelConfig(draftModel)
-                            isTesting = false
-                            testResult = result
-                        }
-                    },
-                )
-                if (!creatingNew && activeSavedProfile != null) {
                     TextButton(
-                        text = if (savedProfiles.size > 1) "删除此模型" else "清空",
+                        text = "添加模型",
+                        colors = ButtonDefaults.textButtonColorsPrimary(),
+                        enabled = newModelId.isNotBlank() && draftProvider.isConfigured,
                         minHeight = 36.dp,
-                        onClick = {
-                            val remaining = savedProfiles.filterNot { it.id == activeSavedProfile.id }
-                            val nextConfig = if (remaining.isEmpty()) {
-                                AiConfig()
-                            } else {
-                                savedAiConfig.copy(profiles = remaining).sanitized()
-                            }
-                            store.setAiConfig(nextConfig)
-                            selectedProfileId = nextConfig.profiles.firstOrNull()?.id ?: DEFAULT_AI_MODEL_PROFILE_ID
-                            testResult = null
-                            fetchModelsError = null
-                            validationError = null
-                            Toast.makeText(
-                                context,
-                                if (remaining.isEmpty()) "已清空 AI 配置" else "已删除模型",
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                        },
+                        onClick = { addModelToCurrentProvider(newModelId, newModelAlias) },
                     )
                 }
-                TextButton(
-                    text = if (creatingNew) "添加模型" else if (isDirty) "保存模型" else "已保存",
-                    colors = ButtonDefaults.textButtonColorsPrimary(),
-                    enabled = isDirty || (!savedAiConfig.isConfigured && draftModel.isConfigured),
-                    minHeight = 36.dp,
-                    onClick = {
-                        if (draftModel.baseUrl.isEmpty() || AiEndpointPolicy.normalizeBaseUrl(draftModel.baseUrl) == null) {
-                            validationError = "请填写有效的 API 地址"
-                            return@TextButton
-                        }
-                        if (draftModel.model.isEmpty()) {
-                            validationError = "请填写模型名称"
-                            return@TextButton
-                        }
-                        validationError = null
-                        val targetId = if (creatingNew || activeSavedProfile == null) {
-                            "model_${System.currentTimeMillis()}"
-                        } else {
-                            activeSavedProfile.id
-                        }
-                        val newProfile = AiModelProfile(
-                            id = targetId,
-                            name = profileName.trim().ifEmpty { draftModel.model },
-                            config = draftModel,
-                        )
-                        val nextProfiles = if (creatingNew || activeSavedProfile == null) {
-                            savedProfiles + newProfile
-                        } else {
-                            savedProfiles.map { if (it.id == targetId) newProfile else it }
-                        }
-                        val nextConfig = savedAiConfig.copy(profiles = nextProfiles).sanitized()
-                        store.setAiConfig(nextConfig)
-                        creatingNew = false
-                        selectedProfileId = targetId
-                        Toast.makeText(context, "已保存模型「${newProfile.displayName}」", Toast.LENGTH_SHORT).show()
-                    },
-                )
+
+                modelValidationError?.let { err ->
+                    Text(text = err, fontSize = 12.sp, color = Color(0xFFE53935))
+                }
+                fetchModelsError?.let { err ->
+                    Text(text = err, fontSize = 12.sp, color = Color(0xFFE53935))
+                }
             }
 
-            // 4 场景槽位分配
+            // 3. 场景模型槽位分配
             val configuredProfiles = savedProfiles.filter { it.isConfigured }
             if (configuredProfiles.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "场景模型槽位分配",
+                        text = "3. 场景模型槽位分配",
                         fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MiuixTheme.colorScheme.onSurface,
@@ -2919,7 +3240,7 @@ private fun AndroidAiConfigSection(
                                     }
                                 }
                                 configuredProfiles.forEach { prof ->
-                                    AndroidAiChip(prof.displayName, assignedId == prof.id) {
+                                    AndroidAiChip(savedAiConfig.modelDisplayLabel(prof), assignedId == prof.id) {
                                         store.setAiConfig(savedAiConfig.copy(slots = savedAiConfig.slots.withSlot(slot, prof.id)))
                                     }
                                 }
@@ -2938,12 +3259,12 @@ private fun AndroidAiConfigSection(
         }
         CenteredDialog(
             show = true,
-            title = "选择模型",
-            summary = "从接口获取到 ${fetchedModels.size} 个模型",
+            title = "选择要添加的模型",
+            summary = "从「$currentProviderTitle」获取到 ${fetchedModels.size} 个模型，点击即可多选添加或移除",
             onDismissRequest = { showModelPickerDialog = false },
             scrollableBody = true,
             footer = {
-                TextButton(text = "关闭", onClick = { showModelPickerDialog = false })
+                TextButton(text = "完成", colors = ButtonDefaults.textButtonColorsPrimary(), onClick = { showModelPickerDialog = false })
             },
         ) {
             if (fetchedModels.size > 8) {
@@ -2967,25 +3288,26 @@ private fun AndroidAiConfigSection(
             } else {
                 filtered.forEachIndexed { idx, itemModel ->
                     if (idx > 0) GroupDivider()
-                    val selected = model.trim() == itemModel
+                    val added = providerModels.any { it.effectiveModel.equals(itemModel, ignoreCase = true) }
                     BasicComponent(
                         title = itemModel,
                         endActions = {
-                            if (selected) {
+                            if (added) {
                                 Icon(
                                     imageVector = MiuixIcons.Ok,
-                                    contentDescription = "已选中",
+                                    contentDescription = "已添加",
                                     tint = MiuixTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp),
                                 )
+                            } else {
+                                Text(
+                                    text = "+ 添加",
+                                    fontSize = 12.sp,
+                                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                )
                             }
                         },
-                        onClick = {
-                            model = itemModel
-                            showModelPickerDialog = false
-                            testResult = null
-                            validationError = null
-                        },
+                        onClick = { toggleFetchedModel(itemModel) },
                     )
                 }
             }
