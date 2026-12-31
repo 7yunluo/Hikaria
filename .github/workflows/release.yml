@@ -29,6 +29,9 @@ jobs:
 
   linux:
     uses: ./.github/workflows/build-linux.yml
+    permissions:
+      contents: write
+      id-token: write
     secrets: inherit
 
   publish-release:

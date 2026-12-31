@@ -1,8 +1,17 @@
 # Maintainer: 7yunluo
-pkgname=hikaria-desktop
-pkgver=1.0.0
+_base_pkgname=hikaria-desktop
+pkgver="${HIKARIA_PKGVER:-1.0.0}"
 pkgrel=1
-pkgdesc='Hikaria 琉光桌面客户端 (Compose Multiplatform + Miuix)'
+if [[ "${HIKARIA_NIGHTLY_PKG:-0}" == "1" ]]; then
+  pkgname="${_base_pkgname}-nightly"
+  pkgdesc='Hikaria 琉光桌面客户端 Nightly 开发版 (Compose Multiplatform + Miuix)'
+  provides=("${_base_pkgname}=${pkgver}")
+  conflicts=("${_base_pkgname}")
+else
+  pkgname="${_base_pkgname}"
+  pkgdesc='Hikaria 琉光桌面客户端 (Compose Multiplatform + Miuix)'
+  conflicts=("${_base_pkgname}-nightly")
+fi
 arch=('x86_64' 'aarch64')
 license=('GPL-3.0-or-later')
 options=('!strip' '!debug')
@@ -29,6 +38,10 @@ source=('hikaria.desktop' 'hikaria.png')
 sha256sums=('SKIP' 'SKIP')
 
 package() {
+  if [[ "${HIKARIA_NIGHTLY_PKG:-0}" == "1" ]]; then
+    provides=("${_base_pkgname}=${pkgver}")
+  fi
+
   local app_dir="${HIKARIA_APP_IMAGE_DIR:-${startdir}/../../build/compose/binaries/main/app/Hikaria}"
   if [[ ! -d "${app_dir}" || ! -x "${app_dir}/bin/Hikaria" ]]; then
     echo "Error: Hikaria app-image not found at ${app_dir}. Run ./gradlew :desktopApp:createDistributable first." >&2
