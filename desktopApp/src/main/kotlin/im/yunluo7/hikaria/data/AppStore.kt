@@ -126,6 +126,8 @@ import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVideoEngine
 import im.yunluo7.hikaria.platform.DesktopVideoPosterManager
+import im.yunluo7.hikaria.platform.WindowsAutoStartManager
+import im.yunluo7.hikaria.platform.WindowsAutoStartState
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemManager
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemState
 import im.yunluo7.hikaria.protocol.AddFriendValidation
@@ -1609,6 +1611,7 @@ class AppStore(
     private var pendingStickerResync = false
     private var draftSyncReconcileJob: Job? = null
     private val draftPushJobs = HashMap<Long, Job>()
+    private val recentlyClearedDraftByRoom = HashMap<Long, RecentlyClearedDraft>()
     @Volatile
     private var pendingDraftResync = false
 
@@ -3614,8 +3617,17 @@ class AppStore(
     fun externalDraftRevisionFor(roomId: Long): Long =
         draftExternalRevisionByRoom[roomId] ?: 0L
 
+    fun recentlyClearedDraftFor(roomId: Long): RecentlyClearedDraft? =
+        recentlyClearedDraftByRoom[roomId]
+
     fun updateDraft(roomId: Long, text: String) {
         if (roomId == 0L) return
+        if (text.isNotEmpty()) {
+            val cleared = recentlyClearedDraftByRoom[roomId]
+            if (cleared != null && text.trim() != cleared.text.trim()) {
+                recentlyClearedDraftByRoom.remove(roomId)
+            }
+        }
         val currentText = draftByRoom[roomId].orEmpty()
         val existing = draftRecordsByRoom[roomId]
         if (currentText == text && (text.isNotEmpty() || existing == null || !existing.isActive || existing.replyTo != null)) {
@@ -3644,9 +3656,37 @@ class AppStore(
         )
     }
 
+    fun clearDraftForSentMessage(roomId: Long, clearText: Boolean = true, clearReply: Boolean = true) {
+        clearDraftAfterSend(roomId, clearText = clearText, clearReply = clearReply)
+    }
+
     private fun clearDraftAfterSend(roomId: Long, clearText: Boolean, clearReply: Boolean) {
         if (roomId == 0L) return
-        val existing = draftRecordsByRoom[roomId]?.takeIf { it.isActive } ?: return
+        val existing = draftRecordsByRoom[roomId]?.takeIf { it.isActive }
+        val clearedText = if (clearText) {
+            existing?.text?.ifEmpty { draftByRoom[roomId].orEmpty() } ?: draftByRoom[roomId].orEmpty()
+        } else {
+            ""
+        }
+        val nowMs = System.currentTimeMillis()
+        val clearedUpdatedAt = maxOf(nowMs, (existing?.updatedAt ?: 0L) + 1L)
+        if (clearText) {
+            draftPushJobs.remove(roomId)?.cancel()
+            if (clearedText.isNotBlank()) {
+                recentlyClearedDraftByRoom[roomId] = RecentlyClearedDraft(
+                    text = clearedText,
+                    clearedAtMs = nowMs,
+                    updatedAt = clearedUpdatedAt,
+                )
+            }
+        }
+        if (existing == null) {
+            if (clearText) {
+                updatePlainDraftMapForRoom(roomId, "")
+                bumpExternalDraftRevisions(listOf(roomId))
+            }
+            return
+        }
         val nextText = if (clearText) "" else existing.text
         val nextReply = if (clearReply) null else existing.replyTo
         val nextMentions = if (clearText) emptyList() else existing.atMentions
@@ -3657,6 +3697,9 @@ class AppStore(
             mentions = nextMentions,
             immediateSync = true,
         )
+        if (clearText) {
+            bumpExternalDraftRevisions(listOf(roomId))
+        }
     }
 
     private fun resolveDraftReplyMessage(
@@ -3891,7 +3934,17 @@ class AppStore(
                                 draftPushJobs.remove(rid)?.cancel()
                             }
                         }
+                        val nowSyncMs = System.currentTimeMillis()
                         for ((rid, rec) in plan.applyLocal) {
+                            if (rec.isActive && shouldSuppressStaleRemoteDraftAfterSend(
+                                    recentlyCleared = recentlyClearedDraftByRoom[rid],
+                                    remoteText = rec.text,
+                                    remoteUpdatedAt = rec.updatedAt,
+                                    nowMs = nowSyncMs,
+                                )
+                            ) {
+                                continue
+                            }
                             val prev = nextRecords[rid]
                             if (prev != null && prev.dirty && prev.updatedAt > rec.updatedAt) {
                                 continue
@@ -4007,6 +4060,15 @@ class AppStore(
         val record = event.record ?: return
         val roomId = record.roomId
         val local = draftRecordsByRoom[roomId]
+        if (!record.isEmpty && shouldSuppressStaleRemoteDraftAfterSend(
+                recentlyCleared = recentlyClearedDraftByRoom[roomId],
+                remoteText = record.text,
+                remoteUpdatedAt = record.updatedAt,
+                nowMs = System.currentTimeMillis(),
+            )
+        ) {
+            return
+        }
         if (local != null && local.dirty && !record.isEmpty) {
             if (record.updatedAt < local.updatedAt) return
             if (roomId == selectedRoomId && draftPushJobs[roomId]?.isActive == true) return
@@ -5909,7 +5971,12 @@ class AppStore(
         mentions: List<AtMention> = emptyList(),
     ): String? {
         if (AiAssistantIds.isAiAssistantRoom(roomId)) {
-            return sendAiAssistantMessage(rawContent)
+            val sentId = sendAiAssistantMessage(rawContent)
+            if (sentId != null) {
+                replyingTo = null
+                clearDraftAfterSend(roomId, clearText = true, clearReply = true)
+            }
+            return sentId
         }
         val text = rawContent.trim()
         if (text.isEmpty()) return null
@@ -15608,6 +15675,22 @@ class AppStore(
                     if (status == MacOsLoginItemState.REQUIRES_APPROVAL) {
                         emitToast("请在系统设置 → 通用 → 登录项 中允许 Hikaria 后台启动")
                     }
+                }
+                .onFailure { err ->
+                    emitToast(err.message ?: "设置开机自启失败")
+                }
+            return
+        }
+        if (DesktopPlatform.isWindowsOs()) {
+            if (!WindowsAutoStartManager.isSupported()) {
+                updatePrefs { it.copy(autoStartOnBoot = enabled) }
+                emitToast("当前为开发调试模式，开机自启将在打包安装后的 Hikaria.exe 中生效")
+                return
+            }
+            WindowsAutoStartManager.setEnabled(enabled)
+                .onSuccess { status ->
+                    val effectiveEnabled = status == WindowsAutoStartState.ENABLED
+                    updatePrefs { it.copy(autoStartOnBoot = effectiveEnabled) }
                 }
                 .onFailure { err ->
                     emitToast(err.message ?: "设置开机自启失败")

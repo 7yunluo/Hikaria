@@ -7,8 +7,11 @@ import im.yunluo7.hikaria.data.ChatDraft
 import im.yunluo7.hikaria.data.ChatDraftCodec
 import im.yunluo7.hikaria.data.DraftReplyRef
 import im.yunluo7.hikaria.data.LocalDraftRecord
+import im.yunluo7.hikaria.data.RecentlyClearedDraft
 import im.yunluo7.hikaria.data.formatDraftRoomPreviewBody
 import im.yunluo7.hikaria.data.reconcileDraftSync
+import im.yunluo7.hikaria.data.shouldSuppressPostSendImeEcho
+import im.yunluo7.hikaria.data.shouldSuppressStaleRemoteDraftAfterSend
 import im.yunluo7.hikaria.model.AtMention
 import org.json.JSONObject
 import kotlin.test.Test
@@ -232,5 +235,87 @@ class DraftSyncEngineTest {
         assertEquals("离线新版", uploadByRoom[103L]?.text)
         assertTrue(uploadByRoom[105L]!!.deleted)
         assertEquals("旧 Bridge 草稿", uploadByRoom[106L]?.text)
+    }
+
+    @Test
+    fun suppressesStaleRemoteDraftEchoRightAfterSend() {
+        val cleared = RecentlyClearedDraft(
+            text = "今晚吃什么",
+            clearedAtMs = 10_000L,
+            updatedAt = 10_000L,
+        )
+
+        // Exact same text echoed back shortly after send (even with slight server clock skew ahead)
+        assertTrue(
+            shouldSuppressStaleRemoteDraftAfterSend(
+                recentlyCleared = cleared,
+                remoteText = "今晚吃什么",
+                remoteUpdatedAt = 10_300L,
+                nowMs = 10_400L,
+            ),
+        )
+        // Older remote draft timestamp within window is also dropped
+        assertTrue(
+            shouldSuppressStaleRemoteDraftAfterSend(
+                recentlyCleared = cleared,
+                remoteText = "今晚吃",
+                remoteUpdatedAt = 9_800L,
+                nowMs = 10_500L,
+            ),
+        )
+        // Genuinely newer different draft from another device is allowed
+        assertFalse(
+            shouldSuppressStaleRemoteDraftAfterSend(
+                recentlyCleared = cleared,
+                remoteText = "另一台设备新输入的草稿",
+                remoteUpdatedAt = 11_000L,
+                nowMs = 11_200L,
+            ),
+        )
+        // After suppression window expires, remote drafts apply normally
+        assertFalse(
+            shouldSuppressStaleRemoteDraftAfterSend(
+                recentlyCleared = cleared,
+                remoteText = "今晚吃什么",
+                remoteUpdatedAt = 16_000L,
+                nowMs = 16_000L,
+            ),
+        )
+    }
+
+    @Test
+    fun suppressesImmediatePostSendImeGhostCommitButAllowsNormalTyping() {
+        assertTrue(
+            shouldSuppressPostSendImeEcho(
+                lastSyncedText = "",
+                candidateText = "明天见",
+                lastSentText = "明天见",
+                elapsedSinceSendMs = 80L,
+            ),
+        )
+        assertFalse(
+            shouldSuppressPostSendImeEcho(
+                lastSyncedText = "",
+                candidateText = "好的",
+                lastSentText = "明天见",
+                elapsedSinceSendMs = 80L,
+            ),
+        )
+        assertFalse(
+            shouldSuppressPostSendImeEcho(
+                lastSyncedText = "",
+                candidateText = "明天见",
+                lastSentText = "明天见",
+                elapsedSinceSendMs = 600L,
+            ),
+        )
+        assertFalse(
+            shouldSuppressPostSendImeEcho(
+                lastSyncedText = "明",
+                candidateText = "明天见",
+                lastSentText = "明天见",
+                elapsedSinceSendMs = 80L,
+            ),
+        )
     }
 }

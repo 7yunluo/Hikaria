@@ -17,7 +17,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -69,7 +68,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
@@ -84,9 +82,6 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.HikariaApplication
@@ -101,8 +96,6 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.service.KeepAliveHelper
-import im.yunluo7.hikaria.ui.components.AiGlowEffect
-import im.yunluo7.hikaria.ui.components.AiSparkleIcon
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.CollapsibleTopBar
 import im.yunluo7.hikaria.ui.components.TWO_PANE_DIVIDER_THICKNESS
@@ -114,7 +107,6 @@ import im.yunluo7.hikaria.ui.components.computePredictiveBackCardTransform
 import im.yunluo7.hikaria.ui.components.drawSwipeBackEdgeShadow
 import im.yunluo7.hikaria.ui.components.isTwoPane
 import im.yunluo7.hikaria.ui.components.needsLocalNetworkPermission
-import im.yunluo7.hikaria.ui.components.rememberContinuousAiPhase
 import im.yunluo7.hikaria.ui.components.rememberImeTargetVisible
 import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
 import im.yunluo7.hikaria.ui.components.rememberPredictiveBackState
@@ -556,7 +548,6 @@ fun MainScreen(store: AppStore) {
                 topBarAccountBoundsRef = topBarAccountBoundsRef,
                 onStatusPillClick = onStatusPillClick,
                 onOpenAccountSwitcher = onOpenAccountSwitcher,
-                onOpenAiAssistant = onOpenAiAssistant,
             )
         }
 
@@ -1426,136 +1417,37 @@ private fun RoomsTopBarActions(
     topBarAccountBoundsRef: Array<Rect>,
     onStatusPillClick: () -> Unit,
     onOpenAccountSwitcher: () -> Unit,
-    onOpenAiAssistant: () -> Unit,
 ) {
     val selfAccount = store.selfAccount
     val activeProfile = app?.accountRegistry?.active
-    val aiProfile by remember(store) { derivedStateOf { store.aiAssistantProfile } }
-    val aiUnread by remember(store) { derivedStateOf { store.aiAssistantUnreadCount() } }
-    val aiSelected by remember(store) {
-        derivedStateOf {
-            store.aiAssistantProfile.enabled && store.selectedRoomId == store.aiAssistantProfile.roomId
-        }
-    }
-    val aiGenerating by remember(store) { derivedStateOf { store.aiAssistantGenerating } }
     Row(
+        modifier = Modifier.onPlaced { topBarAccountBoundsRef[0] = it.boundsInRoot() },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (aiProfile.enabled) {
-            AiAssistantTopBarShortcut(
-                label = aiProfile.name,
-                selected = aiSelected,
-                generating = aiGenerating,
-                unreadCount = aiUnread,
-                onClick = onOpenAiAssistant,
-            )
-        }
-        Row(
-            modifier = Modifier.onPlaced { topBarAccountBoundsRef[0] = it.boundsInRoot() },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            BridgeStatusPill(
-                sessionState = store.sessionState,
-                connectionState = store.connectionState,
-                onClick = onStatusPillClick,
-                onLongClick = onOpenAccountSwitcher,
-            )
-            val avatarUin = selfAccount?.uin?.takeIf { it > 0L }
-                ?: activeProfile?.uin?.takeIf { it > 0L }
-            if (avatarUin != null) {
-                val avatarName = selfAccount?.nick?.ifBlank { activeProfile?.displayName.orEmpty() }
-                    ?: activeProfile?.displayName
-                    ?: avatarUin.toString()
-                ChatAvatar(
-                    id = avatarUin,
-                    name = avatarName,
-                    isGroup = false,
-                    size = 30.dp,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            onClick = onStatusPillClick,
-                            onLongClick = onOpenAccountSwitcher,
-                        ),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AiAssistantTopBarShortcut(
-    label: String,
-    selected: Boolean,
-    generating: Boolean,
-    unreadCount: Int,
-    onClick: () -> Unit,
-) {
-    val chatColors = LocalChatColors.current
-    val active = selected || generating
-    val glowAlpha by animateFloatAsState(
-        targetValue = when {
-            generating -> 0.95f
-            selected -> 0.85f
-            else -> 0.36f
-        },
-        animationSpec = tween(durationMillis = 240),
-        label = "androidAiTopBarGlow",
-    )
-    val aiPhase by rememberContinuousAiPhase(
-        active = active,
-        fast = generating,
-        baseCyclesPerSec = 0.24f,
-        fastCyclesPerSec = 0.50f,
-    )
-    val bgColor = if (chatColors.isDark) {
-        AiGlowEffect.AccentIndigo.copy(alpha = if (active) 0.22f else 0.12f)
-    } else {
-        AiGlowEffect.AccentIndigo.copy(alpha = if (active) 0.16f else 0.08f)
-    }
-
-    Box(
-        modifier = Modifier
-            .size(30.dp)
-            .clip(CircleShape)
-            .background(bgColor)
-            .drawBehind {
-                drawCircle(
-                    brush = AiGlowEffect.rotatingSweepBrush(
-                        phase = aiPhase,
-                        center = center,
-                        alpha = glowAlpha,
-                    ),
-                    radius = size.minDimension / 2f - 0.6.dp.toPx(),
-                    style = Stroke(width = 1.2.dp.toPx()),
-                )
-            }
-            .semantics { contentDescription = "打开 AI 助手（$label）" }
-            .clickable(role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        AiSparkleIcon(
-            modifier = Modifier.size(16.dp),
-            brush = if (active) {
-                AiGlowEffect.periodicLinearBrush(
-                    phase = aiPhase,
-                    width = 20f,
-                    height = 20f,
-                )
-            } else {
-                null
-            },
+        BridgeStatusPill(
+            sessionState = store.sessionState,
+            connectionState = store.connectionState,
+            onClick = onStatusPillClick,
+            onLongClick = onOpenAccountSwitcher,
         )
-        if (unreadCount > 0) {
-            Box(
+        val avatarUin = selfAccount?.uin?.takeIf { it > 0L }
+            ?: activeProfile?.uin?.takeIf { it > 0L }
+        if (avatarUin != null) {
+            val avatarName = selfAccount?.nick?.ifBlank { activeProfile?.displayName.orEmpty() }
+                ?: activeProfile?.displayName
+                ?: avatarUin.toString()
+            ChatAvatar(
+                id = avatarUin,
+                name = avatarName,
+                isGroup = false,
+                size = 30.dp,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(1.dp)
-                    .size(7.dp)
                     .clip(CircleShape)
-                    .background(chatColors.unreadBadge),
+                    .combinedClickable(
+                        onClick = onStatusPillClick,
+                        onLongClick = onOpenAccountSwitcher,
+                    ),
             )
         }
     }

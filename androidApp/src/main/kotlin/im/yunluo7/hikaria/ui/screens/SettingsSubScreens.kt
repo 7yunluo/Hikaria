@@ -2695,7 +2695,7 @@ private fun AndroidAiConfigSection(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "可随时从消息页顶栏 ✦ 快捷入口直达助手",
+                        text = "开启后会在消息列表显示助手会话，也可以直接从这里打开",
                         fontSize = 11.5.sp,
                         color = MiuixTheme.colorScheme.onBackgroundVariant,
                         modifier = Modifier.weight(1f),

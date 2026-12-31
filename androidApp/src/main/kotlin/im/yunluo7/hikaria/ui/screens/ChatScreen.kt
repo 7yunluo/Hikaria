@@ -91,8 +91,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -178,7 +182,6 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -213,6 +216,7 @@ import im.yunluo7.hikaria.data.deleteLastComposerToken
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.data.handleComposerDraftChange
 import im.yunluo7.hikaria.data.readBoundedBytesOrThrow
+import im.yunluo7.hikaria.data.shouldSuppressPostSendImeEcho
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.FileUploadProgress
@@ -1070,7 +1074,7 @@ fun ChatScreen(
             pendingMentions = emptyList()
         }
         if (rawCaption.isNotEmpty()) {
-            store.updateDraft(room.roomId, "")
+            store.clearDraftForSentMessage(room.roomId, clearText = true, clearReply = false)
         }
 
         var remainingCaption = cleanCaption
@@ -4336,24 +4340,26 @@ fun ChatScreen(
                     val pendingId = store.sendMessageReturningPendingId(room.roomId, currentDraft, activeMentions)
                     if (pendingId != null) {
                         pendingMentions = emptyList()
-                        transitionController.enqueueTextTransition(
-                            stableKey = pendingId,
-                            rawInputText = trimmedDraft,
-                            displayBody = MessageFormatter.formatOutgoingWithMentions(trimmedDraft, activeMentions),
-                            timestamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-                                .format(java.util.Date()),
-                            fromBubbleColor = sendAnimSurface,
-                            toBubbleColor = sendAnimColors.myBubble,
-                            fromTextColor = sendAnimOnSurface,
-                            toTextColor = sendAnimColors.onMyBubble,
-                            isLightTheme = !sendAnimColors.isDark,
-                            fontSizeSp = chatFontSizeSp,
-                            lineHeightSp = chatFontSizeSp * 1.4f,
-                            sendButtonColor = sendAnimPrimary,
-                            sendButtonIconTint = sendAnimOnPrimary,
-                            reply = replySnapshot,
-                            animatedEmojiEnabled = store.prefsState.animatedEmojiEnabled,
-                        )
+                        if (!pendingId.startsWith("bridge_sent_") && pendingId != "divider") {
+                            transitionController.enqueueTextTransition(
+                                stableKey = pendingId,
+                                rawInputText = trimmedDraft,
+                                displayBody = MessageFormatter.formatOutgoingWithMentions(trimmedDraft, activeMentions),
+                                timestamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                                    .format(java.util.Date()),
+                                fromBubbleColor = sendAnimSurface,
+                                toBubbleColor = sendAnimColors.myBubble,
+                                fromTextColor = sendAnimOnSurface,
+                                toTextColor = sendAnimColors.onMyBubble,
+                                isLightTheme = !sendAnimColors.isDark,
+                                fontSizeSp = chatFontSizeSp,
+                                lineHeightSp = chatFontSizeSp * 1.4f,
+                                sendButtonColor = sendAnimPrimary,
+                                sendButtonIconTint = sendAnimOnPrimary,
+                                reply = replySnapshot,
+                                animatedEmojiEnabled = store.prefsState.animatedEmojiEnabled,
+                            )
+                        }
                     }
                 }
                 val dispatchComposerSend: () -> Unit = {
@@ -9706,6 +9712,9 @@ private fun ComposerDraftTextField(
     val draft by remember(store, roomId) {
         derivedStateOf { store.draftFor(roomId) }
     }
+    val externalDraftRevision by remember(store, roomId) {
+        derivedStateOf { store.externalDraftRevisionFor(roomId) }
+    }
     val enterToSend by remember(store) {
         derivedStateOf { store.prefsState.enterToSend }
     }
@@ -9726,16 +9735,80 @@ private fun ComposerDraftTextField(
     val keyboardOptions = remember(enterToSend) {
         KeyboardOptions(imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default)
     }
+    val currentOnDraftChange by rememberUpdatedState(onDraftChange)
     val currentOnSend by rememberUpdatedState(onSend)
     val currentHasPendingAttachments by rememberUpdatedState(hasPendingAttachments)
-    val keyboardActions = remember(enterToSend, store, roomId) {
-        KeyboardActions(
-            onSend = {
-                if (enterToSend && (store.draftFor(roomId).isNotBlank() || currentHasPendingAttachments)) {
-                    currentOnSend()
+    val currentEnterToSend by rememberUpdatedState(enterToSend)
+
+    val textFieldState = remember(roomId) {
+        val initial = store.draftFor(roomId)
+        TextFieldState(initialText = initial, initialSelection = TextRange(initial.length))
+    }
+    val syncState = remember(roomId) {
+        object {
+            var lastSyncedText: String = store.draftFor(roomId)
+        }
+    }
+
+    fun triggerSendAndSyncClear() {
+        val currentText = textFieldState.text.toString()
+        if (currentText != store.draftFor(roomId) && currentText.isNotEmpty()) {
+            store.updateDraft(roomId, currentText)
+        }
+        if (store.draftFor(roomId).isNotBlank() || currentHasPendingAttachments) {
+            currentOnSend()
+            val afterDraft = store.draftFor(roomId)
+            syncState.lastSyncedText = afterDraft
+            if (textFieldState.text.toString() != afterDraft) {
+                textFieldState.setTextAndPlaceCursorAtEnd(afterDraft)
+            }
+        }
+    }
+
+    LaunchedEffect(roomId, textFieldState) {
+        snapshotFlow { textFieldState.text.toString() }
+            .distinctUntilChanged()
+            .collect { currentText ->
+                if (currentText == syncState.lastSyncedText) return@collect
+                val recentlyCleared = store.recentlyClearedDraftFor(roomId)
+                if (recentlyCleared != null && shouldSuppressPostSendImeEcho(
+                        lastSyncedText = store.draftFor(roomId),
+                        candidateText = currentText,
+                        lastSentText = recentlyCleared.text,
+                        elapsedSinceSendMs = System.currentTimeMillis() - recentlyCleared.clearedAtMs,
+                    )
+                ) {
+                    syncState.lastSyncedText = ""
+                    textFieldState.setTextAndPlaceCursorAtEnd("")
+                    return@collect
                 }
-            },
-        )
+                currentOnDraftChange(currentText)
+                val resolvedDraft = store.draftFor(roomId)
+                syncState.lastSyncedText = resolvedDraft
+                if (textFieldState.text.toString() != resolvedDraft) {
+                    textFieldState.setTextAndPlaceCursorAtEnd(resolvedDraft)
+                }
+            }
+    }
+
+    LaunchedEffect(roomId, draft, externalDraftRevision) {
+        val currentText = textFieldState.text.toString()
+        if (draft == currentText) {
+            syncState.lastSyncedText = draft
+            return@LaunchedEffect
+        }
+        if (draft.isEmpty() || draft != syncState.lastSyncedText) {
+            syncState.lastSyncedText = draft
+            textFieldState.setTextAndPlaceCursorAtEnd(draft)
+        }
+    }
+
+    val keyboardActionHandler = remember(store, roomId, textFieldState) {
+        KeyboardActionHandler {
+            if (currentEnterToSend) {
+                triggerSendAndSyncClear()
+            }
+        }
     }
     BoxWithConstraints(
         modifier = modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -9756,30 +9829,17 @@ private fun ComposerDraftTextField(
         } else {
             collapsedMaxHeight
         }
-        var textFieldValueState by remember(roomId) {
-            mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
-        }
-        val textFieldValue = if (textFieldValueState.text == draft) {
-            textFieldValueState
-        } else if (draft.isNotEmpty() && textFieldValueState.composition != null) {
-            textFieldValueState
-        } else {
-            TextFieldValue(draft, TextRange(draft.length))
-        }
-        SideEffect {
-            if (textFieldValueState != textFieldValue) {
-                textFieldValueState = textFieldValue
-            }
+        val isFieldEmpty by remember(textFieldState) {
+            derivedStateOf { textFieldState.text.isEmpty() }
         }
         BasicTextField(
-            value = textFieldValue,
-            onValueChange = { next ->
-                textFieldValueState = next
-                onDraftChange(next.text)
-            },
-            maxLines = Int.MAX_VALUE,
-            onTextLayout = { layout ->
-                val nextLineCount = layout.lineCount.coerceAtLeast(1)
+            state = textFieldState,
+            lineLimits = TextFieldLineLimits.MultiLine(
+                minHeightInLines = 1,
+                maxHeightInLines = Int.MAX_VALUE,
+            ),
+            onTextLayout = { getResult ->
+                val nextLineCount = getResult()?.lineCount?.coerceAtLeast(1) ?: 1
                 if (layoutLineCount != nextLineCount) {
                     layoutLineCount = nextLineCount
                 }
@@ -9787,7 +9847,7 @@ private fun ComposerDraftTextField(
             textStyle = textStyle,
             cursorBrush = cursorBrush,
             keyboardOptions = keyboardOptions,
-            keyboardActions = keyboardActions,
+            onKeyboardAction = keyboardActionHandler,
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(max = maxTextFieldHeight)
@@ -9795,7 +9855,7 @@ private fun ComposerDraftTextField(
                 .onGloballyPositioned { transitionController.updateInputFieldRect(it) }
                 .graphicsLayer { alpha = transitionController.composerFieldAlpha }
                 .onPreviewKeyEvent { keyEvent ->
-                    if (enterToSend &&
+                    if (currentEnterToSend &&
                         keyEvent.type == KeyEventType.KeyDown &&
                         (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
                         !keyEvent.isShiftPressed &&
@@ -9803,9 +9863,7 @@ private fun ComposerDraftTextField(
                         !keyEvent.isAltPressed &&
                         !keyEvent.isMetaPressed
                     ) {
-                        if (store.draftFor(roomId).isNotBlank() || currentHasPendingAttachments) {
-                            currentOnSend()
-                        }
+                        triggerSendAndSyncClear()
                         true
                     } else {
                         false
@@ -9816,8 +9874,8 @@ private fun ComposerDraftTextField(
                         onInputFocused()
                     }
                 },
-            decorationBox = { inner ->
-                if (draft.isEmpty()) {
+            decorator = TextFieldDecorator { inner ->
+                if (isFieldEmpty) {
                     Text(
                         text = composerPlaceholder,
                         style = placeholderStyle,

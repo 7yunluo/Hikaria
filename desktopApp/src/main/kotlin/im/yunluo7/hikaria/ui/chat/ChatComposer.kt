@@ -1321,24 +1321,26 @@ fun ChatComposer(
             if (pendingId != null) {
                 replaceComposerText("", 0)
                 selectedMentions.clear()
-                transitionController?.enqueueTextTransition(
-                    stableKey = pendingId,
-                    rawInputText = text,
-                    displayBody = MessageFormatter.formatOutgoingWithMentions(text, activeMentions),
-                    timestamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-                        .format(java.util.Date()),
-                    fromBubbleColor = liuli.acrylicBase,
-                    toBubbleColor = sendAnimChatColors.myBubble,
-                    fromTextColor = liuli.onGlass,
-                    toTextColor = sendAnimChatColors.onMyBubble,
-                    isLightTheme = !sendAnimChatColors.isDark,
-                    fontSizeSp = chatFontSizeSp,
-                    lineHeightSp = chatFontSizeSp * 1.4f,
-                    sendButtonColor = liuli.brand,
-                    sendButtonIconTint = liuli.onBrand,
-                    reply = replySnapshot,
-                    animatedEmojiEnabled = store.prefsState.animatedEmojiEnabled,
-                )
+                if (!pendingId.startsWith("bridge_sent_") && pendingId != "divider") {
+                    transitionController?.enqueueTextTransition(
+                        stableKey = pendingId,
+                        rawInputText = text,
+                        displayBody = MessageFormatter.formatOutgoingWithMentions(text, activeMentions),
+                        timestamp = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                            .format(java.util.Date()),
+                        fromBubbleColor = liuli.acrylicBase,
+                        toBubbleColor = sendAnimChatColors.myBubble,
+                        fromTextColor = liuli.onGlass,
+                        toTextColor = sendAnimChatColors.onMyBubble,
+                        isLightTheme = !sendAnimChatColors.isDark,
+                        fontSizeSp = chatFontSizeSp,
+                        lineHeightSp = chatFontSizeSp * 1.4f,
+                        sendButtonColor = liuli.brand,
+                        sendButtonIconTint = liuli.onBrand,
+                        reply = replySnapshot,
+                        animatedEmojiEnabled = store.prefsState.animatedEmojiEnabled,
+                    )
+                }
                 requestComposerFocus()
             }
         }

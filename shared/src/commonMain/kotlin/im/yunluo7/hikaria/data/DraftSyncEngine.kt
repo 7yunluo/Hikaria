@@ -483,3 +483,53 @@ fun ChatDraft.toSyncedLocalRecord(
         syncedBridgeKey = normalizeBridgeSyncKey(bridgeKey),
     )
 }
+
+/**
+ * Tracks a draft that was just cleared locally by sending a message so delayed remote draft-sync
+ * echoes (e.g., from a pre-send debounced push or minor clock skew between client and Bifröst)
+ * cannot resurrect the already-sent text back into the composer.
+ */
+data class RecentlyClearedDraft(
+    val text: String,
+    val clearedAtMs: Long,
+    val updatedAt: Long,
+)
+
+const val POST_SEND_REMOTE_DRAFT_SUPPRESS_MS: Long = 5_000L
+const val POST_SEND_IME_ECHO_SUPPRESS_MS: Long = 280L
+
+fun shouldSuppressStaleRemoteDraftAfterSend(
+    recentlyCleared: RecentlyClearedDraft?,
+    remoteText: String,
+    remoteUpdatedAt: Long,
+    nowMs: Long,
+    suppressWindowMs: Long = POST_SEND_REMOTE_DRAFT_SUPPRESS_MS,
+): Boolean {
+    if (recentlyCleared == null) return false
+    val elapsed = nowMs - recentlyCleared.clearedAtMs
+    if (elapsed < 0L || elapsed > suppressWindowMs) return false
+    val cleanRemote = remoteText.trim()
+    if (cleanRemote.isEmpty()) return false
+    val cleanCleared = recentlyCleared.text.trim()
+    if (cleanCleared.isNotEmpty() && cleanRemote == cleanCleared) return true
+    return remoteUpdatedAt > 0L && recentlyCleared.updatedAt > 0L && remoteUpdatedAt <= recentlyCleared.updatedAt
+}
+
+/**
+ * Guards against Android IMEs flushing their pre-clear composing buffer back into a freshly
+ * cleared composer immediately after Send.
+ */
+fun shouldSuppressPostSendImeEcho(
+    lastSyncedText: String,
+    candidateText: String,
+    lastSentText: String,
+    elapsedSinceSendMs: Long,
+    suppressWindowMs: Long = POST_SEND_IME_ECHO_SUPPRESS_MS,
+): Boolean {
+    if (lastSyncedText.isNotEmpty()) return false
+    if (elapsedSinceSendMs < 0L || elapsedSinceSendMs > suppressWindowMs) return false
+    val cleanSent = lastSentText.trim()
+    val cleanCandidate = candidateText.trim()
+    if (cleanSent.isEmpty() || cleanCandidate.isEmpty()) return false
+    return cleanCandidate == cleanSent
+}
