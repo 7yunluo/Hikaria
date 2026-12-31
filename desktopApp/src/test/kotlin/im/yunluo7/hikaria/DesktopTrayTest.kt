@@ -155,6 +155,18 @@ class DesktopTrayTest {
         assertEquals(11, atAllIncluded.totalUnread)
         assertEquals(listOf(-1007L, -1006L, -1002L, -1001L), atAllIncluded.unreadRooms.map { it.roomId })
 
+        // includeMutedInUnread only affects in-app stats; tray must stay notification-only
+        val withIncludeMuted = DesktopTrayMenuBuilder.buildSnapshot(
+            accountNick = "北原七七",
+            accountUin = 762300446L,
+            rooms = rooms,
+            prefs = prefs.copy(includeMutedInUnread = true),
+            isBridgeConnected = true,
+            onlineStatus = QqOnlineStatus.AWAY,
+        )
+        assertEquals(8, withIncludeMuted.totalUnread)
+        assertEquals(listOf(-1007L, -1002L, -1001L), withIncludeMuted.unreadRooms.map { it.roomId })
+
         val menu = DesktopTrayMenuBuilder.buildMenu(snapshot)
         val labels = menu.mapNotNull {
             when (it) {

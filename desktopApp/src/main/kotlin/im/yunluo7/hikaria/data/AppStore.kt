@@ -311,6 +311,9 @@ class AppStore(
         val filter: String,
         val query: String,
         val mode: NotificationMode,
+        val notifyPriority: Int,
+        val disableAtAll: Boolean,
+        val includeMutedInUnread: Boolean,
         val result: List<Room>,
     )
 
@@ -323,6 +326,9 @@ class AppStore(
     private class TotalUnreadCache(
         val roomsRef: List<Room>,
         val mode: NotificationMode,
+        val notifyPriority: Int,
+        val disableAtAll: Boolean,
+        val includeMutedInUnread: Boolean,
         val count: Int,
     )
 
@@ -4574,6 +4580,9 @@ class AppStore(
         val filter = selectedFilter
         val q = roomQuery.trim().lowercase()
         val mode = effectiveNotificationMode
+        val threshold = prefsState.notifyPriority.coerceIn(1, 5)
+        val disableAtAll = prefsState.disableAtAll
+        val includeMutedInUnread = prefsState.includeMutedInUnread
         val currentContacts = if (q.isNotEmpty()) contacts else null
         val cached = filteredRoomsCache
         if (cached != null &&
@@ -4582,6 +4591,9 @@ class AppStore(
             cached.filter == filter &&
             cached.query == q &&
             cached.mode == mode &&
+            cached.notifyPriority == threshold &&
+            cached.disableAtAll == disableAtAll &&
+            cached.includeMutedInUnread == includeMutedInUnread &&
             (q.isEmpty() || cached.contactsRef === currentContacts)
         ) {
             return cached.result
@@ -4603,7 +4615,13 @@ class AppStore(
             }
             val matchesFilter = when {
                 filter == "全部" -> true
-                filter == "未读" -> room.unreadCount > 0 || room.mention != MentionType.NONE
+                filter == "未读" -> room.isCountedAsUnreadIn(
+                    mode = mode,
+                    notifyPriority = threshold,
+                    disableAtAll = disableAtAll,
+                    includeMutedInUnread = includeMutedInUnread,
+                    requireUnreadCount = false,
+                )
                 filter == "群聊" -> room.isGroup
                 filter == "私聊" -> !room.isGroup
                 group != null -> (group.includeAllPersonal && !room.isGroup) || (groupRoomIdSet != null && room.roomId in groupRoomIdSet)
@@ -4633,6 +4651,9 @@ class AppStore(
             filter = filter,
             query = q,
             mode = mode,
+            notifyPriority = threshold,
+            disableAtAll = disableAtAll,
+            includeMutedInUnread = includeMutedInUnread,
             result = filtered,
         )
         return filtered
@@ -4664,17 +4685,40 @@ class AppStore(
     fun totalUnreadCount(): Int {
         val currentRooms = rooms
         val mode = effectiveNotificationMode
+        val threshold = prefsState.notifyPriority.coerceIn(1, 5)
+        val disableAtAll = prefsState.disableAtAll
+        val includeMutedInUnread = prefsState.includeMutedInUnread
         val cached = totalUnreadCache
-        if (cached != null && cached.roomsRef === currentRooms && cached.mode == mode) {
+        if (cached != null &&
+            cached.roomsRef === currentRooms &&
+            cached.mode == mode &&
+            cached.notifyPriority == threshold &&
+            cached.disableAtAll == disableAtAll &&
+            cached.includeMutedInUnread == includeMutedInUnread
+        ) {
             return cached.count
         }
         var total = 0
         for (room in currentRooms) {
-            if (!room.isBlockedIn(mode)) {
+            if (room.isCountedAsUnreadIn(
+                    mode = mode,
+                    notifyPriority = threshold,
+                    disableAtAll = disableAtAll,
+                    includeMutedInUnread = includeMutedInUnread,
+                    requireUnreadCount = true,
+                )
+            ) {
                 total += room.unreadCount
             }
         }
-        totalUnreadCache = TotalUnreadCache(currentRooms, mode, total)
+        totalUnreadCache = TotalUnreadCache(
+            roomsRef = currentRooms,
+            mode = mode,
+            notifyPriority = threshold,
+            disableAtAll = disableAtAll,
+            includeMutedInUnread = includeMutedInUnread,
+            count = total,
+        )
         return total
     }
 
@@ -12599,6 +12643,7 @@ class AppStore(
     fun setNotificationMode(mode: NotificationMode) = updatePrefs { it.copy(notificationMode = mode) }
     fun setNotifyPriority(priority: Int) = updatePrefs { it.copy(notifyPriority = priority.coerceIn(1, 5)) }
     fun setDisableAtAll(disabled: Boolean) = updatePrefs { it.copy(disableAtAll = disabled) }
+    fun setIncludeMutedInUnread(enabled: Boolean) = updatePrefs { it.copy(includeMutedInUnread = enabled) }
     fun setRemoveGroupEmotes(enabled: Boolean) = updatePrefs { it.copy(removeGroupEmotes = enabled) }
     fun setShowSelfAvatarInChat(enabled: Boolean) = updatePrefs { it.copy(showSelfAvatarInChat = enabled) }
     fun setShowMessageSeconds(enabled: Boolean) = updatePrefs { it.copy(showMessageSeconds = enabled) }

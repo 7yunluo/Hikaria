@@ -6,8 +6,8 @@ package im.yunluo7.hikaria.ui.chat
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.RoomListEntry
 import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
-import im.yunluo7.hikaria.platform.DesktopNotificationPolicy
 
 enum class RoomBannerDirection { UP, DOWN }
 
@@ -58,10 +58,11 @@ class RoomListNotificationTracker {
         prefs: AppPreferencesState,
         visibleRange: IntRange,
         searchActive: Boolean,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ): Boolean {
         // 搜索态下列表被过滤，不更新基线，避免退出搜索后误判为“新通知”
         if (searchActive) return false
-        val candidates = collect(entries, prefs)
+        val candidates = collect(entries, prefs, notificationMode)
         val byKey = candidates.associateBy { it.key }
         val hasViewport = !visibleRange.isEmpty()
         var changed = false
@@ -113,9 +114,10 @@ class RoomListNotificationTracker {
         prefs: AppPreferencesState,
         visibleRange: IntRange,
         searchActive: Boolean,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ): RoomListNotificationBanner? {
         if (searchActive || visibleRange.isEmpty() || entries.isEmpty()) return null
-        val candidates = collect(entries, prefs)
+        val candidates = collect(entries, prefs, notificationMode)
 
         val above = candidates.filter { it.index < visibleRange.first && dismissed[it.key] != it.signature }
         if (above.isNotEmpty()) {
@@ -160,12 +162,23 @@ class RoomListNotificationTracker {
             (cur.mention == MentionType.ALL && prev.mention == MentionType.NONE)
     }
 
-    private fun collect(entries: List<RoomListEntry>, prefs: AppPreferencesState): List<NotifiableEntry> =
+    private fun collect(
+        entries: List<RoomListEntry>,
+        prefs: AppPreferencesState,
+        notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
+    ): List<NotifiableEntry> =
         entries.mapIndexedNotNull { index, entry ->
             when (entry) {
                 is RoomListEntry.Conversation -> {
                     val room: Room = entry.room
-                    if (!DesktopNotificationPolicy.shouldIncludeRoomInTray(room, prefs)) {
+                    if (!room.isCountedAsUnreadIn(
+                            mode = notificationMode,
+                            notifyPriority = prefs.notifyPriority,
+                            disableAtAll = prefs.disableAtAll,
+                            includeMutedInUnread = prefs.includeMutedInUnread,
+                            requireUnreadCount = true,
+                        )
+                    ) {
                         null
                     } else {
                         NotifiableEntry(
@@ -179,7 +192,15 @@ class RoomListNotificationTracker {
                 }
 
                 is RoomListEntry.GroupAssistant -> {
-                    val matched = entry.rooms.filter { DesktopNotificationPolicy.shouldIncludeRoomInTray(it, prefs) }
+                    val matched = entry.rooms.filter {
+                        it.isCountedAsUnreadIn(
+                            mode = notificationMode,
+                            notifyPriority = prefs.notifyPriority,
+                            disableAtAll = prefs.disableAtAll,
+                            includeMutedInUnread = prefs.includeMutedInUnread,
+                            requireUnreadCount = true,
+                        )
+                    }
                     if (matched.isEmpty()) {
                         null
                     } else {

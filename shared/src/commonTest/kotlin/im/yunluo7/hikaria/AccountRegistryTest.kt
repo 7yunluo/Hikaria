@@ -104,6 +104,7 @@ class AccountRegistryTest {
     fun bridgeCredentialsAreAccountScoped() {
         assertTrue(AccountScopedPreferenceKeys.isAccountScoped("bridge_private_key"))
         assertTrue(AccountScopedPreferenceKeys.isAccountScoped("bridge_server_url"))
+        assertTrue(AccountScopedPreferenceKeys.isAccountScoped("include_muted_in_unread"))
         assertFalse(AccountScopedPreferenceKeys.isAccountScoped("theme_mode"))
     }
 }

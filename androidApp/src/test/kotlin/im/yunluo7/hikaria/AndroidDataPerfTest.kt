@@ -88,8 +88,21 @@ class AndroidDataPerfTest {
         assertSame(assistants1, assistants2)
         assertTrue(assistants1.isNotEmpty())
 
-        // Memoized unread counts
-        val expectedUnread = rooms.sumOf { it.unreadCount }
+        // Memoized unread counts（默认不统计免打扰/群助手会话）
+        val expectedUnread = rooms.sumOf { room ->
+            if (room.isCountedAsUnreadIn(
+                    mode = store.effectiveNotificationMode,
+                    notifyPriority = store.prefsState.notifyPriority,
+                    disableAtAll = store.prefsState.disableAtAll,
+                    includeMutedInUnread = store.prefsState.includeMutedInUnread,
+                    requireUnreadCount = true,
+                )
+            ) {
+                room.unreadCount
+            } else {
+                0
+            }
+        }
         assertEquals(expectedUnread, store.totalUnreadCount())
         assertEquals(store.totalUnreadCount(), store.totalUnreadCount())
         val initialSessions = store.notifyUnreadSessionCount()

@@ -336,11 +336,32 @@ fun RoomsScreen(
     val disableAtAll by remember(store) {
         derivedStateOf { store.prefsState.disableAtAll }
     }
+    val includeMutedInUnread by remember(store) {
+        derivedStateOf { store.prefsState.includeMutedInUnread }
+    }
     val voiceState = store.voiceCallController?.state?.collectAsState()?.value
-    val rooms = remember(store.rooms, store.contacts, store.selectedFilter, store.roomQuery, store.chatGroups, notificationMode) {
+    val rooms = remember(
+        store.rooms,
+        store.contacts,
+        store.selectedFilter,
+        store.roomQuery,
+        store.chatGroups,
+        notificationMode,
+        notifyPriority,
+        disableAtAll,
+        includeMutedInUnread,
+    ) {
         store.filteredRooms()
     }
-    val assistantRooms = remember(store.rooms, store.selectedFilter, store.roomQuery, notificationMode) {
+    val assistantRooms = remember(
+        store.rooms,
+        store.selectedFilter,
+        store.roomQuery,
+        notificationMode,
+        notifyPriority,
+        disableAtAll,
+        includeMutedInUnread,
+    ) {
         if (notificationMode == NotificationMode.QQ_NATIVE &&
             store.roomQuery.isBlank() &&
             (store.selectedFilter == "全部" || store.selectedFilter == "未读")
@@ -349,7 +370,15 @@ fun RoomsScreen(
                 .filterNot { it.isPinned }
                 .let { list ->
                     if (store.selectedFilter == "未读") {
-                        list.filter { it.unreadCount > 0 || it.effectiveMention != MentionType.NONE }
+                        list.filter {
+                            it.isCountedAsUnreadIn(
+                                mode = notificationMode,
+                                notifyPriority = notifyPriority,
+                                disableAtAll = disableAtAll,
+                                includeMutedInUnread = includeMutedInUnread,
+                                requireUnreadCount = false,
+                            )
+                        }
                     } else {
                         list
                     }
@@ -1083,6 +1112,9 @@ fun RoomsScreen(
         isSearchMode = isSearchMode || isAiSearchMode,
         selectedFilter = store.selectedFilter,
         disableAtAll = disableAtAll,
+        notificationMode = notificationMode,
+        notifyPriority = notifyPriority,
+        includeMutedInUnread = includeMutedInUnread,
         onHighlightEntry = onHighlightEntry,
         modifier = Modifier
             .align(Alignment.TopCenter)
@@ -1709,6 +1741,9 @@ private fun RoomsNotificationJumpOverlay(
     isSearchMode: Boolean,
     selectedFilter: String,
     disableAtAll: Boolean,
+    notificationMode: NotificationMode,
+    notifyPriority: Int,
+    includeMutedInUnread: Boolean,
     onHighlightEntry: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1753,20 +1788,49 @@ private fun RoomsNotificationJumpOverlay(
     }
     val notificationTracker = remember(selectedFilter) { RoomListNotificationTracker() }
     var trackerRevision by remember(selectedFilter) { mutableIntStateOf(0) }
-    LaunchedEffect(entries, disableAtAll, visibleEntryRange, isSearchMode, notificationTracker) {
-        if (notificationTracker.observe(entries, disableAtAll, visibleEntryRange, isSearchMode)) {
+    LaunchedEffect(
+        entries,
+        disableAtAll,
+        notificationMode,
+        notifyPriority,
+        includeMutedInUnread,
+        visibleEntryRange,
+        isSearchMode,
+        notificationTracker,
+    ) {
+        if (notificationTracker.observe(
+                entries = entries,
+                disableAtAll = disableAtAll,
+                visibleRange = visibleEntryRange,
+                searchActive = isSearchMode,
+                notificationMode = notificationMode,
+                notifyPriority = notifyPriority,
+                includeMutedInUnread = includeMutedInUnread,
+            )
+        ) {
             trackerRevision += 1
         }
     }
     val notificationBanner = remember(
         entries,
         disableAtAll,
+        notificationMode,
+        notifyPriority,
+        includeMutedInUnread,
         visibleEntryRange,
         isSearchMode,
         trackerRevision,
         notificationTracker,
     ) {
-        notificationTracker.resolve(entries, disableAtAll, visibleEntryRange, isSearchMode)
+        notificationTracker.resolve(
+            entries = entries,
+            disableAtAll = disableAtAll,
+            visibleRange = visibleEntryRange,
+            searchActive = isSearchMode,
+            notificationMode = notificationMode,
+            notifyPriority = notifyPriority,
+            includeMutedInUnread = includeMutedInUnread,
+        )
     }
     var lastRenderedBanner by remember { mutableStateOf<RoomListNotificationBanner?>(null) }
     LaunchedEffect(notificationBanner) {

@@ -54,6 +54,7 @@ data class AppPreferencesState(
     val notificationMode: NotificationMode? = null,
     val notifyPriority: Int = 3,
     val disableAtAll: Boolean = false,
+    val includeMutedInUnread: Boolean = false,
     val removeGroupEmotes: Boolean = false,
     val backgroundKeepAlive: Boolean = true,
     val notificationsEnabled: Boolean = true,
@@ -148,6 +149,7 @@ class AppPreferences(
         notificationMode = NotificationMode.fromId(accountPrefs.getString(KEY_NOTIFICATION_MODE, null)),
         notifyPriority = accountPrefs.getInt(KEY_NOTIFY_PRIORITY, 3).coerceIn(1, 5),
         disableAtAll = accountPrefs.getBoolean(KEY_DISABLE_AT_ALL, false),
+        includeMutedInUnread = accountPrefs.getBoolean(KEY_INCLUDE_MUTED_IN_UNREAD, false),
         removeGroupEmotes = accountPrefs.getBoolean(KEY_REMOVE_GROUP_EMOTES, false),
         backgroundKeepAlive = globalPrefs.getBoolean(KEY_BACKGROUND_KEEP_ALIVE, true),
         notificationsEnabled = globalPrefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true),
@@ -275,6 +277,7 @@ class AppPreferences(
         val normPriority = state.notifyPriority.coerceIn(1, 5)
         if (prev == null || prev.notifyPriority != normPriority) aEdit().putInt(KEY_NOTIFY_PRIORITY, normPriority)
         if (prev == null || prev.disableAtAll != state.disableAtAll) aEdit().putBoolean(KEY_DISABLE_AT_ALL, state.disableAtAll)
+        if (prev == null || prev.includeMutedInUnread != state.includeMutedInUnread) aEdit().putBoolean(KEY_INCLUDE_MUTED_IN_UNREAD, state.includeMutedInUnread)
         if (prev == null || prev.removeGroupEmotes != state.removeGroupEmotes) aEdit().putBoolean(KEY_REMOVE_GROUP_EMOTES, state.removeGroupEmotes)
         if (prev == null || prev.notifySystemRequests != state.notifySystemRequests) aEdit().putBoolean(KEY_NOTIFY_SYSTEM_REQUESTS, state.notifySystemRequests)
         if (prev == null || prev.bridgeConfig.serverUrl != state.bridgeConfig.serverUrl) aEdit().putString(KEY_SERVER_URL, state.bridgeConfig.serverUrl)
@@ -426,6 +429,7 @@ class AppPreferences(
         private const val KEY_NOTIFICATION_MODE = "notification_mode"
         private const val KEY_NOTIFY_PRIORITY = "notify_priority"
         private const val KEY_DISABLE_AT_ALL = "disable_at_all"
+        private const val KEY_INCLUDE_MUTED_IN_UNREAD = "include_muted_in_unread"
         private const val KEY_REMOVE_GROUP_EMOTES = "remove_group_emotes"
         private const val KEY_BACKGROUND_KEEP_ALIVE = "background_keep_alive"
         private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"

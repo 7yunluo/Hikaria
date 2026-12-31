@@ -3029,6 +3029,14 @@ private fun NotificationSettingsTab(store: AppStore) {
         )
         SettingsGroupDivider()
         SettingsSwitchRow(
+            title = "统计免打扰会话的未读",
+            summary = "关闭后，未读筛选、新消息提示条与未读角标仅统计当前开启通知的会话",
+            icon = MiuixIcons.Messages,
+            checked = prefs.includeMutedInUnread,
+            onCheckedChange = store::setIncludeMutedInUnread,
+        )
+        SettingsGroupDivider()
+        SettingsSwitchRow(
             title = "显示同步消息提示 Toast",
             summary = "拉取云端消息完成时显示简短悬浮提示",
             icon = MiuixIcons.Info,

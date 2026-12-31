@@ -301,9 +301,13 @@ fun WindowScope.RoomsPane(
         derivedStateOf {
             val filteredRooms = store.filteredRooms()
             val assistantRooms = filterAssistantRoomsForList(
-                store.groupAssistantRooms(),
-                store.selectedFilter,
-                store.roomQuery,
+                assistantRooms = store.groupAssistantRooms(),
+                selectedFilter = store.selectedFilter,
+                roomQuery = store.roomQuery,
+                notificationMode = store.effectiveNotificationMode,
+                notifyPriority = store.prefsState.notifyPriority,
+                disableAtAll = store.prefsState.disableAtAll,
+                includeMutedInUnread = store.prefsState.includeMutedInUnread,
             )
             buildRoomListEntries(filteredRooms, assistantRooms)
         }
@@ -985,22 +989,24 @@ private fun BoxScope.RoomsNotificationBannerOverlay(
     val selectedFilter = store.selectedFilter
     val roomQuery = store.roomQuery
     val prefsState = store.prefsState
+    val notificationMode = store.effectiveNotificationMode
     val notificationTracker = remember(store, selectedFilter) { RoomListNotificationTracker() }
     var trackerRevision by remember(store, selectedFilter) { mutableStateOf(0) }
-    LaunchedEffect(entries, prefsState, visibleEntryRange, roomQuery, notificationTracker) {
-        if (notificationTracker.observe(entries, prefsState, visibleEntryRange, roomQuery.isNotBlank())) {
+    LaunchedEffect(entries, prefsState, notificationMode, visibleEntryRange, roomQuery, notificationTracker) {
+        if (notificationTracker.observe(entries, prefsState, visibleEntryRange, roomQuery.isNotBlank(), notificationMode)) {
             trackerRevision += 1
         }
     }
     val notificationBanner = remember(
         entries,
         prefsState,
+        notificationMode,
         visibleEntryRange,
         roomQuery,
         trackerRevision,
         notificationTracker,
     ) {
-        notificationTracker.resolve(entries, prefsState, visibleEntryRange, roomQuery.isNotBlank())
+        notificationTracker.resolve(entries, prefsState, visibleEntryRange, roomQuery.isNotBlank(), notificationMode)
     }
     val topBanner = notificationBanner?.takeIf { it.direction == RoomBannerDirection.UP }
     val bottomBanner = notificationBanner?.takeIf { it.direction == RoomBannerDirection.DOWN }

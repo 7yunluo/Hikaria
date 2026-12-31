@@ -165,11 +165,19 @@ class NotificationModeSwitchTest {
             val initial = store.load()
             assertNull(initial.notificationMode)
             assertEquals(3, initial.notifyPriority)
+            assertFalse(initial.includeMutedInUnread)
 
-            store.save(initial.copy(notificationMode = NotificationMode.PRIORITY, notifyPriority = 4))
+            store.save(
+                initial.copy(
+                    notificationMode = NotificationMode.PRIORITY,
+                    notifyPriority = 4,
+                    includeMutedInUnread = true,
+                ),
+            )
             val reloaded = store.load()
             assertEquals(NotificationMode.PRIORITY, reloaded.notificationMode)
             assertEquals(4, reloaded.notifyPriority)
+            assertTrue(reloaded.includeMutedInUnread)
         } finally {
             tempFile.delete()
         }

@@ -24,6 +24,7 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.MessageReaction
 import im.yunluo7.hikaria.model.MessageReactionUser
 import im.yunluo7.hikaria.model.MessageReactionUsersResult
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.OnlineAccountInfo
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomHistoryFetchProgress
@@ -1249,6 +1250,111 @@ class AppStoreTest {
         assertEquals("1", formatNavUnreadBadge(1))
         assertEquals("99", formatNavUnreadBadge(99))
         assertEquals("99+", formatNavUnreadBadge(100))
+    }
+
+    @Test
+    fun includeMutedInUnreadControlsUnreadTabFirstRoomAndBadgesInBothModes() {
+        val store = AppStore()
+        val notifyGroup = Room(
+            roomId = -201L,
+            roomName = "正常群",
+            unreadCount = 2,
+            priority = 4,
+            notifyMode = RoomNotifyMode.NOTIFY,
+            utime = 3000L,
+        )
+        val mutedGroup = Room(
+            roomId = -202L,
+            roomName = "免打扰群",
+            unreadCount = 5,
+            priority = 2,
+            notifyMode = RoomNotifyMode.RECEIVE_NO_NOTIFY,
+            utime = 6000L,
+        )
+        val mutedAtMeGroup = Room(
+            roomId = -203L,
+            roomName = "免打扰被@群",
+            unreadCount = 1,
+            priority = 2,
+            notifyMode = RoomNotifyMode.RECEIVE_NO_NOTIFY,
+            mention = MentionType.ME,
+            utime = 4000L,
+        )
+        val mutedAtAllGroup = Room(
+            roomId = -204L,
+            roomName = "免打扰@全体群",
+            unreadCount = 3,
+            priority = 2,
+            notifyMode = RoomNotifyMode.RECEIVE_NO_NOTIFY,
+            mention = MentionType.ALL,
+            utime = 5000L,
+        )
+        val blockedGroup = Room(
+            roomId = -205L,
+            roomName = "屏蔽群",
+            unreadCount = 7,
+            priority = 4,
+            notifyMode = RoomNotifyMode.BLOCK,
+            mention = MentionType.ME,
+            utime = 7000L,
+        )
+        val assistantMuted = Room(
+            roomId = -206L,
+            roomName = "助手群",
+            unreadCount = 4,
+            priority = 2,
+            notifyMode = RoomNotifyMode.GROUP_ASSISTANT,
+            utime = 2000L,
+        )
+        store.seedStateForTest(
+            rooms = listOf(notifyGroup, mutedGroup, mutedAtMeGroup, mutedAtAllGroup, blockedGroup, assistantMuted),
+        )
+        store.setNotificationMode(NotificationMode.QQ_NATIVE)
+        store.selectFilter("未读")
+
+        // QQ 原生模式 + 默认不统计免打扰
+        assertEquals(6, store.totalUnreadCount()) // 2 + 1 + 3
+        assertEquals(3, store.notifyUnreadSessionCount())
+        assertEquals(listOf(-204L, -203L, -201L), store.filteredRooms().map { it.roomId })
+        assertEquals(-204L, store.firstFilteredRoomId())
+
+        // 屏蔽 @全体 后排除 mutedAtAllGroup
+        store.setDisableAtAll(true)
+        assertEquals(3, store.totalUnreadCount()) // 2 + 1
+        assertEquals(2, store.notifyUnreadSessionCount())
+        assertEquals(listOf(-203L, -201L), store.filteredRooms().map { it.roomId })
+        assertEquals(-203L, store.firstFilteredRoomId())
+
+        // 开启统计免打扰：含免打扰与助手群，仍排除屏蔽群
+        store.setIncludeMutedInUnread(true)
+        assertEquals(15, store.totalUnreadCount()) // 2 + 5 + 1 + 3 + 4
+        assertEquals(5, store.notifyUnreadSessionCount())
+        assertEquals(listOf(-202L, -204L, -203L, -201L), store.filteredRooms().map { it.roomId })
+        assertEquals(-202L, store.firstFilteredRoomId())
+
+        // 优先级模式（阈值 3）
+        store.setNotificationMode(NotificationMode.PRIORITY)
+        store.setNotifyPriority(3)
+        store.setDisableAtAll(false)
+        store.setIncludeMutedInUnread(false)
+        assertEquals(13, store.totalUnreadCount()) // 7 + 3 + 1 + 2
+        assertEquals(4, store.notifyUnreadSessionCount())
+        assertEquals(listOf(-205L, -204L, -203L, -201L), store.filteredRooms().map { it.roomId })
+        assertEquals(-205L, store.firstFilteredRoomId())
+
+        // 阈值调到 5：仅保留带 @ 的会话
+        store.setNotifyPriority(5)
+        assertEquals(11, store.totalUnreadCount()) // 7 + 3 + 1
+        assertEquals(3, store.notifyUnreadSessionCount())
+        assertEquals(listOf(-205L, -204L, -203L), store.filteredRooms().map { it.roomId })
+        assertEquals(-205L, store.firstFilteredRoomId())
+
+        // 开启统计免打扰：包含所有会话
+        store.setIncludeMutedInUnread(true)
+        assertEquals(22, store.totalUnreadCount())
+        assertEquals(6, store.notifyUnreadSessionCount())
+        assertEquals(listOf(-205L, -202L, -204L, -203L, -201L, -206L), store.filteredRooms().map { it.roomId })
+        assertEquals(-205L, store.firstFilteredRoomId())
     }
 
     @Test

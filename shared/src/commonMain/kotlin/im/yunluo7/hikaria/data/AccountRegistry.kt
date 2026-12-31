@@ -182,6 +182,7 @@ object AccountScopedPreferenceKeys {
         "notification_mode",
         "notify_priority",
         "disable_at_all",
+        "include_muted_in_unread",
         "remove_group_emotes",
         "notify_system_requests",
         "anti_recall_enabled",

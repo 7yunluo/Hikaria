@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
 
 @Immutable
@@ -38,6 +39,10 @@ fun filterAssistantRoomsForList(
     assistantRooms: List<Room>,
     selectedFilter: String,
     roomQuery: String,
+    notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
+    notifyPriority: Int = 3,
+    disableAtAll: Boolean = false,
+    includeMutedInUnread: Boolean = false,
 ): List<Room> {
     if (assistantRooms.isEmpty() || roomQuery.isNotBlank() || (selectedFilter != "全部" && selectedFilter != "未读")) {
         return emptyList()
@@ -46,7 +51,14 @@ fun filterAssistantRoomsForList(
     val out = ArrayList<Room>(assistantRooms.size)
     for (room in assistantRooms) {
         if (room.isPinned) continue
-        if (!unreadOnly || room.unreadCount > 0 || room.mention != MentionType.NONE) {
+        if (!unreadOnly || room.isCountedAsUnreadIn(
+                mode = notificationMode,
+                notifyPriority = notifyPriority,
+                disableAtAll = disableAtAll,
+                includeMutedInUnread = includeMutedInUnread,
+                requireUnreadCount = false,
+            )
+        ) {
             out.add(room)
         }
     }

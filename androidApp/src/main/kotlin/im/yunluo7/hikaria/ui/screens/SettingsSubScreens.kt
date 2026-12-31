@@ -2189,6 +2189,14 @@ fun NotificationSettingsScreen(
                 )
                 GroupDivider()
                 GlassSwitchPreference(
+                    title = "统计免打扰会话的未读",
+                    summary = "关闭后，未读筛选、新消息提示条与未读角标仅统计当前开启通知的会话",
+                    startAction = { SettingIcon(MiuixIcons.Messages) },
+                    checked = prefs.includeMutedInUnread,
+                    onCheckedChange = store::setIncludeMutedInUnread,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
                     title = "好友与群验证通知",
                     summary = "收到新的加好友或入群申请时发送系统通知",
                     startAction = { SettingIcon(MiuixIcons.Info) },

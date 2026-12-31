@@ -140,6 +140,38 @@ data class Room(
     fun isBlockedIn(mode: NotificationMode): Boolean = mode == NotificationMode.QQ_NATIVE && isBlockedGroup
 
     fun isInGroupAssistantIn(mode: NotificationMode): Boolean = mode == NotificationMode.QQ_NATIVE && isInGroupAssistant
+
+    fun isNotifiableUnreadIn(
+        mode: NotificationMode,
+        notifyPriority: Int,
+        disableAtAll: Boolean,
+        requireUnreadCount: Boolean = true,
+    ): Boolean {
+        if (isBlockedIn(mode)) return false
+        val mention = effectiveMention
+        val hasEffectiveMention = mention == MentionType.ME || (mention == MentionType.ALL && !disableAtAll)
+        if (requireUnreadCount) {
+            if (unreadCount <= 0) return false
+        } else if (unreadCount <= 0 && !hasEffectiveMention) {
+            return false
+        }
+        return if (!isMutedIn(mode, notifyPriority)) true else hasEffectiveMention
+    }
+
+    fun isCountedAsUnreadIn(
+        mode: NotificationMode,
+        notifyPriority: Int,
+        disableAtAll: Boolean,
+        includeMutedInUnread: Boolean,
+        requireUnreadCount: Boolean = true,
+    ): Boolean {
+        if (isBlockedIn(mode)) return false
+        return if (includeMutedInUnread) {
+            if (requireUnreadCount) unreadCount > 0 else (unreadCount > 0 || effectiveMention != MentionType.NONE)
+        } else {
+            isNotifiableUnreadIn(mode, notifyPriority, disableAtAll, requireUnreadCount)
+        }
+    }
 }
 
 @Immutable

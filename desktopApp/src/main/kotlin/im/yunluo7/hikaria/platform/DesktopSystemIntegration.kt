@@ -127,24 +127,12 @@ object DesktopNotificationPolicy {
         room: Room,
         prefs: AppPreferencesState,
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
-    ): Boolean {
-        if (room.unreadCount <= 0) return false
-        val mention = room.effectiveMention
-        if (notificationMode == NotificationMode.PRIORITY) {
-            return room.priority >= prefs.notifyPriority.coerceIn(1, 5) ||
-                mention == MentionType.ME ||
-                (mention == MentionType.ALL && !prefs.disableAtAll)
-        }
-        return when (room.effectiveNotifyMode) {
-            RoomNotifyMode.BLOCK -> false
-            RoomNotifyMode.NOTIFY -> true
-            RoomNotifyMode.RECEIVE_NO_NOTIFY, RoomNotifyMode.GROUP_ASSISTANT -> when (mention) {
-                MentionType.ME -> true
-                MentionType.ALL -> !prefs.disableAtAll
-                MentionType.NONE -> false
-            }
-        }
-    }
+    ): Boolean = room.isNotifiableUnreadIn(
+        mode = notificationMode,
+        notifyPriority = prefs.notifyPriority,
+        disableAtAll = prefs.disableAtAll,
+        requireUnreadCount = true,
+    )
 }
 
 internal sealed interface FreedesktopNotificationSignal {

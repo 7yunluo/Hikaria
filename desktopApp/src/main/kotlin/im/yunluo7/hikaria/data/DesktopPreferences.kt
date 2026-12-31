@@ -83,6 +83,7 @@ data class AppPreferencesState(
     val notificationMode: NotificationMode? = null,
     val notifyPriority: Int = 3,
     val disableAtAll: Boolean = false,
+    val includeMutedInUnread: Boolean = false,
     val removeGroupEmotes: Boolean = false,
     val backgroundKeepAlive: Boolean = true,
     val notificationsEnabled: Boolean = true,
@@ -213,6 +214,7 @@ class DesktopPreferences(
                 notificationMode = NotificationMode.fromId(obj.optString(KEY_NOTIFICATION_MODE, "")),
                 notifyPriority = obj.optInt(KEY_NOTIFY_PRIORITY, 3).coerceIn(1, 5),
                 disableAtAll = obj.optBoolean(KEY_DISABLE_AT_ALL, false),
+                includeMutedInUnread = obj.optBoolean(KEY_INCLUDE_MUTED_IN_UNREAD, false),
                 removeGroupEmotes = obj.optBoolean(KEY_REMOVE_GROUP_EMOTES, false),
                 backgroundKeepAlive = obj.optBoolean(KEY_BACKGROUND_KEEP_ALIVE, true),
                 notificationsEnabled = obj.optBoolean(KEY_NOTIFICATIONS_ENABLED, true),
@@ -401,6 +403,7 @@ class DesktopPreferences(
         state.notificationMode?.let { put(KEY_NOTIFICATION_MODE, it.id) }
         put(KEY_NOTIFY_PRIORITY, state.notifyPriority.coerceIn(1, 5))
         put(KEY_DISABLE_AT_ALL, state.disableAtAll)
+        put(KEY_INCLUDE_MUTED_IN_UNREAD, state.includeMutedInUnread)
         put(KEY_REMOVE_GROUP_EMOTES, state.removeGroupEmotes)
         put(KEY_BACKGROUND_KEEP_ALIVE, state.backgroundKeepAlive)
         put(KEY_NOTIFICATIONS_ENABLED, state.notificationsEnabled)
@@ -570,6 +573,7 @@ class DesktopPreferences(
         private const val KEY_NOTIFICATION_MODE = "notification_mode"
         private const val KEY_NOTIFY_PRIORITY = "notify_priority"
         private const val KEY_DISABLE_AT_ALL = "disable_at_all"
+        private const val KEY_INCLUDE_MUTED_IN_UNREAD = "include_muted_in_unread"
         private const val KEY_REMOVE_GROUP_EMOTES = "remove_group_emotes"
         private const val KEY_BACKGROUND_KEEP_ALIVE = "background_keep_alive"
         private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"

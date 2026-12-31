@@ -5,6 +5,7 @@ package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.model.MentionType
+import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.ui.screens.RoomBannerDirection
@@ -28,12 +29,14 @@ class RoomListNotificationBannerTest {
         name: String = "room$id",
         unread: Int = 0,
         utime: Long = 0L,
+        priority: Int = 3,
         mode: RoomNotifyMode = RoomNotifyMode.NOTIFY,
         mention: MentionType = MentionType.NONE,
     ) = Room(
         roomId = id,
         roomName = name,
         unreadCount = unread,
+        priority = priority,
         utime = utime,
         notifyMode = mode,
         mention = mention,
@@ -129,6 +132,33 @@ class RoomListNotificationBannerTest {
         ) + filler
         assertNull(tracker.resolve(mutedAtAll, prefs.copy(disableAtAll = true), 1..4, false))
         assertNotNull(tracker.resolve(mutedAtAll, prefs.copy(disableAtAll = false), 1..4, false))
+    }
+
+    @Test
+    fun includeMutedAndPriorityModeWorkForBanner() {
+        val tracker = RoomListNotificationTracker()
+        val filler = readFiller(10, 4)
+
+        // QQ 原生模式：includeMutedInUnread = true 包含免打扰与群助手，仍排除屏蔽群
+        val muted = listOf(conv(room(-1, unread = 3, utime = 1, mode = RoomNotifyMode.RECEIVE_NO_NOTIFY))) + filler
+        val blocked = listOf(conv(room(-2, unread = 3, utime = 1, mode = RoomNotifyMode.BLOCK, mention = MentionType.ME))) + filler
+        val assistantNoMention = listOf(assistant(room(-3, "A", unread = 2, utime = 10, mode = RoomNotifyMode.GROUP_ASSISTANT))) + filler
+        assertNotNull(tracker.resolve(muted, prefs.copy(includeMutedInUnread = true), 1..4, false))
+        assertNull(tracker.resolve(blocked, prefs.copy(includeMutedInUnread = true), 1..4, false))
+        assertNotNull(tracker.resolve(assistantNoMention, prefs.copy(includeMutedInUnread = true), 1..4, false))
+
+        // 优先级模式：低优先级普通未读在 includeMutedInUnread = false 时不提示
+        val lowPriority = listOf(conv(room(-10, unread = 2, utime = 100, priority = 2, mode = RoomNotifyMode.NOTIFY))) + filler
+        val lowAtMe = listOf(conv(room(-11, unread = 2, utime = 100, priority = 2, mode = RoomNotifyMode.NOTIFY, mention = MentionType.ME))) + filler
+        val lowAtAll = listOf(conv(room(-12, unread = 2, utime = 100, priority = 2, mode = RoomNotifyMode.NOTIFY, mention = MentionType.ALL))) + filler
+        val priorityPrefs = prefs.copy(notifyPriority = 3, includeMutedInUnread = false)
+
+        assertNull(tracker.resolve(lowPriority, priorityPrefs, 1..4, false, NotificationMode.PRIORITY))
+        assertTrue(tracker.resolve(lowAtMe, priorityPrefs, 1..4, false, NotificationMode.PRIORITY)!!.hasMentionMe)
+        assertNotNull(tracker.resolve(lowAtAll, priorityPrefs, 1..4, false, NotificationMode.PRIORITY))
+        assertNull(tracker.resolve(lowAtAll, priorityPrefs.copy(disableAtAll = true), 1..4, false, NotificationMode.PRIORITY))
+        assertNotNull(tracker.resolve(lowPriority, priorityPrefs.copy(includeMutedInUnread = true), 1..4, false, NotificationMode.PRIORITY))
+        assertNotNull(tracker.resolve(lowPriority, priorityPrefs.copy(notifyPriority = 2), 1..4, false, NotificationMode.PRIORITY))
     }
 
     @Test
