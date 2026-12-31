@@ -1112,6 +1112,60 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         return list
     }
 
+    fun loadMessagesInRange(
+        roomId: Long,
+        startTimeMs: Long,
+        endTimeMs: Long? = null,
+    ): List<Message> = synchronized(dbLock) {
+        runCatching {
+            val conn = conn()
+            val list = ArrayList<Message>()
+            val ps = if (endTimeMs != null) {
+                prepareCachedLocked(conn, SQL_LOAD_MESSAGES_IN_RANGE).apply {
+                    setLong(1, roomId)
+                    setLong(2, startTimeMs)
+                    setLong(3, endTimeMs)
+                }
+            } else {
+                prepareCachedLocked(conn, SQL_LOAD_MESSAGES_SINCE).apply {
+                    setLong(1, roomId)
+                    setLong(2, startTimeMs)
+                }
+            }
+            ps.executeQuery().use { rs ->
+                while (rs.next()) {
+                    LocalCacheCodec.decodeMessage(rs.getString(1))?.let(list::add)
+                }
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    fun loadMessagesSinceMessageId(
+        roomId: Long,
+        anchorMessageId: String,
+    ): List<Message>? = synchronized(dbLock) {
+        if (anchorMessageId.isBlank()) return@synchronized null
+        runCatching {
+            val conn = conn()
+            val anchorTime = prepareCachedLocked(conn, SQL_FIND_MESSAGE_TIME).let { ps ->
+                ps.setLong(1, roomId)
+                ps.setString(2, anchorMessageId)
+                ps.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else null }
+            } ?: return@runCatching null
+            val list = ArrayList<Message>()
+            val ps = prepareCachedLocked(conn, SQL_LOAD_MESSAGES_SINCE)
+            ps.setLong(1, roomId)
+            ps.setLong(2, anchorTime)
+            ps.executeQuery().use { rs ->
+                while (rs.next()) {
+                    LocalCacheCodec.decodeMessage(rs.getString(1))?.let(list::add)
+                }
+            }
+            list
+        }.getOrNull()
+    }
+
     fun loadMessagesBefore(
         roomId: Long,
         beforeTime: Long,
@@ -1878,6 +1932,12 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
             "INSERT OR REPLACE INTO messages (room_id, message_id, sender_id, time, deleted, has_image, content, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
         const val SQL_LOAD_RECENT_MESSAGES =
             "SELECT payload_json FROM messages WHERE room_id = ? ORDER BY time DESC, message_id DESC LIMIT ?"
+        const val SQL_LOAD_MESSAGES_SINCE =
+            "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND time >= ? ORDER BY time ASC, message_id ASC"
+        const val SQL_LOAD_MESSAGES_IN_RANGE =
+            "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND time >= ? AND time <= ? ORDER BY time ASC, message_id ASC"
+        const val SQL_FIND_MESSAGE_TIME =
+            "SELECT time FROM messages WHERE room_id = ? AND message_id = ? LIMIT 1"
         const val SQL_LOAD_MESSAGES_BEFORE_WITH_ID =
             "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time < ? OR (time = ? AND message_id < ?)) ORDER BY time DESC, message_id DESC LIMIT ?"
         const val SQL_LOAD_MESSAGES_BEFORE_NO_ID =

@@ -4,6 +4,8 @@
 package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
+import im.yunluo7.hikaria.ai.AiConfig
+import im.yunluo7.hikaria.ai.AiConfigCodec
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.platform.WindowsRenderBackend
@@ -135,6 +137,7 @@ data class AppPreferencesState(
     val windowsRenderBackend: WindowsRenderBackend = WindowsRenderBackend.AUTO,
     val quoteEnabled: Boolean = false,
     val autoCheckUpdates: Boolean = true,
+    val aiConfig: AiConfig = AiConfig(),
 ) {
     val effectiveComposerPlaceholder: String
         get() = composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
@@ -296,6 +299,7 @@ class DesktopPreferences(
                 ),
                 quoteEnabled = obj.optBoolean(KEY_QUOTE_ENABLED, false),
                 autoCheckUpdates = obj.optBoolean(KEY_AUTO_CHECK_UPDATES, true),
+                aiConfig = AiConfigCodec.decode(obj.optJSONObject(KEY_AI_CONFIG)),
             )
         }.getOrElse { AppPreferencesState() }
     }
@@ -456,6 +460,7 @@ class DesktopPreferences(
         put(KEY_WINDOWS_RENDER_BACKEND, state.windowsRenderBackend.id)
         put(KEY_QUOTE_ENABLED, state.quoteEnabled)
         put(KEY_AUTO_CHECK_UPDATES, state.autoCheckUpdates)
+        put(KEY_AI_CONFIG, AiConfigCodec.encode(state.aiConfig))
     }
 
     private fun normalizeVoiceSpeed(speed: Float): Float = when {
@@ -622,5 +627,6 @@ class DesktopPreferences(
         private const val KEY_WINDOWS_RENDER_BACKEND = WindowsSkikoRenderGuard.PREF_KEY_WINDOWS_RENDER_BACKEND
         private const val KEY_QUOTE_ENABLED = "quote_enabled"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_AI_CONFIG = "ai_config"
     }
 }

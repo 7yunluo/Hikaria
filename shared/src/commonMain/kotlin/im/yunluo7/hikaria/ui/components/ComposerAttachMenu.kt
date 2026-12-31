@@ -61,6 +61,7 @@ enum class ComposerAttachActionKind {
     PASTE_IMAGE,
     FILE,
     VOICE,
+    AI_SUMMARY,
 }
 
 @Immutable
@@ -86,6 +87,7 @@ fun resolveAttachBadgeGradient(kind: ComposerAttachActionKind): ComposerAttachBa
     ComposerAttachActionKind.PASTE_IMAGE -> ComposerAttachBadgeGradient(Color(0xFF2ED9C3), Color(0xFF0D9488))
     ComposerAttachActionKind.FILE -> ComposerAttachBadgeGradient(Color(0xFFFFAD42), Color(0xFFEA580C))
     ComposerAttachActionKind.VOICE -> ComposerAttachBadgeGradient(Color(0xFF34D399), Color(0xFF059669))
+    ComposerAttachActionKind.AI_SUMMARY -> ComposerAttachBadgeGradient(Color(0xFF818CF8), Color(0xFF6D28D9))
 }
 
 fun resolveAttachGridColumns(
@@ -125,6 +127,7 @@ object ComposerAttachIcons {
         ComposerAttachActionKind.PASTE_IMAGE -> PasteImage
         ComposerAttachActionKind.FILE -> File
         ComposerAttachActionKind.VOICE -> Voice
+        ComposerAttachActionKind.AI_SUMMARY -> AiSummary
     }
 
     val Mention: ImageVector by lazy {
@@ -375,6 +378,46 @@ object ComposerAttachIcons {
                 verticalLineTo(21.1f)
                 moveTo(8.6f, 21.1f)
                 horizontalLineTo(15.4f)
+            }
+        }.build()
+    }
+
+    val AiSummary: ImageVector by lazy {
+        ImageVector.Builder("AttachAiSummary", 24.dp, 24.dp, 24f, 24f).apply {
+            // Primary 4-point sparkle
+            path(fill = SolidColor(Color.White)) {
+                moveTo(10.2f, 3.2f)
+                lineTo(11.9f, 8.3f)
+                lineTo(17.0f, 10.0f)
+                lineTo(11.9f, 11.7f)
+                lineTo(10.2f, 16.8f)
+                lineTo(8.5f, 11.7f)
+                lineTo(3.4f, 10.0f)
+                lineTo(8.5f, 8.3f)
+                close()
+            }
+            // Secondary accent sparkle
+            path(fill = SolidColor(Color.White)) {
+                moveTo(18.0f, 13.6f)
+                lineTo(18.9f, 16.2f)
+                lineTo(21.5f, 17.1f)
+                lineTo(18.9f, 18.0f)
+                lineTo(18.0f, 20.6f)
+                lineTo(17.1f, 18.0f)
+                lineTo(14.5f, 17.1f)
+                lineTo(17.1f, 16.2f)
+                close()
+            }
+            // Subtle summary lines on bottom-left
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+            ) {
+                moveTo(5.0f, 18.6f)
+                horizontalLineTo(11.6f)
+                moveTo(5.0f, 15.6f)
+                horizontalLineTo(7.4f)
             }
         }.build()
     }

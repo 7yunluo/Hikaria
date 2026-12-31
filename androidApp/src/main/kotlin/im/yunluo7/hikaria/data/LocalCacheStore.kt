@@ -1234,6 +1234,45 @@ class LocalCacheStore(
         return list
     }
 
+    fun loadMessagesInRange(
+        roomId: Long,
+        startTimeMs: Long,
+        endTimeMs: Long? = null,
+    ): List<Message> = runCatching {
+        val db = readableDatabase
+        val list = ArrayList<Message>()
+        val cursor = if (endTimeMs != null) {
+            db.rawQuery(
+                "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND time >= ? AND time <= ? ORDER BY time ASC, message_id ASC",
+                arrayOf(roomId.toString(), startTimeMs.toString(), endTimeMs.toString()),
+            )
+        } else {
+            db.rawQuery(
+                "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND time >= ? ORDER BY time ASC, message_id ASC",
+                arrayOf(roomId.toString(), startTimeMs.toString()),
+            )
+        }
+        cursor.use { c ->
+            while (c.moveToNext()) {
+                LocalCacheCodec.decodeMessage(c.getString(0))?.let(list::add)
+            }
+        }
+        list
+    }.getOrDefault(emptyList())
+
+    fun loadMessagesSinceMessageId(
+        roomId: Long,
+        anchorMessageId: String,
+    ): List<Message>? = runCatching {
+        if (anchorMessageId.isBlank()) return@runCatching null
+        val db = readableDatabase
+        val anchorTime = db.rawQuery(
+            "SELECT time FROM messages WHERE room_id = ? AND message_id = ? LIMIT 1",
+            arrayOf(roomId.toString(), anchorMessageId),
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else null } ?: return@runCatching null
+        loadMessagesInRange(roomId, anchorTime, null)
+    }.getOrNull()
+
     fun loadMessagesBefore(
         roomId: Long,
         beforeTime: Long,

@@ -85,6 +85,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
+import im.yunluo7.hikaria.ai.AiMessageSummaryEngine
+import im.yunluo7.hikaria.ai.AiSummaryRoomState
+import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
@@ -430,6 +433,8 @@ fun WindowScope.RoomsPane(
 
                     RoomsHistorySyncBannerHost(store = store)
 
+                    RoomsAiSummaryNoticeBannerHost(store = store)
+
                     if (!isSearchMode) {
                         RoomsActiveFilterChipHost(store = store)
                     }
@@ -721,6 +726,171 @@ private fun RoomsHistorySyncBannerHost(store: AppStore) {
                     onStop = { store.stopHistorySync() },
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun RoomsAiSummaryNoticeBannerHost(store: AppStore) {
+    val notices by remember(store) {
+        derivedStateOf {
+            AiMessageSummaryEngine.activeRoomListNotices(store.aiSummaryStatesByRoom.values)
+        }
+    }
+    var lastRenderedNotice by remember { mutableStateOf<AiSummaryRoomState?>(null) }
+    var lastRenderedCount by remember { mutableStateOf(0) }
+    LaunchedEffect(notices) {
+        if (notices.isNotEmpty()) {
+            lastRenderedNotice = notices.first()
+            lastRenderedCount = notices.size
+        }
+    }
+    AnimatedVisibility(
+        visible = notices.isNotEmpty(),
+        enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+        exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+    ) {
+        val notice = notices.firstOrNull() ?: lastRenderedNotice
+        val totalCount = if (notices.isNotEmpty()) notices.size else lastRenderedCount
+        if (notice != null) {
+            val resolvedRoomName = remember(notice.roomId, notice.roomName, store.rooms) {
+                store.rooms.firstOrNull { it.roomId == notice.roomId }
+                    ?.roomName
+                    ?.takeIf { it.isNotBlank() }
+                    ?: notice.roomName.ifBlank { "会话" }
+            }
+            Column {
+                Spacer(modifier = Modifier.height(6.dp))
+                DesktopAiSummaryNoticeBanner(
+                    notice = notice,
+                    roomName = resolvedRoomName,
+                    totalNoticeCount = totalCount,
+                    onOpen = {
+                        val alreadySelected = store.selectedRoomId == notice.roomId
+                        store.dismissAiSummaryRoomListNotice(notice.roomId)
+                        store.openRoom(notice.roomId)
+                        if (alreadySelected) {
+                            store.requestOpenAiSummaryDialog(notice.roomId)
+                        }
+                    },
+                    onDismiss = { store.dismissAiSummaryRoomListNotice(notice.roomId) },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun DesktopAiSummaryNoticeBanner(
+    notice: AiSummaryRoomState,
+    roomName: String,
+    totalNoticeCount: Int,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    var closeHovered by remember { mutableStateOf(false) }
+    val isFailed = notice.phase == AiSummaryTaskPhase.FAILED
+    val accent = if (isFailed) Color(0xFFE53935) else liuli.brand
+    val title = if (isFailed) {
+        "「$roomName」总结失败"
+    } else {
+        "「$roomName」消息总结已完成"
+    }
+    val detail = if (isFailed) {
+        notice.errorMessage?.ifBlank { null } ?: "点击直达聊天查看原因"
+    } else if (notice.messageCount > 0) {
+        "${notice.range.label} · ${notice.messageCount} 条 · 点击直达聊天"
+    } else {
+        "${notice.range.label} · 点击直达聊天"
+    }
+    val shape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp)
+            .clip(shape)
+            .background(accent.copy(alpha = if (hovered) 0.17f else 0.11f))
+            .border(1.dp, accent.copy(alpha = if (hovered) 0.42f else 0.26f), shape)
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (isFailed) "!" else "✦",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isFailed) accent else liuli.onGlass,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = detail,
+                fontSize = 10.sp,
+                color = liuli.onGlassSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (totalNoticeCount > 1) {
+            Text(
+                text = "+${totalNoticeCount - 1}",
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
+        Text(
+            text = "直达",
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = accent,
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.14f))
+                .padding(horizontal = 7.dp, vertical = 2.dp),
+        )
+        Box(
+            modifier = Modifier
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(if (closeHovered) liuli.onGlass.copy(alpha = 0.12f) else Color.Transparent)
+                .onPointerEvent(PointerEventType.Enter) { closeHovered = true }
+                .onPointerEvent(PointerEventType.Exit) { closeHovered = false }
+                .clickable(onClick = onDismiss),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = MiuixIcons.Close,
+                contentDescription = "忽略提示",
+                tint = if (closeHovered) liuli.onGlass else liuli.onGlassSecondary,
+                modifier = Modifier.size(12.dp),
+            )
         }
     }
 }

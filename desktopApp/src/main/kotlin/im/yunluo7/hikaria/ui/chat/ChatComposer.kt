@@ -460,6 +460,7 @@ fun ChatComposer(
     onHighlightReplyTarget: (String) -> Unit = onJumpToReply,
     onPreviewImages: (urls: List<String>, initialIndex: Int) -> Unit = { _, _ -> },
     onPreviewVideo: (DesktopVideoViewerTarget) -> Unit = {},
+    onOpenAiSummary: () -> Unit = {},
     transitionController: MessageEnterTransitionController? = null,
     onCoreHeightChanged: (Dp) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -1427,7 +1428,7 @@ fun ChatComposer(
                 dismissImmediately = recMode != VoiceRecordingMode.IDLE,
                 modifier = Modifier.padding(end = endPadding, bottom = 2.dp),
             ) {
-                val attachActions = remember(room.roomId, room.isGroup) {
+                val attachActions = remember(room.roomId, room.isGroup, onOpenAiSummary) {
                     buildList {
                         if (room.isGroup) {
                             add(ComposerAttachAction(ComposerAttachActionKind.MENTION, "@ 成员") { insertAtTrigger() })
@@ -1437,6 +1438,12 @@ fun ChatComposer(
                         add(ComposerAttachAction(ComposerAttachActionKind.PASTE_IMAGE, "粘贴图片") { pasteClipboardMedia() })
                         add(ComposerAttachAction(ComposerAttachActionKind.FILE, "文件") { pickFiles() })
                         add(ComposerAttachAction(ComposerAttachActionKind.VOICE, "语音") { enterVoiceStandby() })
+                        add(
+                            ComposerAttachAction(ComposerAttachActionKind.AI_SUMMARY, "消息总结") {
+                                showAttachPanel = false
+                                onOpenAiSummary()
+                            },
+                        )
                     }
                 }
                 GlassPanel(

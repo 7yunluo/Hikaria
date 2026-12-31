@@ -63,6 +63,11 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.ai.AiApiFormat
+import im.yunluo7.hikaria.ai.AiConfig
+import im.yunluo7.hikaria.ai.AiConnectionTestResult
+import im.yunluo7.hikaria.ai.AiEndpointPolicy
+import im.yunluo7.hikaria.ai.AiModelConfig
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
@@ -194,6 +199,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 const val SETTINGS_TAB_ACCOUNTS = 1
+const val SETTINGS_TAB_FEATURES = 5
 
 private enum class SettingsCategory(
     val title: String,
@@ -3036,10 +3042,13 @@ private fun NotificationSettingsTab(store: AppStore) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FeatureSettingsTab(store: AppStore) {
     val prefs = store.prefsState
     val liuli = LocalLiuliPalette.current
+
+    AiConfigSettingsSection(store = store)
 
     SettingsSectionGroup("消息增强") {
         SettingsSwitchRow(
@@ -3141,6 +3150,334 @@ private fun FeatureSettingsTab(store: AppStore) {
                         SettingsActionBtn("恢复显示") { store.unignoreChat(ignored.id) }
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiConfigSettingsSection(store: AppStore) {
+    val liuli = LocalLiuliPalette.current
+    val scope = rememberCoroutineScope()
+    val savedModel = store.prefsState.aiConfig.defaultModel
+
+    var apiFormat by remember(savedModel) { mutableStateOf(savedModel.apiFormat) }
+    var baseUrl by remember(savedModel) { mutableStateOf(savedModel.baseUrl) }
+    var apiKey by remember(savedModel) { mutableStateOf(savedModel.apiKey) }
+    var model by remember(savedModel) { mutableStateOf(savedModel.model) }
+    var showApiKey by remember { mutableStateOf(false) }
+
+    var isTesting by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<AiConnectionTestResult?>(null) }
+    var isFetchingModels by remember { mutableStateOf(false) }
+    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fetchModelsError by remember { mutableStateOf<String?>(null) }
+    var showModelPicker by remember { mutableStateOf(false) }
+    var modelFilterQuery by remember { mutableStateOf("") }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val draftModel = remember(apiFormat, baseUrl, apiKey, model) {
+        AiModelConfig(
+            apiFormat = apiFormat,
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            model = model,
+        ).sanitized()
+    }
+    val isDirty = draftModel != savedModel.sanitized()
+    val resolvedEndpoint = remember(apiFormat, baseUrl, model) {
+        AiEndpointPolicy.resolveChatEndpoint(
+            format = apiFormat,
+            rawBaseUrl = baseUrl,
+            model = model,
+            allowPlaceholderModel = true,
+        )
+    }
+
+    val sectionHint = when {
+        savedModel.isConfigured -> savedModel.model
+        else -> "未配置"
+    }
+
+    SettingsSectionGroup(title = "AI 配置", hint = sectionHint) {
+        Text(
+            text = "不内置任何 AI 服务，需填写自有 API；当前仅配置单一默认模型，后续支持扩展多模型。",
+            fontSize = 11.sp,
+            color = liuli.onGlassSecondary,
+        )
+
+        SettingsLabelRow("接口格式")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            AiApiFormat.entries.forEach { fmt ->
+                ChoiceChip(fmt.label, apiFormat == fmt) {
+                    apiFormat = fmt
+                    testResult = null
+                    fetchModelsError = null
+                    validationError = null
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            SettingsLabelRow("API 地址")
+            DesktopCompactTextField(
+                value = baseUrl,
+                onValueChange = {
+                    baseUrl = it
+                    testResult = null
+                    validationError = null
+                },
+                placeholder = apiFormat.urlPlaceholder,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (baseUrl.isNotBlank()) {
+                val isValidUrl = resolvedEndpoint != null
+                Text(
+                    text = if (isValidUrl) "请求地址：$resolvedEndpoint" else "API 地址格式无效，请检查协议与域名",
+                    fontSize = 11.sp,
+                    color = if (isValidUrl) liuli.onGlassSecondary else Color(0xFFE53935),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                SettingsLabelRow("API Key")
+                Text(
+                    text = if (showApiKey) "隐藏" else "显示",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.brand,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { showApiKey = !showApiKey }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            DesktopCompactTextField(
+                value = apiKey,
+                onValueChange = {
+                    apiKey = it
+                    testResult = null
+                    validationError = null
+                },
+                placeholder = "填写 API Key（本地 Ollama 等免鉴权接口可留空）",
+                visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingsLabelRow("模型名称")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DesktopCompactTextField(
+                    value = model,
+                    onValueChange = {
+                        model = it
+                        testResult = null
+                        validationError = null
+                    },
+                    placeholder = apiFormat.modelPlaceholder,
+                    modifier = Modifier.weight(1f),
+                )
+                SettingsActionBtn(
+                    text = if (isFetchingModels) "获取中…" else "获取模型",
+                    enabled = !isFetchingModels && baseUrl.isNotBlank(),
+                ) {
+                    isFetchingModels = true
+                    fetchModelsError = null
+                    scope.launch {
+                        val res = store.aiChatClient.fetchAvailableModels(draftModel)
+                        isFetchingModels = false
+                        res.fold(
+                            onSuccess = { list ->
+                                fetchedModels = list
+                                modelFilterQuery = ""
+                                showModelPicker = true
+                            },
+                            onFailure = { err ->
+                                fetchModelsError = err.message ?: "获取模型列表失败"
+                            },
+                        )
+                    }
+                }
+            }
+            fetchModelsError?.let { err ->
+                Text(
+                    text = err,
+                    fontSize = 11.sp,
+                    color = Color(0xFFE53935),
+                )
+            }
+            if (showModelPicker && fetchedModels.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(liuli.surfaceCardSubtle)
+                        .border(1.dp, liuli.hairline, RoundedCornerShape(10.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "选择模型（共 ${fetchedModels.size} 个）",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = liuli.onGlassSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "收起",
+                            fontSize = 11.sp,
+                            color = liuli.brand,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { showModelPicker = false }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                    if (fetchedModels.size > 8) {
+                        DesktopSearchField(
+                            query = modelFilterQuery,
+                            onQueryChange = { modelFilterQuery = it },
+                            placeholder = "筛选模型名称…",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    val filtered = remember(fetchedModels, modelFilterQuery) {
+                        val q = modelFilterQuery.trim().lowercase(Locale.ROOT)
+                        if (q.isEmpty()) fetchedModels else fetchedModels.filter { it.lowercase(Locale.ROOT).contains(q) }
+                    }
+                    val listState = rememberLazyListState()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 176.dp),
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            items(items = filtered, key = { it }) { itemModel ->
+                                val selected = model.trim() == itemModel
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(if (selected) liuli.selectedContainer else Color.Transparent)
+                                        .clickable {
+                                            model = itemModel
+                                            showModelPicker = false
+                                            testResult = null
+                                            validationError = null
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = itemModel,
+                                        fontSize = 12.sp,
+                                        color = if (selected) liuli.onSelectedContainer else liuli.onGlass,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                        DesktopVerticalScrollbarOverlay(listState = listState, compact = true)
+                    }
+                }
+            }
+        }
+
+        validationError?.let { err ->
+            Text(
+                text = err,
+                fontSize = 11.5.sp,
+                color = Color(0xFFE53935),
+            )
+        }
+        testResult?.let { res ->
+            Text(
+                text = if (res.ok) {
+                    val previewSuffix = res.replyPreview.takeIf { it.isNotBlank() }?.let { " · 回复：$it" }.orEmpty()
+                    "${res.message}$previewSuffix"
+                } else {
+                    res.message
+                },
+                fontSize = 11.5.sp,
+                color = if (res.ok) Color(0xFF16A34A) else Color(0xFFE53935),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SettingsActionBtn(
+                text = if (isTesting) "测试中…" else "测试连接",
+                enabled = !isTesting && draftModel.isConfigured,
+            ) {
+                isTesting = true
+                testResult = null
+                validationError = null
+                scope.launch {
+                    val result = store.aiChatClient.testConnection(draftModel)
+                    isTesting = false
+                    testResult = result
+                }
+            }
+            if (baseUrl.isNotBlank() || apiKey.isNotBlank() || model.isNotBlank() || savedModel.isConfigured) {
+                SettingsActionBtn("清空") {
+                    baseUrl = ""
+                    apiKey = ""
+                    model = ""
+                    testResult = null
+                    fetchModelsError = null
+                    validationError = null
+                    showModelPicker = false
+                    store.setAiConfig(AiConfig())
+                    store.emitLocalToast("已清空 AI 配置")
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            SettingsActionBtn(
+                text = if (isDirty) "保存配置" else "已保存",
+                primary = true,
+                enabled = isDirty || (!savedModel.isConfigured && draftModel.isConfigured),
+            ) {
+                if (draftModel.baseUrl.isNotEmpty() && AiEndpointPolicy.normalizeBaseUrl(draftModel.baseUrl) == null) {
+                    validationError = "API 地址格式无效，请检查后重试"
+                    return@SettingsActionBtn
+                }
+                if (draftModel.baseUrl.isNotEmpty() && draftModel.model.isEmpty()) {
+                    validationError = "请填写模型名称"
+                    return@SettingsActionBtn
+                }
+                validationError = null
+                store.setAiConfig(AiConfig(defaultModel = draftModel))
+                store.emitLocalToast("已保存 AI 配置")
             }
         }
     }

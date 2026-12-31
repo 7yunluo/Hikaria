@@ -6,6 +6,8 @@ package im.yunluo7.hikaria.data
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Immutable
+import im.yunluo7.hikaria.ai.AiConfig
+import im.yunluo7.hikaria.ai.AiConfigCodec
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
@@ -93,6 +95,7 @@ data class AppPreferencesState(
     val useHikariaMainTitle: Boolean = false,
     val quoteEnabled: Boolean = false,
     val autoCheckUpdates: Boolean = true,
+    val aiConfig: AiConfig = AiConfig(),
 ) {
     val effectiveComposerPlaceholder: String =
         composerPlaceholder.trim().ifEmpty { DEFAULT_COMPOSER_PLACEHOLDER }
@@ -205,6 +208,7 @@ class AppPreferences(
         useHikariaMainTitle = globalPrefs.getBoolean(KEY_USE_HIKARIA_MAIN_TITLE, false),
         quoteEnabled = globalPrefs.getBoolean(KEY_QUOTE_ENABLED, false),
         autoCheckUpdates = globalPrefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true),
+        aiConfig = AiConfigCodec.decodeString(globalPrefs.getString(KEY_AI_CONFIG, null)),
     ).also { loaded ->
         synchronized(saveLock) {
             lastSavedState = loaded
@@ -258,6 +262,7 @@ class AppPreferences(
         if (prev == null || prev.useHikariaMainTitle != state.useHikariaMainTitle) gEdit().putBoolean(KEY_USE_HIKARIA_MAIN_TITLE, state.useHikariaMainTitle)
         if (prev == null || prev.quoteEnabled != state.quoteEnabled) gEdit().putBoolean(KEY_QUOTE_ENABLED, state.quoteEnabled)
         if (prev == null || prev.autoCheckUpdates != state.autoCheckUpdates) gEdit().putBoolean(KEY_AUTO_CHECK_UPDATES, state.autoCheckUpdates)
+        if (prev == null || prev.aiConfig != state.aiConfig) gEdit().putString(KEY_AI_CONFIG, AiConfigCodec.encodeString(state.aiConfig))
 
         val samePrefsFile = accountPrefs === globalPrefs
         var accountEditor: SharedPreferences.Editor? = if (samePrefsFile) globalEditor else null
@@ -465,5 +470,6 @@ class AppPreferences(
         private const val KEY_USE_HIKARIA_MAIN_TITLE = "use_hikaria_main_title"
         private const val KEY_QUOTE_ENABLED = "quote_enabled"
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_AI_CONFIG = "ai_config"
     }
 }

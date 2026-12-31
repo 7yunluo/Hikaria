@@ -195,6 +195,7 @@ import im.yunluo7.hikaria.ui.dialogs.GroupProfileDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupMemberCustomMuteDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupMemberManageDialog
 import im.yunluo7.hikaria.ui.dialogs.SETTINGS_TAB_ACCOUNTS
+import im.yunluo7.hikaria.ui.dialogs.SETTINGS_TAB_FEATURES
 import im.yunluo7.hikaria.ui.dialogs.SettingsDialog
 import im.yunluo7.hikaria.ui.dialogs.UserProfileDialog
 import androidx.compose.ui.graphics.toArgb
@@ -2054,6 +2055,7 @@ fun main() {
                                 onOpenForward = { card -> forwardCardDialog = card },
                                 onOpenForwardTargets = { req -> forwardTargetRequest = req },
                                 onOpenUserProfile = { tgt -> profileTarget = tgt },
+                                onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_FEATURES },
                                 stickerPanelContent = { onInsertFace, onBackspace, onClose, maxHeightDp, maxWidthDp ->
                                     val stickerRoom = selectedRoom
                                     if (stickerRoom != null) {

@@ -553,6 +553,7 @@ fun ChatScreen(
     showTopBar: Boolean = true,
     externalTopPadding: Dp = 0.dp,
     onOpenRoomWallpaper: (Long) -> Unit = {},
+    onOpenAiSettings: () -> Unit = {},
     onSwipeBackEnabledChanged: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -709,6 +710,13 @@ fun ChatScreen(
     var pendingMultiForward by remember { mutableStateOf<Pair<List<Message>, Boolean>?>(null) }
     var pendingScreenshotMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     var pendingQuoteMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
+    var showAiSummaryDialog by remember(room.roomId) { mutableStateOf(false) }
+    LaunchedEffect(room.roomId, store.pendingOpenAiSummaryRoomId) {
+        if (store.pendingOpenAiSummaryRoomId == room.roomId) {
+            showAiSummaryDialog = true
+            store.consumePendingOpenAiSummaryRoomId(room.roomId)
+        }
+    }
     var multiSelectMode by remember(room.roomId) { mutableStateOf(false) }
     val selectedMessageIds = remember(room.roomId) { mutableStateMapOf<String, Boolean>() }
     var pendingDeleteMessages by remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
@@ -3889,6 +3897,34 @@ fun ChatScreen(
                     ),
             )
 
+            val aiSummaryState by remember(store, room.roomId) {
+                derivedStateOf { store.aiSummaryStateFor(room.roomId) }
+            }
+            AnimatedVisibility(
+                visible = !showAiSummaryDialog && aiSummaryState?.shouldShowStatusBanner == true,
+                enter = fadeIn() + slideInVertically { -it / 2 },
+                exit = fadeOut() + slideOutVertically { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(3f)
+                    .padding(
+                        top = (if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 4.dp) +
+                            (if (showGroupVoiceBanner) 56.dp else 0.dp) +
+                            (if (showScheduledBanner) 54.dp else 0.dp) +
+                            if (showVoicePlayerBar) 48.dp else 0.dp,
+                    ),
+            ) {
+                aiSummaryState?.let { state ->
+                    AndroidAiSummaryStatusPill(
+                        state = state,
+                        backdrop = backdrop,
+                        onOpen = { showAiSummaryDialog = true },
+                        onStop = { store.stopAiSummary(room.roomId) },
+                        onDismissBanner = { store.dismissAiSummaryBanner(room.roomId) },
+                    )
+                }
+            }
+
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -4486,6 +4522,14 @@ fun ChatScreen(
                             voicePlayer.stop()
                             voiceRecorder.enterReady()
                         }
+                    },
+                    onOpenAiSummary = {
+                        showAttachPanel = false
+                        pendingImeAfterStickerPanel = false
+                        closeStickerPanel(immediately = false)
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                        showAiSummaryDialog = true
                     },
                     onBeginVoiceCapture = { targetMode ->
                         if (!store.isBridgeConnected) {
@@ -5297,6 +5341,62 @@ fun ChatScreen(
                         selectedMessageIds.clear()
                     }
                 },
+            )
+        }
+
+        if (showAiSummaryDialog) {
+            AiMessageSummaryDialog(
+                store = store,
+                room = room,
+                onJumpToMessage = { targetId ->
+                    showAiSummaryDialog = false
+                    val remoteActive = isRemoteSearchModeState.value
+                    val curDisplayed = displayedMessagesState.value
+                    val curAll = allMessagesState.value
+                    val matchedDisplayed = if (remoteActive) null else curDisplayed.firstOrNull {
+                        MessageIdMatcher.isEquivalent(it.id, targetId)
+                    }
+                    val matchedAll = if (remoteActive) curAll.firstOrNull {
+                        MessageIdMatcher.isEquivalent(it.id, targetId)
+                    } else {
+                        null
+                    }
+                    if (matchedDisplayed != null) {
+                        jumpRequestSeq++
+                        val preOrigin = captureJumpOrigin()
+                        jumpNavigator.pushOrigin(preOrigin)
+                        jumpStateVersion++
+                        scrollToMessageById(matchedDisplayed.id, animated = true)
+                    } else if (matchedAll != null) {
+                        jumpRequestSeq++
+                        val preOrigin = captureJumpOrigin()
+                        jumpNavigator.pushOrigin(preOrigin)
+                        jumpStateVersion++
+                        exitSearchMode()
+                        pendingScrollAnimated = true
+                        pendingScrollMessageId = matchedAll.id
+                    } else {
+                        val preOrigin = captureJumpOrigin()
+                        scope.launch {
+                            loadAroundAndScheduleScroll(
+                                targetId = targetId,
+                                beforeSchedule = {
+                                    jumpNavigator.pushOrigin(preOrigin)
+                                    jumpStateVersion++
+                                    exitSearchMode()
+                                },
+                                onFailure = {
+                                    Toast.makeText(context, "未在记录中找到原消息", Toast.LENGTH_SHORT).show()
+                                },
+                            )
+                        }
+                    }
+                },
+                onOpenAiSettings = {
+                    showAiSummaryDialog = false
+                    onOpenAiSettings()
+                },
+                onDismiss = { showAiSummaryDialog = false },
             )
         }
 
@@ -8080,6 +8180,7 @@ private fun ChatComposer(
     onPasteImage: () -> Unit,
     onPickFile: () -> Unit,
     onEnterVoiceReady: () -> Unit,
+    onOpenAiSummary: () -> Unit,
     onBeginVoiceCapture: (VoiceRecordingMode) -> Boolean,
     inputFocusRequester: FocusRequester = remember { FocusRequester() },
 ) {
@@ -8246,6 +8347,7 @@ private fun ChatComposer(
             onPasteImage = onPasteImage,
             onPickFile = onPickFile,
             onEnterVoiceReady = onEnterVoiceReady,
+            onOpenAiSummary = onOpenAiSummary,
         )
 
         Box(
@@ -9074,6 +9176,7 @@ private fun ComposerAttachPanelSection(
     onPasteImage: () -> Unit,
     onPickFile: () -> Unit,
     onEnterVoiceReady: () -> Unit,
+    onOpenAiSummary: () -> Unit,
 ) {
     val density = LocalDensity.current
     val actions = remember(
@@ -9084,6 +9187,7 @@ private fun ComposerAttachPanelSection(
         onPasteImage,
         onPickFile,
         onEnterVoiceReady,
+        onOpenAiSummary,
     ) {
         buildList {
             if (isGroup) {
@@ -9094,6 +9198,7 @@ private fun ComposerAttachPanelSection(
             add(ComposerAttachAction(ComposerAttachActionKind.PASTE_IMAGE, "粘贴图片", onPasteImage))
             add(ComposerAttachAction(ComposerAttachActionKind.FILE, "文件", onPickFile))
             add(ComposerAttachAction(ComposerAttachActionKind.VOICE, "语音", onEnterVoiceReady))
+            add(ComposerAttachAction(ComposerAttachActionKind.AI_SUMMARY, "消息总结", onOpenAiSummary))
         }
     }
     // 置于 ComposerInputRowSection (.zIndex(2f)) 后一层，使向下液桥与按钮帽自然藏在真实 + 按钮下方

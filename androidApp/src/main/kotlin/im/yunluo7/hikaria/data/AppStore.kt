@@ -18,6 +18,24 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import im.yunluo7.hikaria.ai.AiChatClient
+import im.yunluo7.hikaria.ai.AiChatImageAttachment
+import im.yunluo7.hikaria.ai.AiConfig
+import im.yunluo7.hikaria.ai.AiMessageSummaryEngine
+import im.yunluo7.hikaria.ai.AiSummaryChunk
+import im.yunluo7.hikaria.ai.AiSummaryDetailLevel
+import im.yunluo7.hikaria.ai.AiSummaryImageCandidate
+import im.yunluo7.hikaria.ai.AiSummaryLoadedSource
+import im.yunluo7.hikaria.ai.AiSummaryRange
+import im.yunluo7.hikaria.ai.AiSummaryRoomState
+import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
+import im.yunluo7.hikaria.ai.AiSummaryTimeCodec
+import im.yunluo7.hikaria.ai.AiSummaryTimeWindow
+import im.yunluo7.hikaria.ai.AiSummaryUnreadContext
 import im.yunluo7.hikaria.R
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.BridgeConfig
@@ -171,6 +189,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.Proxy
 import java.text.SimpleDateFormat
@@ -13159,6 +13178,796 @@ class AppStore(
     fun setAntiRecallEnabled(enabled: Boolean) = updatePrefs { it.copy(antiRecallEnabled = enabled) }
     fun setQuoteEnabled(enabled: Boolean) = updatePrefs { it.copy(quoteEnabled = enabled) }
     fun setAutoCheckUpdates(enabled: Boolean) = updatePrefs { it.copy(autoCheckUpdates = enabled) }
+    fun setAiConfig(config: AiConfig) = updatePrefs { it.copy(aiConfig = config.sanitized()) }
+
+    val aiChatClient: AiChatClient = AiChatClient()
+    var aiSummaryStatesByRoom by mutableStateOf<Map<Long, AiSummaryRoomState>>(emptyMap())
+        private set
+    var pendingOpenAiSummaryRoomId by mutableStateOf<Long?>(null)
+        private set
+    private val aiSummaryJobsByRoom = HashMap<Long, Job>()
+    private val aiSummaryRunSeqByRoom = HashMap<Long, Long>()
+    private val openAiSummaryDialogRooms = HashSet<Long>()
+
+    fun aiSummaryStateFor(roomId: Long): AiSummaryRoomState? = aiSummaryStatesByRoom[roomId]
+
+    fun requestOpenAiSummaryDialog(roomId: Long) {
+        onMain {
+            pendingOpenAiSummaryRoomId = roomId
+        }
+    }
+
+    fun consumePendingOpenAiSummaryRoomId(roomId: Long) {
+        onMain {
+            if (pendingOpenAiSummaryRoomId == roomId) {
+                pendingOpenAiSummaryRoomId = null
+            }
+        }
+    }
+
+    fun setAiSummaryDialogVisible(roomId: Long, visible: Boolean) {
+        onMain {
+            if (visible) {
+                openAiSummaryDialogRooms.add(roomId)
+                val existing = aiSummaryStatesByRoom[roomId]
+                if (existing != null && (existing.hasUnseenCompletion || existing.hasRoomListNotice)) {
+                    aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                        roomId to existing.copy(
+                            hasUnseenCompletion = false,
+                            hasRoomListNotice = false,
+                        )
+                        )
+                }
+            } else {
+                openAiSummaryDialogRooms.remove(roomId)
+            }
+        }
+    }
+
+    fun dismissAiSummaryBanner(roomId: Long) {
+        onMain {
+            val existing = aiSummaryStatesByRoom[roomId] ?: return@onMain
+            if (existing.hasUnseenCompletion || existing.hasRoomListNotice) {
+                aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                    roomId to existing.copy(
+                        hasUnseenCompletion = false,
+                        hasRoomListNotice = false,
+                    )
+                    )
+            }
+        }
+    }
+
+    fun dismissAiSummaryRoomListNotice(roomId: Long) {
+        onMain {
+            val existing = aiSummaryStatesByRoom[roomId] ?: return@onMain
+            if (existing.hasRoomListNotice) {
+                aiSummaryStatesByRoom = aiSummaryStatesByRoom + (roomId to existing.copy(hasRoomListNotice = false))
+            }
+        }
+    }
+
+    fun stopAiSummary(roomId: Long) {
+        onMain {
+            aiSummaryRunSeqByRoom[roomId] = (aiSummaryRunSeqByRoom[roomId] ?: 0L) + 1L
+            aiSummaryJobsByRoom.remove(roomId)?.cancel()
+            val current = aiSummaryStatesByRoom[roomId] ?: return@onMain
+            if (current.isRunning) {
+                val nextPhase = if (current.hasContent) AiSummaryTaskPhase.STOPPED else AiSummaryTaskPhase.IDLE
+                aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                    roomId to current.copy(
+                        phase = nextPhase,
+                        hasUnseenCompletion = false,
+                        hasRoomListNotice = false,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    )
+            }
+        }
+    }
+
+    fun startAiSummary(
+        room: Room,
+        range: AiSummaryRange,
+        detailLevel: AiSummaryDetailLevel = AiSummaryDetailLevel.CONCISE,
+        includeImages: Boolean = false,
+        focusHint: String = "",
+        customStartText: String = "",
+        customEndText: String = "",
+    ) {
+        val modelConfig = prefsState.aiConfig.defaultModel.sanitized()
+        if (!modelConfig.isConfigured) {
+            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+            return
+        }
+        val customWindow: AiSummaryTimeWindow? = if (range == AiSummaryRange.CUSTOM_TIME) {
+            AiSummaryTimeCodec.parseWindow(customStartText, customEndText).getOrElse { err ->
+                emitToast(err.message ?: "时间范围格式无效")
+                return
+            }
+        } else {
+            null
+        }
+        val roomId = room.roomId
+        val roomLabel = room.roomName.ifBlank { "当前会话" }
+        val cleanFocus = focusHint.trim()
+        val cleanCustomStart = customStartText.trim()
+        val cleanCustomEnd = customEndText.trim()
+
+        onMain {
+            val seq = (aiSummaryRunSeqByRoom[roomId] ?: 0L) + 1L
+            aiSummaryRunSeqByRoom[roomId] = seq
+            aiSummaryJobsByRoom.remove(roomId)?.cancel()
+
+            aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                roomId to AiSummaryRoomState(
+                    roomId = roomId,
+                    roomName = roomLabel,
+                    range = range,
+                    detailLevel = detailLevel,
+                    includeImages = includeImages,
+                    focusHint = cleanFocus,
+                    customStartText = cleanCustomStart,
+                    customEndText = cleanCustomEnd,
+                    modelName = modelConfig.model,
+                    phase = AiSummaryTaskPhase.COLLECTING,
+                    statusDetail = "正在收集「${range.label}」消息…",
+                    rawMarkdown = "",
+                    refByIndex = emptyMap(),
+                    messageCount = 0,
+                    attachedImageCount = 0,
+                    timeSpanLabel = "",
+                    errorMessage = null,
+                    hasUnseenCompletion = false,
+                    hasRoomListNotice = false,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                )
+
+            val job = ioScope.launch {
+                fun isCurrentRun(): Boolean = aiSummaryRunSeqByRoom[roomId] == seq
+                fun updateStatusDetail(detail: String) {
+                    onMain {
+                        if (!isCurrentRun()) return@onMain
+                        val prev = aiSummaryStatesByRoom[roomId] ?: return@onMain
+                        aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                            roomId to prev.copy(
+                                statusDetail = detail,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                            )
+                    }
+                }
+                var sentVisionImages = false
+                fun enrichError(rawMsg: String): String =
+                    if (sentVisionImages && (rawMsg.contains("HTTP 400") || rawMsg.contains("HTTP 422"))) {
+                        "$rawMsg（当前模型可能不支持图片输入，可关闭「带图」或更换多模态模型）"
+                    } else {
+                        rawMsg
+                    }
+                fun updateAttachedImagesCount(count: Int) {
+                    onMain {
+                        if (!isCurrentRun()) return@onMain
+                        val prev = aiSummaryStatesByRoom[roomId] ?: return@onMain
+                        aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                            roomId to prev.copy(
+                                attachedImageCount = count,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                            )
+                    }
+                }
+                try {
+                    var lastCollectEmitMs = 0L
+                    val loadedSource = loadMessagesForAiSummary(
+                        roomId = roomId,
+                        range = range,
+                        customTimeWindow = customWindow,
+                        onCollectedCount = { count ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastCollectEmitMs >= 180L) {
+                                lastCollectEmitMs = now
+                                updateStatusDetail("正在收集「${range.label}」消息（已收集 $count 条）…")
+                            }
+                        },
+                    )
+                    val prepared = AiMessageSummaryEngine.prepareTranscript(
+                        roomName = room.roomName,
+                        isGroup = room.isGroup,
+                        messages = loadedSource.messages,
+                        range = range,
+                        unreadContext = loadedSource.unreadContext,
+                        customTimeWindow = loadedSource.customTimeWindow,
+                    )
+                    if (prepared.refs.isEmpty()) {
+                        val emptyMsg = AiMessageSummaryEngine.emptyHint(
+                            range = range,
+                            hasUnread = loadedSource.unreadContext?.hasUnread == true,
+                        )
+                        onMain {
+                            if (!isCurrentRun()) return@onMain
+                            val isBackground = roomId !in openAiSummaryDialogRooms
+                            val prev = aiSummaryStatesByRoom[roomId] ?: return@onMain
+                            aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                                roomId to prev.copy(
+                                    phase = AiSummaryTaskPhase.FAILED,
+                                    statusDetail = "",
+                                    errorMessage = emptyMsg,
+                                    hasUnseenCompletion = isBackground,
+                                    hasRoomListNotice = isBackground,
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
+                                )
+                            if (isBackground) {
+                                emitToast("「$roomLabel」$emptyMsg")
+                            }
+                        }
+                        return@launch
+                    }
+
+                    onMain {
+                        if (!isCurrentRun()) return@onMain
+                        val prev = aiSummaryStatesByRoom[roomId] ?: return@onMain
+                        val initialDetail = if (prepared.chunks.size > 1) {
+                            "共 ${prepared.refs.size} 条消息，分 ${prepared.chunks.size} 段整理中（第 1/${prepared.chunks.size} 段）…"
+                        } else {
+                            "已收集 ${prepared.refs.size} 条消息，正在生成总结…"
+                        }
+                        aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                            roomId to prev.copy(
+                                phase = AiSummaryTaskPhase.STREAMING,
+                                statusDetail = initialDetail,
+                                refByIndex = prepared.refByIndex,
+                                messageCount = prepared.refs.size,
+                                timeSpanLabel = prepared.timeSpanLabel,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                            )
+                    }
+
+                    var totalAttachedImages = 0
+                    val singlePassImages: List<AiChatImageAttachment>
+                    val finalUserPrompt: String = if (prepared.chunks.size <= 1) {
+                        singlePassImages = if (includeImages && prepared.imageCandidates.isNotEmpty()) {
+                            updateStatusDetail("正在准备聊天图片…")
+                            loadVisionAttachmentsForAiSummary(
+                                candidates = prepared.imageCandidates,
+                                maxImages = AiMessageSummaryEngine.MAX_IMAGES_SINGLE_PASS,
+                                onProgress = { done, total ->
+                                    updateStatusDetail("正在准备聊天图片（$done/$total）…")
+                                },
+                            )
+                        } else {
+                            emptyList()
+                        }
+                        if (singlePassImages.isNotEmpty()) {
+                            sentVisionImages = true
+                            totalAttachedImages = singlePassImages.size
+                            updateAttachedImagesCount(totalAttachedImages)
+                            updateStatusDetail("已收集 ${prepared.refs.size} 条消息与 $totalAttachedImages 张图片，正在生成总结…")
+                        }
+                        AiMessageSummaryEngine.buildUserPrompt(
+                            prepared = prepared,
+                            focusHint = cleanFocus,
+                            attachedImageCount = singlePassImages.size,
+                        )
+                    } else {
+                        singlePassImages = emptyList()
+                        val mapSystemPrompt = AiMessageSummaryEngine.buildChunkMapSystemPrompt(detailLevel)
+                        val chunkSummaries = ArrayList<Pair<AiSummaryChunk, String>>(prepared.chunks.size)
+                        for (chunk in prepared.chunks) {
+                            currentCoroutineContext().ensureActive()
+                            val chunkImages = if (includeImages && chunk.imageCandidates.isNotEmpty()) {
+                                updateStatusDetail(
+                                    "第 ${chunk.chunkIndex}/${chunk.totalChunks} 段准备图片…",
+                                )
+                                loadVisionAttachmentsForAiSummary(
+                                    candidates = chunk.imageCandidates,
+                                    maxImages = AiMessageSummaryEngine.MAX_IMAGES_PER_CHUNK,
+                                    onProgress = { done, total ->
+                                        updateStatusDetail(
+                                            "第 ${chunk.chunkIndex}/${chunk.totalChunks} 段准备图片（$done/$total）…",
+                                        )
+                                    },
+                                )
+                            } else {
+                                emptyList()
+                            }
+                            if (chunkImages.isNotEmpty()) {
+                                sentVisionImages = true
+                                totalAttachedImages += chunkImages.size
+                                updateAttachedImagesCount(totalAttachedImages)
+                            }
+                            updateStatusDetail(
+                                if (chunkImages.isNotEmpty()) {
+                                    "分段整理中（第 ${chunk.chunkIndex}/${chunk.totalChunks} 段 · 含 ${chunkImages.size} 张图）…"
+                                } else {
+                                    "分段整理中（第 ${chunk.chunkIndex}/${chunk.totalChunks} 段 · 共 ${prepared.refs.size} 条）…"
+                                },
+                            )
+                            val chunkRes = aiChatClient.streamChatCompletion(
+                                config = modelConfig,
+                                systemPrompt = mapSystemPrompt,
+                                userPrompt = AiMessageSummaryEngine.buildChunkMapUserPrompt(
+                                    prepared = prepared,
+                                    chunk = chunk,
+                                    focusHint = cleanFocus,
+                                    attachedImageCount = chunkImages.size,
+                                ),
+                                images = chunkImages,
+                                onDelta = {},
+                            )
+                            val chunkText = chunkRes.getOrElse { err ->
+                                throw err
+                            }
+                            chunkSummaries.add(chunk to chunkText)
+                        }
+                        updateStatusDetail("正在汇总 ${prepared.chunks.size} 段要点（共 ${prepared.refs.size} 条）…")
+                        AiMessageSummaryEngine.buildMergeReduceUserPrompt(
+                            prepared = prepared,
+                            chunkSummaries = chunkSummaries,
+                            focusHint = cleanFocus,
+                            detailLevel = detailLevel,
+                        )
+                    }
+
+                    val systemPrompt = AiMessageSummaryEngine.buildSystemPrompt(detailLevel)
+                    val streamBuffer = StringBuilder()
+                    var lastEmitNanos = 0L
+
+                    val result = aiChatClient.streamChatCompletion(
+                        config = modelConfig,
+                        systemPrompt = systemPrompt,
+                        userPrompt = finalUserPrompt,
+                        images = singlePassImages,
+                        onDelta = { delta ->
+                            streamBuffer.append(delta)
+                            val nowNanos = System.nanoTime()
+                            if (nowNanos - lastEmitNanos >= 65_000_000L) {
+                                lastEmitNanos = nowNanos
+                                val snapshotText = streamBuffer.toString()
+                                onMain {
+                                    if (!isCurrentRun()) return@onMain
+                                    val prev = aiSummaryStatesByRoom[roomId] ?: return@onMain
+                                    if (prev.phase == AiSummaryTaskPhase.STREAMING) {
+                                        val streamingLabel = if (totalAttachedImages > 0) {
+                                            "正在生成总结（共 ${prepared.refs.size} 条 · $totalAttachedImages 张图）…"
+                                        } else {
+                                            "正在生成总结（共 ${prepared.refs.size} 条）…"
+                                        }
+                                        aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                                            roomId to prev.copy(
+                                                rawMarkdown = snapshotText,
+                                                statusDetail = streamingLabel,
+                                                updatedAtMs = System.currentTimeMillis(),
+                                            )
+                                            )
+                                    }
+                                }
+                            }
+                        },
+                    )
+
+                    result.fold(
+                        onSuccess = { finalText ->
+                            onMain {
+                                if (!isCurrentRun()) return@onMain
+                                val isBackground = roomId !in openAiSummaryDialogRooms
+                                val prev = aiSummaryStatesByRoom[roomId] ?: return@onMain
+                                aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                                    roomId to prev.copy(
+                                        phase = AiSummaryTaskPhase.COMPLETED,
+                                        statusDetail = "",
+                                        rawMarkdown = finalText,
+                                        errorMessage = null,
+                                        hasUnseenCompletion = isBackground,
+                                        hasRoomListNotice = isBackground,
+                                        updatedAtMs = System.currentTimeMillis(),
+                                    )
+                                    )
+                                if (isBackground) {
+                                    emitToast("「$roomLabel」消息总结已完成")
+                                }
+                            }
+                        },
+                        onFailure = { err ->
+                            val msg = enrichError(err.message ?: "生成总结失败")
+                            val partial = streamBuffer.toString().trim()
+                            onMain {
+                                if (!isCurrentRun()) return@onMain
+                                val isBackground = roomId !in openAiSummaryDialogRooms
+                                val prev = aiSummaryStatesByRoom[roomId] ?: return@onMain
+                                aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                                    roomId to prev.copy(
+                                        phase = AiSummaryTaskPhase.FAILED,
+                                        statusDetail = "",
+                                        rawMarkdown = partial.ifBlank { prev.rawMarkdown },
+                                        errorMessage = msg,
+                                        hasUnseenCompletion = isBackground,
+                                        hasRoomListNotice = isBackground,
+                                        updatedAtMs = System.currentTimeMillis(),
+                                    )
+                                    )
+                                if (isBackground) {
+                                    emitToast("「$roomLabel」消息总结失败：$msg")
+                                }
+                            }
+                        },
+                    )
+                } catch (ce: CancellationException) {
+                    val partial = aiSummaryStatesByRoom[roomId]?.rawMarkdown.orEmpty()
+                    onMain {
+                        if (aiSummaryRunSeqByRoom[roomId] == seq) {
+                            val prev = aiSummaryStatesByRoom[roomId]
+                            if (prev != null && prev.isRunning) {
+                                val nextPhase = if (partial.isNotBlank()) AiSummaryTaskPhase.STOPPED else AiSummaryTaskPhase.IDLE
+                                aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                                    roomId to prev.copy(
+                                        phase = nextPhase,
+                                        statusDetail = "",
+                                        hasUnseenCompletion = false,
+                                        hasRoomListNotice = false,
+                                        updatedAtMs = System.currentTimeMillis(),
+                                    )
+                                    )
+                            }
+                        }
+                    }
+                    throw ce
+                } catch (t: Throwable) {
+                    val msg = enrichError(t.message ?: "生成总结失败")
+                    onMain {
+                        if (!isCurrentRun()) return@onMain
+                        val isBackground = roomId !in openAiSummaryDialogRooms
+                        val prev = aiSummaryStatesByRoom[roomId] ?: return@onMain
+                        aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+                            roomId to prev.copy(
+                                phase = AiSummaryTaskPhase.FAILED,
+                                statusDetail = "",
+                                errorMessage = msg,
+                                hasUnseenCompletion = isBackground,
+                                hasRoomListNotice = isBackground,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                            )
+                        if (isBackground) {
+                            emitToast("「$roomLabel」消息总结失败：$msg")
+                        }
+                    }
+                } finally {
+                    onMain {
+                        if (aiSummaryRunSeqByRoom[roomId] == seq) {
+                            aiSummaryJobsByRoom.remove(roomId)
+                        }
+                    }
+                }
+            }
+            aiSummaryJobsByRoom[roomId] = job
+        }
+    }
+
+    private suspend fun loadVisionAttachmentsForAiSummary(
+        candidates: List<AiSummaryImageCandidate>,
+        maxImages: Int,
+        onProgress: (done: Int, total: Int) -> Unit,
+    ): List<AiChatImageAttachment> = withContext(Dispatchers.IO) {
+        val selected = AiMessageSummaryEngine.selectImageCandidatesForRequest(candidates, maxImages)
+        if (selected.isEmpty()) return@withContext emptyList()
+        val mediaMgr = mediaCache
+        val attachments = ArrayList<AiChatImageAttachment>(selected.size)
+        val seenKeys = HashSet<String>(selected.size)
+        var totalBytes = 0
+        var processed = 0
+        val total = selected.size
+        for (cand in selected) {
+            currentCoroutineContext().ensureActive()
+            processed++
+            onProgress(processed, total)
+            val resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(
+                rawUrl = cand.file.url,
+                serverBaseUrl = currentBridgeBaseUrl,
+                mimeType = cand.file.type,
+            ).trim()
+            if (resolvedUrl.isEmpty() || resolvedUrl.equals("decoding", ignoreCase = true)) continue
+            if (!seenKeys.add(resolvedUrl)) continue
+
+            val localFile: File? = when {
+                resolvedUrl.startsWith("file://", ignoreCase = true) -> {
+                    File(resolvedUrl.removePrefix("file://")).takeIf { it.exists() && it.isFile && it.length() > 0L }
+                }
+
+                mediaMgr != null -> {
+                    val resolvedFile = if (resolvedUrl != cand.file.url) cand.file.copy(url = resolvedUrl) else cand.file
+                    val cached = mediaMgr.getCachedFileForMessageFile(
+                        roomId = cand.roomId,
+                        messageId = cand.messageId,
+                        file = resolvedFile,
+                        resolvedUrl = resolvedUrl,
+                        touchAccess = false,
+                    ) ?: if (resolvedFile !== cand.file) {
+                        mediaMgr.getCachedFileForMessageFile(
+                            roomId = cand.roomId,
+                            messageId = cand.messageId,
+                            file = cand.file,
+                            resolvedUrl = resolvedUrl,
+                            touchAccess = false,
+                        )
+                    } else {
+                        null
+                    }
+                    cached ?: run {
+                        val cacheKey = MediaCacheKey.forMessageFile(cand.roomId, cand.messageId, resolvedFile)
+                        mediaMgr.downloadAndCache(
+                            cacheKey = cacheKey,
+                            roomId = cand.roomId,
+                            messageId = cand.messageId,
+                            category = MediaCacheCategory.PHOTOS,
+                            url = resolvedUrl,
+                            suggestedName = cand.file.name,
+                            mimeType = cand.file.type,
+                            preferThumbnail = true,
+                        ).getOrNull()
+                    }
+                }
+
+                else -> null
+            }
+            if (localFile == null || !localFile.exists() || localFile.length() <= 0L) continue
+            val jpegBytes = encodeFileAsVisionJpegAndroid(
+                sourceFile = localFile,
+                maxDimensionPx = 768,
+                quality = 78,
+            ) ?: continue
+            if (jpegBytes.isEmpty()) continue
+            if (attachments.isNotEmpty() && totalBytes + jpegBytes.size > AiMessageSummaryEngine.MAX_IMAGE_PAYLOAD_BYTES_PER_REQUEST) {
+                break
+            }
+            totalBytes += jpegBytes.size
+            attachments.add(
+                AiChatImageAttachment(
+                    label = AiMessageSummaryEngine.buildImageAttachmentLabel(cand),
+                    mimeType = "image/jpeg",
+                    base64Data = Base64.getEncoder().encodeToString(jpegBytes),
+                ),
+            )
+        }
+        attachments
+    }
+
+    private fun encodeFileAsVisionJpegAndroid(
+        sourceFile: File,
+        maxDimensionPx: Int = 768,
+        quality: Int = 78,
+        maxSourceBytes: Long = 16L * 1024L * 1024L,
+    ): ByteArray? = runCatching {
+        if (!sourceFile.exists() || !sourceFile.isFile) return null
+        val len = sourceFile.length()
+        if (len <= 0L || len > maxSourceBytes) return null
+
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(sourceFile.absolutePath, boundsOpts)
+        val srcW = boundsOpts.outWidth
+        val srcH = boundsOpts.outHeight
+        if (srcW <= 0 || srcH <= 0) return null
+
+        var sampleSize = 1
+        while (maxOf(srcW / sampleSize, srcH / sampleSize) > maxDimensionPx * 2) {
+            sampleSize *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeFile(sourceFile.absolutePath, decodeOpts) ?: return null
+        try {
+            val w = decoded.width
+            val h = decoded.height
+            if (w <= 0 || h <= 0) return null
+            val longest = maxOf(w, h)
+            val (targetW, targetH) = if (longest > maxDimensionPx) {
+                val scale = maxDimensionPx.toFloat() / longest.toFloat()
+                (w * scale).toInt().coerceAtLeast(1) to (h * scale).toInt().coerceAtLeast(1)
+            } else {
+                w to h
+            }
+            val flattened = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(flattened)
+                canvas.drawColor(AndroidColor.WHITE)
+                val srcRect = android.graphics.Rect(0, 0, w, h)
+                val dstRect = android.graphics.Rect(0, 0, targetW, targetH)
+                val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(decoded, srcRect, dstRect, paint)
+                val baos = ByteArrayOutputStream(32 * 1024)
+                if (!flattened.compress(Bitmap.CompressFormat.JPEG, quality, baos)) return null
+                baos.toByteArray()
+            } finally {
+                flattened.recycle()
+            }
+        } finally {
+            decoded.recycle()
+        }
+    }.getOrNull()
+
+    fun aiSummaryUnreadContextFor(roomId: Long): AiSummaryUnreadContext? {
+        val entry = roomEntryUnreadByRoom[roomId]
+        if (entry != null && entry.first > 0) {
+            return AiSummaryUnreadContext(
+                unreadCount = entry.first,
+                anchorMessageId = entry.second?.takeIf { it.isNotBlank() },
+            )
+        }
+        val liveUnread = rooms.firstOrNull { it.roomId == roomId }?.unreadCount ?: 0
+        return if (liveUnread > 0) AiSummaryUnreadContext(unreadCount = liveUnread) else null
+    }
+
+    suspend fun loadMessagesForAiSummary(
+        roomId: Long,
+        range: AiSummaryRange,
+        customTimeWindow: AiSummaryTimeWindow? = null,
+        onCollectedCount: (Int) -> Unit = {},
+    ): AiSummaryLoadedSource {
+        var unreadCtx = aiSummaryUnreadContextFor(roomId)
+        if (range == AiSummaryRange.FROM_UNREAD) {
+            val activeUnread = unreadCtx ?: return AiSummaryLoadedSource(emptyList(), null, null)
+            if (activeUnread.anchorMessageId.isNullOrBlank() && bridgeClient.isConnected) {
+                val resolvedId = bridgeClient.resolveUnreadTargetMessageId(roomId, activeUnread.unreadCount)
+                if (!resolvedId.isNullOrBlank()) {
+                    unreadCtx = activeUnread.copy(anchorMessageId = resolvedId)
+                }
+            }
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val cutoffMs = AiMessageSummaryEngine.computeCutoffEpochMs(
+            range = range,
+            nowMs = nowMs,
+            customTimeWindow = customTimeWindow,
+        )
+        val memoryMsgs = messagesByRoom[roomId].orEmpty()
+        val tailMsgs = liveTailCacheByRoom[roomId].orEmpty()
+        val localMsgs = withContext(Dispatchers.IO) {
+            val storeRef = cacheStore ?: return@withContext emptyList()
+            when (range) {
+                AiSummaryRange.FROM_UNREAD -> {
+                    val anchorId = unreadCtx?.anchorMessageId.orEmpty()
+                    val byAnchor = if (anchorId.isNotBlank()) {
+                        storeRef.loadMessagesSinceMessageId(roomId, anchorId)
+                    } else {
+                        null
+                    }
+                    byAnchor ?: storeRef.loadRecentMessages(
+                        roomId = roomId,
+                        limit = maxOf((unreadCtx?.unreadCount ?: 0) + 100, 200),
+                    )
+                }
+
+                AiSummaryRange.TODAY,
+                AiSummaryRange.LAST_24_HOURS,
+                AiSummaryRange.THIS_WEEK,
+                -> storeRef.loadMessagesInRange(roomId, cutoffMs ?: 0L, null)
+
+                AiSummaryRange.CUSTOM_TIME -> {
+                    val win = customTimeWindow
+                    if (win != null && win.isValid) {
+                        storeRef.loadMessagesInRange(roomId, win.startEpochMs, win.endEpochMs)
+                    } else {
+                        emptyList()
+                    }
+                }
+            }
+        }
+        var merged = MessageWindowReducer.sortAndDedupe(memoryMsgs + tailMsgs + localMsgs)
+
+        fun isRealMessage(m: Message): Boolean =
+            !m.system && !m.deleted && m.id.isNotBlank() && !m.id.startsWith("pending-")
+
+        fun countTargetMessages(list: List<Message>): Int = when (range) {
+            AiSummaryRange.FROM_UNREAD -> list.count(::isRealMessage)
+            AiSummaryRange.TODAY,
+            AiSummaryRange.LAST_24_HOURS,
+            AiSummaryRange.THIS_WEEK,
+            -> {
+                val bound = cutoffMs ?: Long.MIN_VALUE
+                list.count { isRealMessage(it) && it.time >= bound }
+            }
+
+            AiSummaryRange.CUSTOM_TIME -> {
+                val win = customTimeWindow
+                if (win == null || !win.isValid) 0 else list.count { isRealMessage(it) && it.time in win.startEpochMs..win.endEpochMs }
+            }
+        }
+
+        onCollectedCount(countTargetMessages(merged))
+
+        if (bridgeClient.isConnected) {
+            if (range == AiSummaryRange.CUSTOM_TIME) {
+                val win = customTimeWindow
+                if (win != null && win.isValid) {
+                    var forwardCursorTime: Long? = null
+                    var forwardCursorId: String? = null
+                    var firstPage = true
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val fetched = if (firstPage) {
+                            firstPage = false
+                            bridgeClient.fetchMessagesStartingAt(roomId, win.startEpochMs).getOrNull().orEmpty()
+                        } else {
+                            bridgeClient.fetchMessages(
+                                roomId = roomId,
+                                afterTime = forwardCursorTime,
+                                afterId = forwardCursorId,
+                            ).getOrNull().orEmpty()
+                        }
+                        if (fetched.isEmpty()) break
+                        val sortedPage = MessageWindowReducer.sortAndDedupe(fetched)
+                        val newest = sortedPage.lastOrNull { it.id.isNotBlank() && !it.id.startsWith("pending-") }
+                            ?: break
+                        if (forwardCursorTime != null &&
+                            (newest.time < forwardCursorTime ||
+                                (newest.time == forwardCursorTime && newest.id == forwardCursorId))
+                        ) {
+                            break
+                        }
+                        merged = MessageWindowReducer.sortAndDedupe(merged + sortedPage)
+                        onCollectedCount(countTargetMessages(merged))
+                        if (newest.time > win.endEpochMs) break
+                        forwardCursorTime = newest.time
+                        forwardCursorId = newest.id
+                    }
+                }
+            } else {
+                var lastOldestTime: Long? = null
+                var lastOldestId: String? = null
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val needsMore = when (range) {
+                        AiSummaryRange.FROM_UNREAD -> {
+                            val ctx = unreadCtx ?: break
+                            val anchorId = ctx.anchorMessageId
+                            if (!anchorId.isNullOrBlank()) {
+                                merged.none { MessageIdMatcher.isEquivalent(it.id, anchorId) }
+                            } else {
+                                merged.count(::isRealMessage) < ctx.unreadCount
+                            }
+                        }
+
+                        AiSummaryRange.TODAY,
+                        AiSummaryRange.LAST_24_HOURS,
+                        AiSummaryRange.THIS_WEEK,
+                        -> {
+                            val bound = cutoffMs ?: Long.MIN_VALUE
+                            merged.isEmpty() || merged.first().time > bound
+                        }
+
+                        AiSummaryRange.CUSTOM_TIME -> false
+                    }
+                    if (!needsMore) break
+                    val oldest = merged.firstOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }
+                    if (oldest != null && oldest.time == lastOldestTime && oldest.id == lastOldestId) {
+                        break
+                    }
+                    lastOldestTime = oldest?.time
+                    lastOldestId = oldest?.id
+                    val fetched = bridgeClient.fetchMessages(
+                        roomId = roomId,
+                        beforeTime = oldest?.time,
+                        beforeId = oldest?.id,
+                    ).getOrNull().orEmpty()
+                    if (fetched.isEmpty()) break
+                    val next = MessageWindowReducer.sortAndDedupe(fetched + merged)
+                    if (next.size <= merged.size) break
+                    merged = next
+                    onCollectedCount(countTargetMessages(merged))
+                }
+            }
+        }
+        return AiSummaryLoadedSource(
+            messages = merged,
+            unreadContext = unreadCtx,
+            customTimeWindow = customTimeWindow,
+        )
+    }
     fun setChatFontSizeSp(sizeSp: Float) = updatePrefs {
         it.copy(chatFontSizeSp = sizeSp.coerceIn(MIN_CHAT_FONT_SIZE_SP, MAX_CHAT_FONT_SIZE_SP))
     }

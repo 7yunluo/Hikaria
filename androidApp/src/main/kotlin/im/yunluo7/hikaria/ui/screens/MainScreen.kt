@@ -368,6 +368,9 @@ fun MainScreen(store: AppStore) {
             Unit
         }
     }
+    val onOpenAiSettings = remember(onOpenSettingsDestination) {
+        { onOpenSettingsDestination(SettingsDestination.Features) }
+    }
     val onCloseSinglePaneChat = remember(store, clearInputFocus) {
         {
             clearInputFocus()
@@ -792,6 +795,7 @@ fun MainScreen(store: AppStore) {
                                 onBack = {},
                                 showTopBar = true,
                                 onOpenRoomWallpaper = onOpenRoomWallpaper,
+                                onOpenAiSettings = onOpenAiSettings,
                             )
                         } else {
                             Box(
@@ -1180,6 +1184,7 @@ fun MainScreen(store: AppStore) {
                         onBack = onCloseSinglePaneChat,
                         showTopBar = true,
                         onOpenRoomWallpaper = onOpenRoomWallpaper,
+                        onOpenAiSettings = onOpenAiSettings,
                         onSwipeBackEnabledChanged = onSwipeBackEnabledChanged,
                     )
                 }
@@ -1496,6 +1501,7 @@ private fun SelectedChatPaneHost(
     onBack: () -> Unit,
     showTopBar: Boolean,
     onOpenRoomWallpaper: (Long) -> Unit,
+    onOpenAiSettings: () -> Unit = {},
     onSwipeBackEnabledChanged: (Boolean) -> Unit = {},
 ) {
     val cachedRoomRef = remember(roomId) { arrayOfNulls<Room>(1) }
@@ -1515,6 +1521,7 @@ private fun SelectedChatPaneHost(
             onBack = onBack,
             showTopBar = showTopBar,
             onOpenRoomWallpaper = onOpenRoomWallpaper,
+            onOpenAiSettings = onOpenAiSettings,
             onSwipeBackEnabledChanged = onSwipeBackEnabledChanged,
         )
     }

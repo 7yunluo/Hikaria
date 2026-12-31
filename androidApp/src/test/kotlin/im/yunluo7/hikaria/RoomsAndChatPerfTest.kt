@@ -55,6 +55,14 @@ class RoomsAndChatPerfTest {
         assertEquals(4, computeRoomsEntryStartLazyIndex(showQqOfflineBanner = true, showHistorySyncBanner = false))
         assertEquals(4, computeRoomsEntryStartLazyIndex(showQqOfflineBanner = false, showHistorySyncBanner = true))
         assertEquals(5, computeRoomsEntryStartLazyIndex(showQqOfflineBanner = true, showHistorySyncBanner = true))
+        assertEquals(
+            6,
+            computeRoomsEntryStartLazyIndex(
+                showQqOfflineBanner = true,
+                showHistorySyncBanner = true,
+                showAiSummaryNoticeBanner = true,
+            ),
+        )
     }
 
     @Test

@@ -68,6 +68,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import im.yunluo7.hikaria.HikariaApplication
+import im.yunluo7.hikaria.ai.AiApiFormat
+import im.yunluo7.hikaria.ai.AiConfig
+import im.yunluo7.hikaria.ai.AiConnectionTestResult
+import im.yunluo7.hikaria.ai.AiEndpointPolicy
+import im.yunluo7.hikaria.ai.AiModelConfig
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
@@ -2295,6 +2300,10 @@ fun FeatureSettingsScreen(
         insets = insets,
         onBack = onBack,
     ) {
+        item(key = "feature_ai_config") {
+            AndroidAiConfigSection(store = store)
+        }
+
         item(key = "feature_enhancements") {
             SectionGroup(title = "消息增强") {
                 GlassSwitchPreference(
@@ -2407,6 +2416,362 @@ fun FeatureSettingsScreen(
             store = store,
             onDismiss = { showIgnoredChatsDialog = false },
         )
+    }
+}
+
+@Composable
+private fun AndroidAiConfigSection(store: AppStore) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val savedModel = store.prefsState.aiConfig.defaultModel
+
+    var apiFormat by remember(savedModel) { mutableStateOf(savedModel.apiFormat) }
+    var baseUrl by remember(savedModel) { mutableStateOf(savedModel.baseUrl) }
+    var apiKey by remember(savedModel) { mutableStateOf(savedModel.apiKey) }
+    var model by remember(savedModel) { mutableStateOf(savedModel.model) }
+    var showApiKey by remember { mutableStateOf(false) }
+
+    var isTesting by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<AiConnectionTestResult?>(null) }
+    var isFetchingModels by remember { mutableStateOf(false) }
+    var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var fetchModelsError by remember { mutableStateOf<String?>(null) }
+    var showModelPickerDialog by remember { mutableStateOf(false) }
+    var modelFilterQuery by remember { mutableStateOf("") }
+    var validationError by remember { mutableStateOf<String?>(null) }
+
+    val draftModel = remember(apiFormat, baseUrl, apiKey, model) {
+        AiModelConfig(
+            apiFormat = apiFormat,
+            baseUrl = baseUrl,
+            apiKey = apiKey,
+            model = model,
+        ).sanitized()
+    }
+    val isDirty = draftModel != savedModel.sanitized()
+    val resolvedEndpoint = remember(apiFormat, baseUrl, model) {
+        AiEndpointPolicy.resolveChatEndpoint(
+            format = apiFormat,
+            rawBaseUrl = baseUrl,
+            model = model,
+            allowPlaceholderModel = true,
+        )
+    }
+
+    SectionGroup(
+        title = "AI 配置",
+        hint = if (savedModel.isConfigured) savedModel.model else "未配置",
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "不内置任何 AI 服务，需填写自有 API；当前使用单一默认模型，后续可扩展多模型。",
+                fontSize = 12.sp,
+                color = MiuixTheme.colorScheme.onBackgroundVariant,
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "接口格式",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                SegmentedSelector(
+                    options = AiApiFormat.entries.map { it.label },
+                    selectedIndex = AiApiFormat.entries.indexOf(apiFormat),
+                    onSelect = { idx ->
+                        AiApiFormat.entries.getOrNull(idx)?.let { fmt ->
+                            apiFormat = fmt
+                            testResult = null
+                            fetchModelsError = null
+                            validationError = null
+                        }
+                    },
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "API 地址",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                TextField(
+                    value = baseUrl,
+                    onValueChange = {
+                        baseUrl = it
+                        testResult = null
+                        validationError = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = apiFormat.urlPlaceholder,
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+                if (baseUrl.isNotBlank()) {
+                    val isValidUrl = resolvedEndpoint != null
+                    Text(
+                        text = if (isValidUrl) "请求地址：$resolvedEndpoint" else "API 地址格式无效，请检查协议与域名",
+                        fontSize = 11.5.sp,
+                        color = if (isValidUrl) {
+                            MiuixTheme.colorScheme.onBackgroundVariant
+                        } else {
+                            Color(0xFFE53935)
+                        },
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "API Key",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = if (showApiKey) "隐藏" else "显示",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showApiKey = !showApiKey }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                TextField(
+                    value = apiKey,
+                    onValueChange = {
+                        apiKey = it
+                        testResult = null
+                        validationError = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "填写 API Key（本地 Ollama 可留空）",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "模型名称",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = if (isFetchingModels) "获取中…" else "获取模型列表",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (!isFetchingModels && baseUrl.isNotBlank()) {
+                            MiuixTheme.colorScheme.primary
+                        } else {
+                            MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.5f)
+                        },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !isFetchingModels && baseUrl.isNotBlank()) {
+                                isFetchingModels = true
+                                fetchModelsError = null
+                                scope.launch {
+                                    val res = store.aiChatClient.fetchAvailableModels(draftModel)
+                                    isFetchingModels = false
+                                    res.fold(
+                                        onSuccess = { list ->
+                                            fetchedModels = list
+                                            modelFilterQuery = ""
+                                            showModelPickerDialog = true
+                                        },
+                                        onFailure = { err ->
+                                            fetchModelsError = err.message ?: "获取模型列表失败"
+                                        },
+                                    )
+                                }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                TextField(
+                    value = model,
+                    onValueChange = {
+                        model = it
+                        testResult = null
+                        validationError = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = apiFormat.modelPlaceholder,
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+                fetchModelsError?.let { err ->
+                    Text(
+                        text = err,
+                        fontSize = 12.sp,
+                        color = Color(0xFFE53935),
+                    )
+                }
+            }
+
+            validationError?.let { err ->
+                Text(
+                    text = err,
+                    fontSize = 12.sp,
+                    color = Color(0xFFE53935),
+                )
+            }
+            testResult?.let { res ->
+                Text(
+                    text = if (res.ok) {
+                        val previewSuffix = res.replyPreview.takeIf { it.isNotBlank() }?.let { " · 回复：$it" }.orEmpty()
+                        "${res.message}$previewSuffix"
+                    } else {
+                        res.message
+                    },
+                    fontSize = 12.sp,
+                    color = if (res.ok) Color(0xFF16A34A) else Color(0xFFE53935),
+                )
+            }
+
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    text = if (isTesting) "测试中…" else "测试连接",
+                    enabled = !isTesting && draftModel.isConfigured,
+                    minHeight = 36.dp,
+                    onClick = {
+                        isTesting = true
+                        testResult = null
+                        validationError = null
+                        scope.launch {
+                            val result = store.aiChatClient.testConnection(draftModel)
+                            isTesting = false
+                            testResult = result
+                        }
+                    },
+                )
+                if (baseUrl.isNotBlank() || apiKey.isNotBlank() || model.isNotBlank() || savedModel.isConfigured) {
+                    TextButton(
+                        text = "清空",
+                        minHeight = 36.dp,
+                        onClick = {
+                            baseUrl = ""
+                            apiKey = ""
+                            model = ""
+                            testResult = null
+                            fetchModelsError = null
+                            validationError = null
+                            store.setAiConfig(AiConfig())
+                            Toast.makeText(context, "已清空 AI 配置", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+                TextButton(
+                    text = if (isDirty) "保存配置" else "已保存",
+                    colors = ButtonDefaults.textButtonColorsPrimary(),
+                    enabled = isDirty || (!savedModel.isConfigured && draftModel.isConfigured),
+                    minHeight = 36.dp,
+                    onClick = {
+                        if (draftModel.baseUrl.isNotEmpty() && AiEndpointPolicy.normalizeBaseUrl(draftModel.baseUrl) == null) {
+                            validationError = "API 地址格式无效，请检查后重试"
+                            return@TextButton
+                        }
+                        if (draftModel.baseUrl.isNotEmpty() && draftModel.model.isEmpty()) {
+                            validationError = "请填写模型名称"
+                            return@TextButton
+                        }
+                        validationError = null
+                        store.setAiConfig(AiConfig(defaultModel = draftModel))
+                        Toast.makeText(context, "已保存 AI 配置", Toast.LENGTH_SHORT).show()
+                    },
+                )
+            }
+        }
+    }
+
+    if (showModelPickerDialog) {
+        val filtered = remember(fetchedModels, modelFilterQuery) {
+            val q = modelFilterQuery.trim()
+            if (q.isEmpty()) fetchedModels else fetchedModels.filter { it.contains(q, ignoreCase = true) }
+        }
+        CenteredDialog(
+            show = true,
+            title = "选择模型",
+            summary = "从接口获取到 ${fetchedModels.size} 个模型",
+            onDismissRequest = { showModelPickerDialog = false },
+            scrollableBody = true,
+            footer = {
+                TextButton(text = "关闭", onClick = { showModelPickerDialog = false })
+            },
+        ) {
+            if (fetchedModels.size > 8) {
+                TextField(
+                    value = modelFilterQuery,
+                    onValueChange = { modelFilterQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "筛选模型名称…",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+            if (filtered.isEmpty()) {
+                Text(
+                    text = "没有匹配的模型",
+                    fontSize = 13.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier.padding(vertical = 8.dp),
+                )
+            } else {
+                filtered.forEachIndexed { idx, itemModel ->
+                    if (idx > 0) GroupDivider()
+                    val selected = model.trim() == itemModel
+                    BasicComponent(
+                        title = itemModel,
+                        endActions = {
+                            if (selected) {
+                                Icon(
+                                    imageVector = MiuixIcons.Ok,
+                                    contentDescription = "已选中",
+                                    tint = MiuixTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        },
+                        onClick = {
+                            model = itemModel
+                            showModelPickerDialog = false
+                            testResult = null
+                            validationError = null
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

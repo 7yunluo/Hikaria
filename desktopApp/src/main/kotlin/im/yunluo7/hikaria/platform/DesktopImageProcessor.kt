@@ -314,6 +314,42 @@ object DesktopImageProcessor {
         }
     }.getOrDefault(false)
 
+    fun encodeFileAsVisionJpeg(
+        sourceFile: File,
+        maxDimensionPx: Int = 768,
+        quality: Int = 78,
+        maxSourceBytes: Long = 16L * 1024L * 1024L,
+    ): ByteArray? = runCatching {
+        if (!sourceFile.exists() || !sourceFile.isFile) return null
+        val len = sourceFile.length()
+        if (len <= 0L || len > maxSourceBytes) return null
+        val rawBytes = sourceFile.readBytes()
+        if (rawBytes.isEmpty()) return null
+        Image.makeFromEncoded(rawBytes).use { img ->
+            val w = img.width
+            val h = img.height
+            if (w <= 0 || h <= 0) return null
+            val longest = maxOf(w, h)
+            val (targetW, targetH) = if (longest > maxDimensionPx) {
+                val scale = maxDimensionPx.toFloat() / longest.toFloat()
+                (w * scale).roundToInt().coerceAtLeast(1) to
+                    (h * scale).roundToInt().coerceAtLeast(1)
+            } else {
+                w to h
+            }
+            encodeImageAsJpeg(
+                image = img,
+                srcLeft = 0f,
+                srcTop = 0f,
+                srcRight = w.toFloat(),
+                srcBottom = h.toFloat(),
+                targetW = targetW,
+                targetH = targetH,
+                quality = quality,
+            )
+        }
+    }.getOrNull()
+
     private fun encodeImageAsJpeg(
         image: Image,
         srcLeft: Float,

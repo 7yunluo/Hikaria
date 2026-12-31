@@ -60,7 +60,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
+import im.yunluo7.hikaria.ui.dialogs.AiMessageSummaryDialog
 import im.yunluo7.hikaria.ui.dialogs.ChatQuoteDialog
+import im.yunluo7.hikaria.ui.dialogs.DesktopAiSummaryStatusPill
 import im.yunluo7.hikaria.ui.dialogs.ChatScreenshotDialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -473,6 +475,7 @@ fun WindowScope.ChatPane(
     onOpenForward: (ForwardCardInfo) -> Unit,
     onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
+    onOpenAiSettings: () -> Unit = {},
     stickerPanelContent: @Composable (onInsertFace: (String) -> Unit, onBackspace: () -> Unit, onClose: () -> Unit, maxHeightDp: Float, maxWidthDp: Float) -> Unit,
     topSafeInsetDp: Dp = 0.dp,
     bottomSafeInsetDp: Dp = 0.dp,
@@ -663,6 +666,13 @@ fun WindowScope.ChatPane(
     val pendingDeleteMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val pendingScreenshotMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
     val pendingQuoteMessagesState = remember(room.roomId) { mutableStateOf<List<Message>?>(null) }
+    val showAiSummaryDialogState = remember(room.roomId) { mutableStateOf(false) }
+    LaunchedEffect(room.roomId, store.pendingOpenAiSummaryRoomId) {
+        if (store.pendingOpenAiSummaryRoomId == room.roomId) {
+            showAiSummaryDialogState.value = true
+            store.consumePendingOpenAiSummaryRoomId(room.roomId)
+        }
+    }
     val senderHistoryTargetState = remember(room.roomId) { mutableStateOf<Pair<Long, String>?>(null) }
     LaunchedEffect(externalSenderHistoryRequest?.first) {
         val req = externalSenderHistoryRequest ?: return@LaunchedEffect
@@ -2251,6 +2261,13 @@ fun WindowScope.ChatPane(
                             roomId = room.roomId,
                             store = store,
                         )
+
+                        ChatAiSummaryStatusHost(
+                            roomId = room.roomId,
+                            store = store,
+                            isDialogOpen = showAiSummaryDialogState.value,
+                            onOpenDialog = { showAiSummaryDialogState.value = true },
+                        )
                     }
                 }
 
@@ -2306,6 +2323,7 @@ fun WindowScope.ChatPane(
                             pendingScreenshotMessagesState = pendingScreenshotMessagesState,
                             pendingQuoteMessagesState = pendingQuoteMessagesState,
                             pendingDeleteMessagesState = pendingDeleteMessagesState,
+                            showAiSummaryDialogState = showAiSummaryDialogState,
                             menuAnchorState = menuAnchorState,
                             reactionUsersAnchorState = reactionUsersAnchorState,
                             senderHistoryTargetState = senderHistoryTargetState,
@@ -2316,6 +2334,7 @@ fun WindowScope.ChatPane(
                             onOpenForwardTargets = onOpenForwardTargets,
                             onPreviewImages = onOpenImageViewer,
                             onPreviewVideo = onOpenVideoViewer,
+                            onOpenAiSummary = { showAiSummaryDialogState.value = true },
                             transitionController = transitionController,
                             onCoreBottomHeightChanged = { coreH ->
                                 val total = coreH + bottomSafeInsetDp
@@ -2444,9 +2463,12 @@ fun WindowScope.ChatPane(
             pendingScreenshotMessagesState = pendingScreenshotMessagesState,
             pendingQuoteMessagesState = pendingQuoteMessagesState,
             pendingDeleteMessagesState = pendingDeleteMessagesState,
+            showAiSummaryDialogState = showAiSummaryDialogState,
             showDateCalendarState = showDateCalendarState,
             calendarInitialEpochDayState = calendarInitialEpochDayState,
             onJumpToCalendarMessage = onJumpToCalendarMessageCallback,
+            onJumpToSummaryMessage = onJumpToMessageCallback,
+            onOpenAiSettings = onOpenAiSettings,
         )
         }
     }
@@ -3605,6 +3627,38 @@ private fun ChatVoicePlaybackTopBarHost(
 }
 
 @Composable
+private fun ChatAiSummaryStatusHost(
+    roomId: Long,
+    store: AppStore,
+    isDialogOpen: Boolean,
+    onOpenDialog: () -> Unit,
+) {
+    val summaryState by remember(store, roomId) {
+        derivedStateOf { store.aiSummaryStateFor(roomId) }
+    }
+    val visible = !isDialogOpen && summaryState?.shouldShowStatusBanner == true
+    ComposerDropletVisibility(
+        visible = visible,
+        resetKey = roomId,
+        style = ComposerDropletStyle.CAPSULE,
+        direction = DropletExpandDirection.DOWN,
+        pivotX = 0.5f,
+        enableBridge = false,
+        panelCornerRadius = 18.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        summaryState?.let { state ->
+            DesktopAiSummaryStatusPill(
+                state = state,
+                onOpen = onOpenDialog,
+                onStop = { store.stopAiSummary(roomId) },
+                onDismissBanner = { store.dismissAiSummaryBanner(roomId) },
+            )
+        }
+    }
+}
+
+@Composable
 private fun ChatRoomCloudProgressHost(
     roomId: Long,
     store: AppStore,
@@ -3724,6 +3778,7 @@ private fun ChatBottomOverlayHost(
     pendingScreenshotMessagesState: MutableState<List<Message>?>,
     pendingQuoteMessagesState: MutableState<List<Message>?>,
     pendingDeleteMessagesState: MutableState<List<Message>?>,
+    showAiSummaryDialogState: MutableState<Boolean>,
     menuAnchorState: MutableState<DesktopMessageMenuAnchor?>,
     reactionUsersAnchorState: MutableState<DesktopReactionUsersAnchor?>,
     senderHistoryTargetState: MutableState<Pair<Long, String>?>,
@@ -3734,6 +3789,7 @@ private fun ChatBottomOverlayHost(
     onOpenForwardTargets: (ForwardTargetRequest) -> Unit,
     onPreviewImages: (urls: List<String>, initialIndex: Int) -> Unit,
     onPreviewVideo: (DesktopVideoViewerTarget) -> Unit,
+    onOpenAiSummary: () -> Unit,
     transitionController: MessageEnterTransitionController,
     onCoreBottomHeightChanged: (Dp) -> Unit = {},
 ) {
@@ -3850,6 +3906,7 @@ private fun ChatBottomOverlayHost(
             pendingScreenshotMessagesState,
             pendingQuoteMessagesState,
             pendingDeleteMessagesState,
+            showAiSummaryDialogState,
             menuAnchorState,
             reactionUsersAnchorState,
             senderHistoryTargetState,
@@ -3862,6 +3919,7 @@ private fun ChatBottomOverlayHost(
                     pendingScreenshotMessagesState.value == null &&
                     pendingQuoteMessagesState.value == null &&
                     pendingDeleteMessagesState.value == null &&
+                    !showAiSummaryDialogState.value &&
                     menuAnchorState.value == null &&
                     reactionUsersAnchorState.value == null &&
                     senderHistoryTargetState.value == null &&
@@ -3925,6 +3983,7 @@ private fun ChatBottomOverlayHost(
             onHighlightReplyTarget = onHighlightReplyTarget,
             onPreviewImages = onPreviewImages,
             onPreviewVideo = onPreviewVideo,
+            onOpenAiSummary = onOpenAiSummary,
             transitionController = transitionController,
             onCoreHeightChanged = onCoreBottomHeightChanged,
             modifier = Modifier.padding(horizontal = 10.dp),
@@ -4354,10 +4413,29 @@ private fun ChatRoomDialogsHost(
     pendingScreenshotMessagesState: MutableState<List<Message>?>,
     pendingQuoteMessagesState: MutableState<List<Message>?>,
     pendingDeleteMessagesState: MutableState<List<Message>?>,
+    showAiSummaryDialogState: MutableState<Boolean>,
     showDateCalendarState: MutableState<Boolean>,
     calendarInitialEpochDayState: MutableState<Long?>,
     onJumpToCalendarMessage: (String, Long) -> Unit,
+    onJumpToSummaryMessage: (String) -> Unit,
+    onOpenAiSettings: () -> Unit,
 ) {
+    if (showAiSummaryDialogState.value) {
+        AiMessageSummaryDialog(
+            store = store,
+            room = room,
+            onJumpToMessage = { targetId ->
+                showAiSummaryDialogState.value = false
+                onJumpToSummaryMessage(targetId)
+            },
+            onOpenAiSettings = {
+                showAiSummaryDialogState.value = false
+                onOpenAiSettings()
+            },
+            onDismiss = { showAiSummaryDialogState.value = false },
+        )
+    }
+
     if (showDateCalendarState.value) {
         DesktopChatDateCalendarDialog(
             roomId = room.roomId,
