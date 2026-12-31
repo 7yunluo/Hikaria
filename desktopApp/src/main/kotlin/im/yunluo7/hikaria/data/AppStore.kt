@@ -3325,9 +3325,16 @@ class AppStore(
         openRoomPostJob = null
         val previousRoomId = selectedRoomId
         if (previousRoomId != null && previousRoomId != roomId) {
-            flushPendingDraftSync(previousRoomId)
+            if (AiAssistantIds.isAiAssistantRoom(previousRoomId)) {
+                markAiAssistantReadUpToLatest(pushRemote = true)
+            } else {
+                flushPendingDraftSync(previousRoomId)
+            }
         }
         selectedRoomId = roomId
+        if (AiAssistantIds.isAiAssistantRoom(previousRoomId)) {
+            syncVirtualAiAssistantRoomAndMessages()
+        }
         replyingTo = resolveDraftReplyMessage(roomId)
         clearRemoteSearch()
         if (pendingJumpTarget?.first != roomId) {
@@ -3541,10 +3548,20 @@ class AppStore(
     fun closeRoom() {
         openRoomPostJob?.cancel()
         openRoomPostJob = null
-        selectedRoomId?.let { flushPendingDraftSync(it) }
+        val closingRoomId = selectedRoomId
+        if (closingRoomId != null) {
+            if (AiAssistantIds.isAiAssistantRoom(closingRoomId)) {
+                markAiAssistantReadUpToLatest(pushRemote = true)
+            } else {
+                flushPendingDraftSync(closingRoomId)
+            }
+        }
         selectedRoomId = null
         replyingTo = null
         clearRemoteSearch()
+        if (AiAssistantIds.isAiAssistantRoom(closingRoomId)) {
+            syncVirtualAiAssistantRoomAndMessages()
+        }
     }
 
     fun openRoomAndJumpToMessage(
@@ -11913,12 +11930,7 @@ class AppStore(
 
     fun markRoomRead(roomId: Long) {
         if (AiAssistantIds.isAiAssistantRoom(roomId)) {
-            val latestTs = aiAssistantMessages.lastOrNull { !it.deleted }?.createdAt ?: System.currentTimeMillis()
-            if (aiAssistantProfile.lastReadTime < latestTs) {
-                updateAiAssistantProfile(pushRemote = true) { it.copy(lastReadTime = maxOf(it.lastReadTime, latestTs)) }
-            } else {
-                syncVirtualAiAssistantRoomAndMessages()
-            }
+            markAiAssistantReadUpToLatest(pushRemote = true)
             return
         }
         val existing = roomById(roomId) ?: return
@@ -11951,14 +11963,11 @@ class AppStore(
         }
         rooms = nextRooms
         persistRooms(nextRooms)
-        if (bridgeClient.isConnected) {
-            affectedRoomIds.forEach { rid ->
-                if (AiAssistantIds.isAiAssistantRoom(rid)) {
-                    val latestTs = aiAssistantMessages.lastOrNull { !it.deleted }?.createdAt ?: System.currentTimeMillis()
-                    updateAiAssistantProfile(pushRemote = true) { it.copy(lastReadTime = maxOf(it.lastReadTime, latestTs)) }
-                } else {
-                    bridgeClient.clearRoomUnread(rid)
-                }
+        affectedRoomIds.forEach { rid ->
+            if (AiAssistantIds.isAiAssistantRoom(rid)) {
+                markAiAssistantReadUpToLatest(pushRemote = true)
+            } else if (bridgeClient.isConnected) {
+                bridgeClient.clearRoomUnread(rid)
             }
         }
     }
@@ -11981,8 +11990,7 @@ class AppStore(
         persistRooms(nextRooms)
         affectedRoomIds.forEach { id ->
             if (AiAssistantIds.isAiAssistantRoom(id)) {
-                val latestTs = aiAssistantMessages.lastOrNull { !it.deleted }?.createdAt ?: System.currentTimeMillis()
-                updateAiAssistantProfile(pushRemote = true) { it.copy(lastReadTime = maxOf(it.lastReadTime, latestTs)) }
+                markAiAssistantReadUpToLatest(pushRemote = true)
             } else if (bridgeClient.isConnected) {
                 bridgeClient.clearRoomUnread(id)
             }
@@ -12952,12 +12960,30 @@ class AppStore(
 
     fun aiAssistantMessageById(id: String): AiAssistantMessage? = aiAssistantMessagesById[id]
 
+    private fun latestCompletedAiAssistantMessageTime(): Long =
+        aiAssistantMessages.asSequence()
+            .filter { !it.deleted && !it.isStreaming }
+            .maxOfOrNull { it.createdAt }
+            ?: 0L
+
+    private fun markAiAssistantReadUpToLatest(pushRemote: Boolean = true) {
+        val latestTs = latestCompletedAiAssistantMessageTime()
+        if (latestTs > aiAssistantProfile.lastReadTime) {
+            updateAiAssistantProfile(pushRemote = pushRemote) {
+                it.copy(lastReadTime = maxOf(it.lastReadTime, latestTs))
+            }
+        } else {
+            syncVirtualAiAssistantRoomAndMessages()
+        }
+    }
+
     fun aiAssistantUnreadCount(): Int {
         val profile = aiAssistantProfile
         if (!profile.enabled) return 0
         if (selectedRoomId == profile.roomId) return 0
         return aiAssistantMessages.count {
             !it.deleted &&
+                !it.isStreaming &&
                 it.role != AiAssistantMessageRole.USER &&
                 it.role != AiAssistantMessageRole.DIVIDER &&
                 it.createdAt > profile.lastReadTime
@@ -12993,7 +13019,8 @@ class AppStore(
             0
         } else {
             activeMsgs.count {
-                it.role != AiAssistantMessageRole.USER &&
+                !it.isStreaming &&
+                    it.role != AiAssistantMessageRole.USER &&
                     it.role != AiAssistantMessageRole.DIVIDER &&
                     it.createdAt > profile.lastReadTime
             }
@@ -13049,6 +13076,10 @@ class AppStore(
                 aiAssistantProfile = remoteProfile.copy(
                     lastReadTime = maxOf(aiAssistantProfile.lastReadTime, remoteProfile.lastReadTime),
                 ).sanitized()
+            } else if (remoteProfile.lastReadTime > aiAssistantProfile.lastReadTime) {
+                aiAssistantProfile = aiAssistantProfile.copy(
+                    lastReadTime = remoteProfile.lastReadTime,
+                )
             }
         }
         val remoteMsgs = snapshot.messagesByAssistant[aiAssistantProfile.assistantId].orEmpty()
@@ -13074,6 +13105,14 @@ class AppStore(
             stopAiAssistantGeneration()
             if (selectedRoomId == aiAssistantProfile.roomId) {
                 selectedRoomId = null
+            }
+        } else if (selectedRoomId == aiAssistantProfile.roomId && appForegroundState) {
+            val latestTs = latestCompletedAiAssistantMessageTime()
+            if (latestTs > aiAssistantProfile.lastReadTime) {
+                updateAiAssistantProfile(pushRemote = true) {
+                    it.copy(lastReadTime = maxOf(it.lastReadTime, latestTs))
+                }
+                return
             }
         }
         syncVirtualAiAssistantRoomAndMessages()
@@ -13127,21 +13166,27 @@ class AppStore(
         }
         when (event) {
             is AiAssistantSyncEvent.ProfileUpserted -> {
-                if (event.profile.assistantId == aiAssistantProfile.assistantId &&
-                    event.profile.updatedAt >= aiAssistantProfile.updatedAt
-                ) {
-                    val nextProfile = event.profile.copy(
-                        lastReadTime = maxOf(aiAssistantProfile.lastReadTime, event.profile.lastReadTime),
-                    ).sanitized()
-                    aiAssistantProfile = nextProfile
-                    if (!nextProfile.enabled) {
-                        stopAiAssistantGeneration()
-                        if (selectedRoomId == nextProfile.roomId) {
-                            selectedRoomId = null
+                if (event.profile.assistantId == aiAssistantProfile.assistantId) {
+                    if (event.profile.updatedAt >= aiAssistantProfile.updatedAt) {
+                        val nextProfile = event.profile.copy(
+                            lastReadTime = maxOf(aiAssistantProfile.lastReadTime, event.profile.lastReadTime),
+                        ).sanitized()
+                        aiAssistantProfile = nextProfile
+                        if (!nextProfile.enabled) {
+                            stopAiAssistantGeneration()
+                            if (selectedRoomId == nextProfile.roomId) {
+                                selectedRoomId = null
+                            }
                         }
+                        syncVirtualAiAssistantRoomAndMessages()
+                        persistAiAssistantLocalSnapshot()
+                    } else if (event.profile.lastReadTime > aiAssistantProfile.lastReadTime) {
+                        aiAssistantProfile = aiAssistantProfile.copy(
+                            lastReadTime = event.profile.lastReadTime,
+                        )
+                        syncVirtualAiAssistantRoomAndMessages()
+                        persistAiAssistantLocalSnapshot()
                     }
-                    syncVirtualAiAssistantRoomAndMessages()
-                    persistAiAssistantLocalSnapshot()
                 }
             }
 
@@ -13159,8 +13204,16 @@ class AppStore(
                     next.add(event.message.copy(isStreaming = false))
                 }
                 aiAssistantMessages = next.sortedWith(compareBy<AiAssistantMessage> { it.createdAt }.thenBy { it.id })
-                syncVirtualAiAssistantRoomAndMessages()
-                persistAiAssistantLocalSnapshot()
+                if (!event.message.deleted &&
+                    selectedRoomId == aiAssistantProfile.roomId &&
+                    appForegroundState &&
+                    event.message.createdAt > aiAssistantProfile.lastReadTime
+                ) {
+                    markAiAssistantReadUpToLatest(pushRemote = true)
+                } else {
+                    syncVirtualAiAssistantRoomAndMessages()
+                    persistAiAssistantLocalSnapshot()
+                }
             }
 
             is AiAssistantSyncEvent.MessagesDeleted -> {
