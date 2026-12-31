@@ -9,7 +9,10 @@ pub const SHORTCUT_NAME: &str = "Hikaria 琉光.lnk";
 pub const UNINSTALL_REG_SUBKEY: &str =
     "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\HikariaDesktop";
 pub const RUN_REG_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+pub const STARTUP_APPROVED_RUN_REG_SUBKEY: &str =
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 pub const RUN_VALUE_NAME: &str = "HikariaDesktop";
+pub const STARTUP_APPROVED_ENABLED_BYTES: [u8; 12] = [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliOptions {
@@ -19,7 +22,8 @@ pub struct CliOptions {
     pub auto_install: bool,
     pub create_desktop_shortcut: bool,
     pub create_start_menu: bool,
-    pub auto_start: bool,
+    /// `None` 表示沿用系统中已有的开机自启配置（首次安装默认为关闭）；`Some(v)` 表示显式指定开关。
+    pub auto_start: Option<bool>,
     pub custom_dir: Option<PathBuf>,
 }
 
@@ -32,7 +36,7 @@ impl Default for CliOptions {
             auto_install: false,
             create_desktop_shortcut: true,
             create_start_menu: true,
-            auto_start: false,
+            auto_start: None,
             custom_dir: None,
         }
     }
@@ -61,7 +65,9 @@ where
         } else if lower == "--no-start-menu" {
             opts.create_start_menu = false;
         } else if lower == "--auto-start" {
-            opts.auto_start = true;
+            opts.auto_start = Some(true);
+        } else if lower == "--no-auto-start" {
+            opts.auto_start = Some(false);
         } else if let Some(rest) = arg.strip_prefix("--dir=") {
             let trimmed = rest.trim().trim_matches('"').trim();
             if !trimmed.is_empty() {
@@ -77,6 +83,58 @@ where
         }
     }
     opts
+}
+
+pub fn strip_extended_path_prefix(path: &std::path::Path) -> String {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw
+    }
+}
+
+pub fn format_run_command(exe_path: &std::path::Path) -> String {
+    format!("\"{}\"", strip_extended_path_prefix(exe_path))
+}
+
+/// Windows `StartupApproved\Run` 二进制值的首字节为偶数（如 `0x02`/`0x06`）或无记录时表示允许启动，
+/// 为奇数（如 `0x03`/`0x07`）表示已在任务管理器或系统设置中被禁用。
+pub fn is_startup_approved_enabled(bytes: &[u8]) -> bool {
+    bytes.first().map_or(true, |first| (first & 0x01) == 0)
+}
+
+pub fn extract_exe_path_from_run_command(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let path = rest[..end].trim();
+        return (!path.is_empty()).then(|| path.to_string());
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".exe") {
+        return Some(trimmed.to_string());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(idx) = lower.find(".exe") {
+        let end = idx + 4;
+        let next = trimmed.as_bytes().get(end).copied();
+        if next.is_none() || next.is_some_and(|b| b.is_ascii_whitespace()) {
+            let path = trimmed[..end].trim();
+            if !path.is_empty() {
+                return Some(path.to_string());
+            }
+        }
+    }
+    trimmed
+        .split_whitespace()
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 pub fn normalize_picked_install_dir(picked: PathBuf) -> PathBuf {

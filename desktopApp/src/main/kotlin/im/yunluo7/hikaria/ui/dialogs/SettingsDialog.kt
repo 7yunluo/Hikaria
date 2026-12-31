@@ -109,6 +109,8 @@ import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVideoEngine
 import im.yunluo7.hikaria.platform.DetectedDisplayScale
+import im.yunluo7.hikaria.platform.WindowsAutoStartManager
+import im.yunluo7.hikaria.platform.WindowsAutoStartState
 import im.yunluo7.hikaria.platform.WindowsNativeTray
 import im.yunluo7.hikaria.platform.WindowsRenderBackend
 import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
@@ -3029,7 +3031,8 @@ private fun NotificationSettingsTab(store: AppStore) {
         }
         if (DesktopPlatform.isMacOs()) {
             SettingsGroupDivider()
-            val loginItemState = remember(prefs.autoStartOnBoot) {
+            var macLoginItemRefreshTick by remember { mutableIntStateOf(0) }
+            val loginItemState = remember(prefs.autoStartOnBoot, macLoginItemRefreshTick) {
                 MacOsLoginItemManager.currentStatus()
             }
             val effectiveAutoStart = when (loginItemState) {
@@ -3047,7 +3050,40 @@ private fun NotificationSettingsTab(store: AppStore) {
                 summary = loginSummary,
                 icon = MiuixIcons.Info,
                 checked = effectiveAutoStart,
-                onCheckedChange = store::setAutoStartOnBoot,
+                onCheckedChange = { enabled ->
+                    store.setAutoStartOnBoot(enabled)
+                    macLoginItemRefreshTick += 1
+                },
+            )
+        } else if (DesktopPlatform.isWindowsOs()) {
+            SettingsGroupDivider()
+            var winAutoStartRefreshTick by remember { mutableIntStateOf(0) }
+            val winAutoStartState = remember(prefs.autoStartOnBoot, winAutoStartRefreshTick) {
+                WindowsAutoStartManager.currentStatus()
+            }
+            val effectiveAutoStart = when (winAutoStartState) {
+                WindowsAutoStartState.ENABLED -> true
+                WindowsAutoStartState.NOT_REGISTERED,
+                WindowsAutoStartState.DISABLED_BY_SYSTEM,
+                -> false
+                WindowsAutoStartState.UNAVAILABLE -> prefs.autoStartOnBoot
+            }
+            val winAutoStartSummary = when {
+                !WindowsAutoStartManager.isSupported() ->
+                    "打包安装为 Hikaria.exe 后支持通过 Windows 启动项开机自启"
+                winAutoStartState == WindowsAutoStartState.DISABLED_BY_SYSTEM ->
+                    "已在 Windows 任务管理器或系统设置「启动应用」中禁用，打开此开关可重新启用"
+                else -> "登录 Windows 时自动启动 Hikaria 琉光"
+            }
+            SettingsSwitchRow(
+                title = "开机自动启动",
+                summary = winAutoStartSummary,
+                icon = MiuixIcons.Info,
+                checked = effectiveAutoStart,
+                onCheckedChange = { enabled ->
+                    store.setAutoStartOnBoot(enabled)
+                    winAutoStartRefreshTick += 1
+                },
             )
         }
     }

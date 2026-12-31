@@ -6,8 +6,8 @@ use crate::sfx::decode_embedded_icon_premultiplied_bgra;
 use crate::win_ops::{
     check_dir_writable, default_install_dir, detect_payload_mode, detect_uninstall_target,
     detect_windows_dark_mode, launch_app, perform_install, perform_uninstall, pick_install_folder,
-    relaunch_elevated_for_install, schedule_self_cleanup, to_wide_null, ComGuard, DirAccessError,
-    InstallOutcome, PayloadMode,
+    read_existing_auto_start_enabled, relaunch_elevated_for_install, schedule_self_cleanup,
+    to_wide_null, ComGuard, DirAccessError, InstallOutcome, PayloadMode,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -285,7 +285,7 @@ impl AppState {
                 uninstall_dir,
                 create_desktop_shortcut: cli.create_desktop_shortcut,
                 create_start_menu: cli.create_start_menu,
-                auto_start: cli.auto_start,
+                auto_start: cli.auto_start.unwrap_or_else(read_existing_auto_start_enabled),
                 launch_after_install: true,
                 remove_user_data: cli.remove_data,
                 progress: 0.0,

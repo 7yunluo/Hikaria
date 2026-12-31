@@ -192,8 +192,10 @@ except Exception:
         return os.contains("linux") || os.contains("nix")
     }
 
-    private fun isWindows(): Boolean =
-        System.getProperty("os.name").orEmpty().lowercase(Locale.US).contains("win")
+    private fun isWindows(): Boolean = isWindowsOs()
+
+    fun isWindowsOs(osName: String = System.getProperty("os.name").orEmpty()): Boolean =
+        osName.lowercase(Locale.US).contains("win")
 
     fun isMacOs(osName: String = System.getProperty("os.name").orEmpty()): Boolean =
         MacOsNativeBridge.isMacOs(osName)

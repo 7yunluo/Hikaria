@@ -1,7 +1,8 @@
 use crate::config::{
+    extract_exe_path_from_run_command, format_run_command, is_startup_approved_enabled,
     validate_install_dir, CliOptions, InstallOptions, APP_DISPLAY_NAME, APP_PUBLISHER, APP_VERSION,
-    EXE_NAME, RUN_REG_SUBKEY, RUN_VALUE_NAME, SHORTCUT_NAME, UNINSTALL_EXE_NAME,
-    UNINSTALL_REG_SUBKEY,
+    EXE_NAME, RUN_REG_SUBKEY, RUN_VALUE_NAME, SHORTCUT_NAME, STARTUP_APPROVED_ENABLED_BYTES,
+    STARTUP_APPROVED_RUN_REG_SUBKEY, UNINSTALL_EXE_NAME, UNINSTALL_REG_SUBKEY,
 };
 use crate::sfx::{
     clear_readonly, copy_stub_binary, extract_sfx_payload_with_hooks, read_sfx_footer, to_io_path,
@@ -28,8 +29,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegSetValueExW,
-    HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_DWORD,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegGetValueW, RegOpenKeyExW,
+    RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_BINARY, REG_DWORD,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ,
     RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{
@@ -183,6 +185,50 @@ pub fn read_installed_location() -> Option<PathBuf> {
     }
 }
 
+pub fn read_existing_auto_start_enabled() -> bool {
+    unsafe {
+        let subkey = to_wide_null(RUN_REG_SUBKEY);
+        let value_name = to_wide_null(RUN_VALUE_NAME);
+        let mut buf = vec![0u16; MAX_PATH as usize * 4];
+        let mut size = (buf.len() * 2) as u32;
+        let run_err = RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value_name.as_ptr()),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            Some(&mut size),
+        );
+        if run_err.is_err() {
+            return false;
+        }
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let raw_cmd = String::from_utf16_lossy(&buf[..len]);
+        if extract_exe_path_from_run_command(&raw_cmd).is_none() {
+            return false;
+        }
+
+        let approved_subkey = to_wide_null(STARTUP_APPROVED_RUN_REG_SUBKEY);
+        let mut approved_buf = [0u8; 64];
+        let mut approved_size = approved_buf.len() as u32;
+        let approved_err = RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(approved_subkey.as_ptr()),
+            PCWSTR(value_name.as_ptr()),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(approved_buf.as_mut_ptr() as *mut core::ffi::c_void),
+            Some(&mut approved_size),
+        );
+        if approved_err.is_ok() && approved_size > 0 {
+            let valid_len = (approved_size as usize).min(approved_buf.len());
+            return is_startup_approved_enabled(&approved_buf[..valid_len]);
+        }
+        true
+    }
+}
+
 pub fn default_install_dir() -> PathBuf {
     if let Some(existing) = read_installed_location() {
         return existing;
@@ -285,6 +331,8 @@ pub fn relaunch_elevated_for_install(
     }
     if options.auto_start {
         args.push("--auto-start".to_string());
+    } else {
+        args.push("--no-auto-start".to_string());
     }
     let params = args.join(" ");
 
@@ -663,34 +711,81 @@ fn remove_uninstall_registry() {
     }
 }
 
-fn set_auto_start(enabled: bool, exe_path: &Path) -> Result<(), String> {
+fn set_startup_approved_state(enabled: bool) {
     unsafe {
-        let subkey = to_wide_null(RUN_REG_SUBKEY);
+        let subkey = to_wide_null(STARTUP_APPROVED_RUN_REG_SUBKEY);
+        let name_w = to_wide_null(RUN_VALUE_NAME);
         let mut hkey = HKEY::default();
-        RegCreateKeyExW(
+        if RegOpenKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(subkey.as_ptr()),
             None,
-            None,
-            REG_OPTION_NON_VOLATILE,
             KEY_WRITE,
-            None,
             &mut hkey,
-            None,
         )
-        .ok()
-        .map_err(|e| format!("打开开机启动注册表键失败: {e}"))?;
-
-        let res = if enabled {
-            let cmd = format!("\"{}\"", exe_path.display());
-            reg_set_sz(hkey, RUN_VALUE_NAME, &cmd)
+        .is_err()
+        {
+            return;
+        }
+        if enabled {
+            let _ = RegSetValueExW(
+                hkey,
+                PCWSTR(name_w.as_ptr()),
+                None,
+                REG_BINARY,
+                Some(&STARTUP_APPROVED_ENABLED_BYTES),
+            );
         } else {
-            let name_w = to_wide_null(RUN_VALUE_NAME);
             let _ = RegDeleteValueW(hkey, PCWSTR(name_w.as_ptr()));
-            Ok(())
-        };
+        }
         let _ = RegCloseKey(hkey);
-        res
+    }
+}
+
+fn set_auto_start(enabled: bool, exe_path: &Path) -> Result<(), String> {
+    unsafe {
+        let subkey = to_wide_null(RUN_REG_SUBKEY);
+        if enabled {
+            let mut hkey = HKEY::default();
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut hkey,
+                None,
+            )
+            .ok()
+            .map_err(|e| format!("打开开机启动注册表键失败: {e}"))?;
+
+            let cmd = format_run_command(exe_path);
+            let res = reg_set_sz(hkey, RUN_VALUE_NAME, &cmd);
+            let _ = RegCloseKey(hkey);
+            if res.is_ok() {
+                set_startup_approved_state(true);
+            }
+            res
+        } else {
+            let mut hkey = HKEY::default();
+            if RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(subkey.as_ptr()),
+                None,
+                KEY_WRITE,
+                &mut hkey,
+            )
+            .is_ok()
+            {
+                let name_w = to_wide_null(RUN_VALUE_NAME);
+                let _ = RegDeleteValueW(hkey, PCWSTR(name_w.as_ptr()));
+                let _ = RegCloseKey(hkey);
+            }
+            set_startup_approved_state(false);
+            Ok(())
+        }
     }
 }
 
@@ -982,7 +1077,7 @@ pub fn run_silent(cli: &CliOptions) -> i32 {
             install_dir: cli.custom_dir.clone().unwrap_or_else(default_install_dir),
             create_desktop_shortcut: cli.create_desktop_shortcut,
             create_start_menu: cli.create_start_menu,
-            auto_start: cli.auto_start,
+            auto_start: cli.auto_start.unwrap_or_else(read_existing_auto_start_enabled),
             launch_after_install: false,
         };
         match perform_install(&opts, |_, _, _| {}) {

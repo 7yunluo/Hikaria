@@ -42,6 +42,7 @@ private const val WM_NULL = 0x0000
 private const val WM_DESTROY = 0x0002
 private const val WM_SETTINGCHANGE = 0x001A
 private const val WM_CONTEXTMENU = 0x007B
+private const val WM_TIMER = 0x0113
 private const val WM_LBUTTONUP = 0x0202
 private const val WM_RBUTTONUP = 0x0205
 private const val NIN_BALLOONUSERCLICK = 0x0405
@@ -49,6 +50,12 @@ private const val WM_APP_TRAY_CALLBACK = 0x8001
 private const val WM_APP_UPDATE = 0x8002
 private const val WM_APP_NOTIFY = 0x8003
 private const val WM_APP_CLOSE = 0x8004
+
+private const val TIMER_RETRY_ADD_ICON_ID = 1L
+private const val INITIAL_ADD_ATTEMPTS = 4
+private const val INITIAL_ADD_RETRY_DELAY_MS = 200L
+private const val DEFERRED_RETRY_INTERVAL_MS = 2_000
+private const val MAX_DEFERRED_RETRY_ATTEMPTS = 30
 
 private const val NIM_ADD = 0x00000000
 private const val NIM_MODIFY = 0x00000001
@@ -295,6 +302,8 @@ private interface User32TrayApi : StdCallLibrary {
     fun DestroyMenu(hMenu: HMENU): Boolean
     fun TrackPopupMenuEx(hMenu: HMENU, uFlags: Int, x: Int, y: Int, hWnd: HWND, lptpm: Pointer?): Int
     fun CreateIconIndirect(piconinfo: WinGDI.ICONINFO): HICON?
+    fun SetTimer(hWnd: HWND, nIDEvent: BaseTSD.ULONG_PTR, uElapse: Int, lpTimerFunc: Pointer?): BaseTSD.ULONG_PTR?
+    fun KillTimer(hWnd: HWND, uIDEvent: BaseTSD.ULONG_PTR): Boolean
 }
 
 private interface Gdi32TrayApi : StdCallLibrary {
@@ -352,6 +361,7 @@ class WindowsNativeTray {
 
     private val ready = CountDownLatch(1)
     private val started = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
     private val menuOpen = AtomicBoolean(false)
     private val updatePending = AtomicBoolean(false)
     private val pendingNotification = AtomicReference<PendingNotification?>(null)
@@ -377,10 +387,13 @@ class WindowsNativeTray {
     private var taskbarCreatedMessage = 0
     private var iconSize = 32
     private var iconAdded = false
+    private var retryTimerActive = false
+    private var deferredRetryCount = 0
 
     fun start(initialSnapshot: TraySnapshot, onAction: (TrayAction) -> Unit): Boolean {
         if (!isWindowsOs()) return false
         if (thread != null) return started.get()
+        closed.set(false)
         this.snapshot = initialSnapshot
         this.onAction = onAction
         val t = Thread({ runMessageLoop(initialSnapshot) }, "hikaria-win-tray").apply {
@@ -409,6 +422,7 @@ class WindowsNativeTray {
     }
 
     fun close() {
+        closed.set(true)
         val window = hwnd
         val t = thread
         hwnd = null
@@ -428,7 +442,7 @@ class WindowsNativeTray {
         var instance: HINSTANCE? = null
         var classRegistered = false
         var createdWindow: HWND? = null
-        var trayAdded = false
+        var loopReady = false
         try {
             val module = Kernel32.INSTANCE.GetModuleHandle(null)
             instance = HINSTANCE().apply { pointer = module?.pointer }
@@ -469,8 +483,23 @@ class WindowsNativeTray {
             currentTooltip = formatWin32Tooltip(initial)
             currentIcon = createIcon(currentHasUnread)
 
-            if (addTrayIcon(window)) {
-                trayAdded = true
+            var added = false
+            for (attempt in 0 until INITIAL_ADD_ATTEMPTS) {
+                if (closed.get()) break
+                if (addTrayIcon(window)) {
+                    added = true
+                    break
+                }
+                if (attempt + 1 < INITIAL_ADD_ATTEMPTS) {
+                    runCatching { Thread.sleep(INITIAL_ADD_RETRY_DELAY_MS) }
+                }
+            }
+            if (!closed.get()) {
+                if (!added) {
+                    // 开机自启阶段任务栏通知区域可能尚未初始化完成，保持消息循环并定时重试 + 监听 TaskbarCreated
+                    startDeferredAddRetryTimer(window)
+                }
+                loopReady = true
                 hwnd = window
                 started.set(true)
             }
@@ -481,7 +510,7 @@ class WindowsNativeTray {
         }
 
         try {
-            if (trayAdded && createdWindow != null) {
+            if (loopReady && createdWindow != null) {
                 val message = WinUser.MSG()
                 while (user32.GetMessage(message, null, 0, 0) > 0) {
                     user32.TranslateMessage(message)
@@ -492,6 +521,7 @@ class WindowsNativeTray {
             hwnd = null
             started.set(false)
             if (createdWindow != null) {
+                stopDeferredAddRetryTimer(createdWindow)
                 runCatching { removeTrayIcon(createdWindow) }
                 runCatching {
                     if (user32.IsWindow(createdWindow)) {
@@ -505,6 +535,28 @@ class WindowsNativeTray {
                 runCatching { user32.UnregisterClass(className, instance) }
             }
             wndProc = null
+        }
+    }
+
+    private fun startDeferredAddRetryTimer(window: HWND) {
+        if (retryTimerActive) return
+        deferredRetryCount = 0
+        val timerId = runCatching {
+            Win32TrayApis.user32.SetTimer(
+                window,
+                BaseTSD.ULONG_PTR(TIMER_RETRY_ADD_ICON_ID),
+                DEFERRED_RETRY_INTERVAL_MS,
+                null,
+            )
+        }.getOrNull()
+        retryTimerActive = timerId != null && timerId.toLong() != 0L
+    }
+
+    private fun stopDeferredAddRetryTimer(window: HWND?) {
+        if (!retryTimerActive || window == null) return
+        retryTimerActive = false
+        runCatching {
+            Win32TrayApis.user32.KillTimer(window, BaseTSD.ULONG_PTR(TIMER_RETRY_ADD_ICON_ID))
         }
     }
 
@@ -533,7 +585,23 @@ class WindowsNativeTray {
                 LRESULT(0)
             }
 
+            msg == WM_TIMER && (wParam?.toLong() ?: 0L) == TIMER_RETRY_ADD_ICON_ID -> {
+                if (iconAdded) {
+                    stopDeferredAddRetryTimer(window)
+                } else if (runCatching { addTrayIcon(window) }.getOrDefault(false)) {
+                    stopDeferredAddRetryTimer(window)
+                    runCatching { applySnapshot(window) }
+                } else {
+                    deferredRetryCount += 1
+                    if (deferredRetryCount >= MAX_DEFERRED_RETRY_ATTEMPTS) {
+                        stopDeferredAddRetryTimer(window)
+                    }
+                }
+                LRESULT(0)
+            }
+
             msg == WM_APP_CLOSE -> {
+                stopDeferredAddRetryTimer(window)
                 runCatching { removeTrayIcon(window) }
                 user32.DestroyWindow(window)
                 LRESULT(0)
@@ -550,9 +618,14 @@ class WindowsNativeTray {
             }
 
             taskbarCreatedMessage != 0 && msg == taskbarCreatedMessage -> {
-                // explorer.exe 重启后任务栏重建，需要重新添加托盘图标
+                // explorer.exe 重启或开机阶段任务栏就绪后，重新添加托盘图标
                 iconAdded = false
-                runCatching { addTrayIcon(window) }
+                if (runCatching { addTrayIcon(window) }.getOrDefault(false)) {
+                    stopDeferredAddRetryTimer(window)
+                    runCatching { applySnapshot(window) }
+                } else {
+                    startDeferredAddRetryTimer(window)
+                }
                 LRESULT(0)
             }
 

@@ -141,6 +141,7 @@ import im.yunluo7.hikaria.platform.TrayAction
 import im.yunluo7.hikaria.platform.TrayIconRenderer
 import im.yunluo7.hikaria.platform.TrayMenuNode
 import im.yunluo7.hikaria.platform.TraySnapshot
+import im.yunluo7.hikaria.platform.WindowsAutoStartManager
 import im.yunluo7.hikaria.platform.WindowsNativeTray
 import im.yunluo7.hikaria.platform.WindowsSkikoRenderGuard
 import im.yunluo7.hikaria.platform.WindowsWindowIntegration
@@ -694,6 +695,7 @@ fun main() {
     DesktopInputFocusBridge.install()
     thread(isDaemon = true, name = "hikaria-restarter-preload") {
         runCatching { DesktopAppRestarter.preload() }
+        runCatching { WindowsAutoStartManager.repairRegisteredPathIfNeeded() }
     }
     application {
         val basePaths = remember { DesktopPaths.default().apply { ensureDirectories() } }

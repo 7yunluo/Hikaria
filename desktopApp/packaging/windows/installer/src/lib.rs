@@ -9,8 +9,9 @@ pub mod win_ops;
 #[cfg(test)]
 mod tests {
     use crate::config::{
+        extract_exe_path_from_run_command, format_run_command, is_startup_approved_enabled,
         normalize_picked_install_dir, parse_cli_args, validate_install_dir, CliOptions,
-        LiuliThemePalette,
+        LiuliThemePalette, STARTUP_APPROVED_ENABLED_BYTES,
     };
     use crate::sfx::{
         copy_stub_binary, decode_embedded_icon_premultiplied_bgra, extract_sfx_payload,
@@ -361,7 +362,7 @@ mod tests {
                 auto_install: false,
                 create_desktop_shortcut: true,
                 create_start_menu: true,
-                auto_start: false,
+                auto_start: None,
                 custom_dir: Some(PathBuf::from("C:\\Program Files\\Hikaria")),
             }
         );
@@ -382,10 +383,42 @@ mod tests {
                 auto_install: true,
                 create_desktop_shortcut: false,
                 create_start_menu: false,
-                auto_start: true,
+                auto_start: Some(true),
                 custom_dir: Some(PathBuf::from("D:\\Apps\\Hikaria")),
             }
         );
+        assert_eq!(
+            parse_cli_args(["setup.exe", "--auto-install", "--no-auto-start"]).auto_start,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn auto_start_registry_helpers_normalize_paths_and_decode_startup_approved() {
+        assert_eq!(
+            format_run_command(Path::new(r"\\?\C:\Users\demo\AppData\Local\Programs\Hikaria\Hikaria.exe")),
+            "\"C:\\Users\\demo\\AppData\\Local\\Programs\\Hikaria\\Hikaria.exe\""
+        );
+        assert_eq!(
+            format_run_command(Path::new(r"C:/Program Files/Hikaria/Hikaria.exe")),
+            "\"C:\\Program Files\\Hikaria\\Hikaria.exe\""
+        );
+
+        assert_eq!(
+            extract_exe_path_from_run_command("\"C:\\Program Files\\Hikaria\\Hikaria.exe\" --minimized"),
+            Some("C:\\Program Files\\Hikaria\\Hikaria.exe".to_string())
+        );
+        assert_eq!(
+            extract_exe_path_from_run_command("C:\\Program Files\\Hikaria\\Hikaria.exe"),
+            Some("C:\\Program Files\\Hikaria\\Hikaria.exe".to_string())
+        );
+        assert_eq!(extract_exe_path_from_run_command("   "), None);
+
+        assert!(is_startup_approved_enabled(&[]));
+        assert!(is_startup_approved_enabled(&STARTUP_APPROVED_ENABLED_BYTES));
+        assert!(is_startup_approved_enabled(&[0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(!is_startup_approved_enabled(&[0x03, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8]));
+        assert!(!is_startup_approved_enabled(&[0x07, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
     }
 
     #[test]
