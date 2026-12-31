@@ -37,16 +37,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -278,6 +284,14 @@ private fun LeftNavColumnContent(
     val hasAvailableUpdate by remember(hasAvailableUpdateProvider) {
         derivedStateOf { hasAvailableUpdateProvider() }
     }
+    val aiAssistantProfile by remember(store) { derivedStateOf { store.aiAssistantProfile } }
+    val aiAssistantSelected by remember(store) {
+        derivedStateOf {
+            store.aiAssistantProfile.enabled && store.selectedRoomId == store.aiAssistantProfile.roomId
+        }
+    }
+    val aiAssistantUnread by remember(store) { derivedStateOf { store.aiAssistantUnreadCount() } }
+    val aiAssistantGenerating by remember(store) { derivedStateOf { store.aiAssistantGenerating } }
     val chatGroups = store.chatGroups
 
     Column(
@@ -386,6 +400,18 @@ private fun LeftNavColumnContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (aiAssistantProfile.enabled) {
+                AiAssistantNavAction(
+                    label = aiAssistantProfile.name,
+                    selected = aiAssistantSelected,
+                    generating = aiAssistantGenerating,
+                    badgeCount = aiAssistantUnread,
+                    onClick = {
+                        store.openAiAssistantRoom()
+                        onFilterSelected()
+                    },
+                )
+            }
             IconNavAction(
                 icon = MiuixIcons.Search,
                 label = "全局搜索",
@@ -527,6 +553,96 @@ private fun IconNavAction(
             )
         }
         if (!showUpdateAlert && badgeCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(4.dp)
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(liuli.brand),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun AiAssistantNavAction(
+    label: String,
+    selected: Boolean,
+    generating: Boolean,
+    badgeCount: Int,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var hovered by remember { mutableStateOf(false) }
+    val active = selected || hovered || generating
+    val glowAlpha by animateFloatAsState(
+        targetValue = when {
+            generating -> 0.95f
+            selected -> 0.85f
+            hovered -> 0.60f
+            else -> 0f
+        },
+        animationSpec = tween(durationMillis = 240),
+        label = "aiNavGlowAlpha",
+    )
+    val bgAlpha by animateFloatAsState(
+        targetValue = when {
+            selected -> 0.18f
+            hovered -> 0.13f
+            generating -> 0.12f
+            else -> 0f
+        },
+        animationSpec = tween(durationMillis = 220),
+        label = "aiNavBgAlpha",
+    )
+    val aiPhase by rememberContinuousAiPhase(
+        active = active || glowAlpha > 0.01f,
+        fast = generating,
+        baseCyclesPerSec = 0.24f,
+        fastCyclesPerSec = 0.50f,
+    )
+
+    Box(
+        modifier = Modifier
+            .size(42.dp)
+            .clip(LeftNavItemShape)
+            .background(AiGlowEffect.AccentIndigo.copy(alpha = bgAlpha))
+            .drawBehind {
+                if (glowAlpha > 0.01f) {
+                    val cornerPx = 11.dp.toPx()
+                    val strokePx = 1.25.dp.toPx()
+                    drawRoundRect(
+                        brush = AiGlowEffect.rotatingSweepBrush(
+                            phase = aiPhase,
+                            center = center,
+                            alpha = glowAlpha,
+                        ),
+                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                        style = Stroke(width = strokePx),
+                    )
+                }
+            }
+            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .onPointerEvent(PointerEventType.Exit) { hovered = false }
+            .semantics { contentDescription = "打开 AI 助手（$label）" }
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        AiSparkleIcon(
+            modifier = Modifier.size(20.dp),
+            brush = if (active || glowAlpha > 0.01f) {
+                AiGlowEffect.periodicLinearBrush(
+                    phase = aiPhase,
+                    width = 24f,
+                    height = 24f,
+                )
+            } else {
+                null
+            },
+        )
+        if (badgeCount > 0) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)

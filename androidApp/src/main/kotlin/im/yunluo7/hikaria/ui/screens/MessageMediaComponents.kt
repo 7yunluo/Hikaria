@@ -151,6 +151,9 @@ import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalCacheRevisionProvider
+import im.yunluo7.hikaria.ui.components.AiAssistantBubbleFooter
+import im.yunluo7.hikaria.ui.components.AiAssistantBubbleHeader
+import im.yunluo7.hikaria.ui.components.LocalAiAssistantMessageBridge
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatMediaPreviewScale
@@ -2089,9 +2092,19 @@ internal fun MessageVisualContent(
                             },
                         )
                     } else {
-                        val hasBodyContent = attachmentsSlot != null || showTextBody
+                        val aiBridge = LocalAiAssistantMessageBridge.current
+                        val aiMsg = aiBridge?.messageById?.invoke(message.id)
+                        val hasBodyContent = attachmentsSlot != null || showTextBody || aiMsg != null
                         val bodySlot: (@Composable () -> Unit)? = if (hasBodyContent) {
                             {
+                                if (aiBridge != null && aiMsg != null) {
+                                    AiAssistantBubbleHeader(
+                                        aiMsg = aiMsg,
+                                        statusHint = aiBridge.statusHint,
+                                        isDark = aiBridge.isDark,
+                                    )
+                                }
+
                                 attachmentsSlot?.invoke()
 
                                 if (showTextBody) {

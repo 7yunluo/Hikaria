@@ -22,13 +22,36 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import im.yunluo7.hikaria.ai.AiAssistantAgent
+import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.ai.AiAssistantImagePreview
+import im.yunluo7.hikaria.ai.AiAssistantMessage
+import im.yunluo7.hikaria.ai.AiAssistantMessageRole
+import im.yunluo7.hikaria.ai.AiAssistantProfile
+import im.yunluo7.hikaria.ai.AiAssistantRuntimeNotification
+import im.yunluo7.hikaria.ai.AiAssistantRuntimeStateSnapshot
+import im.yunluo7.hikaria.ai.AiFollowUpMode
+import im.yunluo7.hikaria.ai.AiPendingFollowUp
+import im.yunluo7.hikaria.ai.AiServerSearchProgress
+import im.yunluo7.hikaria.ai.AiAssistantSyncEvent
+import im.yunluo7.hikaria.ai.AiAssistantSyncSnapshot
+import im.yunluo7.hikaria.ai.AiAssistantToolHost
+import im.yunluo7.hikaria.ai.AiBriefingEngine
+import im.yunluo7.hikaria.ai.AiBriefingRoomInput
+import im.yunluo7.hikaria.ai.AiBriefingSchedulePolicy
+import im.yunluo7.hikaria.ai.AiBriefingScopeMode
+import im.yunluo7.hikaria.ai.AiBriefingTask
+import im.yunluo7.hikaria.ai.DEFAULT_AI_BRIEFING_PRESETS
+import im.yunluo7.hikaria.service.AiBriefingWorker
 import im.yunluo7.hikaria.ai.AiChatClient
 import im.yunluo7.hikaria.ai.AiChatImageAttachment
 import im.yunluo7.hikaria.ai.AiChatSearchEngine
 import im.yunluo7.hikaria.ai.AiChatSearchPhase
 import im.yunluo7.hikaria.ai.AiChatSearchState
 import im.yunluo7.hikaria.ai.AiConfig
+import im.yunluo7.hikaria.ai.AiMessageJumpRef
 import im.yunluo7.hikaria.ai.AiMessageSummaryEngine
+import im.yunluo7.hikaria.ai.AiModelSlot
 import im.yunluo7.hikaria.ai.AiMultiSearchBatchResult
 import im.yunluo7.hikaria.ai.AiSearchClusterCandidate
 import im.yunluo7.hikaria.ai.AiSummaryChunk
@@ -41,6 +64,10 @@ import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
 import im.yunluo7.hikaria.ai.AiSummaryTimeCodec
 import im.yunluo7.hikaria.ai.AiSummaryTimeWindow
 import im.yunluo7.hikaria.ai.AiSummaryUnreadContext
+import im.yunluo7.hikaria.ai.AiToolSearchOutput
+import im.yunluo7.hikaria.ai.AiToolSummaryOutput
+import im.yunluo7.hikaria.ai.AiToolTraceItem
+import im.yunluo7.hikaria.ai.AiToolTraceStatus
 import im.yunluo7.hikaria.R
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.BridgeConfig
@@ -1871,12 +1898,18 @@ class AppStore(
             ioScope.launch {
                 // Phase 1: fast room list + chat groups + drafts so first frame paints immediately
                 val fast = runCatching { store.loadFastStartupSnapshot() }.getOrNull()
+                val aiSnapshot = runCatching { store.loadAiAssistantSnapshot() }.getOrNull()
                 onMain {
                     isInitialCacheLoading = false
+                    if (aiSnapshot != null) {
+                        applyAiAssistantSnapshotLocked(aiSnapshot, mergeOnly = false)
+                    }
                     if (fast != null) {
                         if (!hasReceivedLiveSnapshot) {
                             if (fast.rooms.isNotEmpty()) {
-                                rooms = fast.rooms
+                                rooms = mergeVirtualAiAssistantRoom(fast.rooms)
+                            } else {
+                                syncVirtualAiAssistantRoomAndMessages()
                             }
                             if (fast.chatGroups.isNotEmpty()) {
                                 chatGroups = fast.chatGroups
@@ -1992,6 +2025,7 @@ class AppStore(
                 }
             }
         }
+        startAiBriefingSchedulerLoop()
     }
 
     private val bridgeClient: BridgeClient by lazy {
@@ -2216,9 +2250,10 @@ class AppStore(
                             }
                             enriched.add(enrichRoomMemberCount(normalized, existingById[normalized.roomId]))
                         }
-                        if (enriched != this@AppStore.rooms) {
-                            this@AppStore.rooms = enriched
-                            persistRooms(enriched)
+                        val mergedRooms = mergeVirtualAiAssistantRoom(enriched)
+                        if (mergedRooms != this@AppStore.rooms) {
+                            this@AppStore.rooms = mergedRooms
+                            persistRooms(mergedRooms)
                         }
                         val topIds = buildList(26) {
                             selfAccount?.uin?.takeIf { it > 0L }?.let(::add)
@@ -2454,6 +2489,48 @@ class AppStore(
                     scheduledMessagesByRoom = ScheduledMessageCodec.applyUpdate(scheduledMessagesByRoom, event)
                 }
 
+                override fun onAiAssistantSyncCapabilityChanged(supported: Boolean) = onMain {
+                    supportsBridgeAiAssistantSync = supported
+                    if (supported) {
+                        pullAiAssistantSyncSnapshot()
+                    }
+                }
+
+                override fun onAiAssistantSyncUpdated(event: AiAssistantSyncEvent) = onMain {
+                    applyRemoteAiAssistantSyncEvent(event)
+                }
+
+                override fun onAiRuntimeCapabilityChanged(supported: Boolean) = onMain {
+                    supportsBridgeAiRuntime = supported
+                    syncAndroidBriefingWorkerSchedule()
+                    if (supported) {
+                        syncBridgeAiRuntimeOnConnect()
+                    }
+                }
+
+                override fun onAiConfigUpdated(config: AiConfig) = onMain {
+                    val clean = config.sanitized()
+                    if (clean != prefsState.aiConfig.sanitized()) {
+                        updatePrefs { it.copy(aiConfig = clean) }
+                    }
+                }
+
+                override fun onAiAssistantRuntimeStateUpdated(state: AiAssistantRuntimeStateSnapshot) = onMain {
+                    applyServerAiAssistantRuntimeState(state)
+                }
+
+                override fun onAiAssistantNotificationReceived(notification: AiAssistantRuntimeNotification) = onMain {
+                    handleServerAiAssistantNotification(notification)
+                }
+
+                override fun onAiSummaryStateUpdated(state: AiSummaryRoomState) = onMain {
+                    applyServerAiSummaryState(state)
+                }
+
+                override fun onAiSearchProgressUpdated(progress: AiServerSearchProgress) = onMain {
+                    applyServerAiSearchProgress(progress)
+                }
+
                 override fun onHistorySyncCapabilityChanged(supported: Boolean) = onMain {
                     supportsBridgeHistorySyncProgress = supported
                 }
@@ -2545,6 +2622,8 @@ class AppStore(
                         supportsBridgeScheduledMessages = false
                         supportsBridgeHistorySyncProgress = false
                         supportsBridgeSendMessageDedup = false
+                        supportsBridgeAiAssistantSync = false
+                        supportsBridgeAiRuntime = false
                         scheduledMessagesRefreshJob?.cancel()
                         scheduledMessagesRefreshJob = null
                         stickerSyncDebounceJob?.cancel()
@@ -3934,6 +4013,19 @@ class AppStore(
     }
 
     fun openRoom(roomId: Long) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            val previousRoomId = selectedRoomId
+            if (previousRoomId != null && previousRoomId != roomId && !AiAssistantIds.isAiAssistantRoom(previousRoomId)) {
+                flushPendingDraftSync(previousRoomId)
+            }
+            selectedRoomId = roomId
+            replyingTo = null
+            clearRemoteSearch()
+            pendingJumpTarget = null
+            markRoomRead(roomId)
+            syncVirtualAiAssistantRoomAndMessages()
+            return
+        }
         val previousRoomId = selectedRoomId
         if (previousRoomId != null && previousRoomId != roomId) {
             flushPendingDraftSync(previousRoomId)
@@ -5370,6 +5462,10 @@ class AppStore(
     }
 
     fun loadInitialMessages(roomId: Long) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            syncVirtualAiAssistantRoomAndMessages()
+            return
+        }
         val curWin = windowStateFor(roomId)
         if (curWin.isInitialLoading || curWin.hasMoreNewer || curWin.isJumping) return
         val reqGen = curWin.generation
@@ -5432,6 +5528,7 @@ class AppStore(
         viewportNewestChronoIndex: Int? = null,
         forceRetry: Boolean = false,
     ) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) return
         val win = windowStateFor(roomId)
         if (win.isLoadingOlder || win.isJumping || !win.hasMoreOlder) return
         if (!forceRetry && win.olderLoadError != null) return
@@ -6672,6 +6769,9 @@ class AppStore(
         rawContent: String,
         mentions: List<AtMention> = emptyList(),
     ): String? {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            return sendAiAssistantMessage(rawContent)
+        }
         val text = rawContent.trim()
         if (text.isEmpty()) return null
         val replyMsg = replyingTo?.takeIf { it.roomId == roomId }
@@ -9516,6 +9616,51 @@ class AppStore(
         cleanupFiles: List<File?> = emptyList(),
         sendOriginal: Boolean = false,
     ) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            val resolver = appContext?.contentResolver
+            if (uris.isEmpty() || resolver == null) {
+                cleanupFiles.forEach { it?.delete() }
+                return
+            }
+            ioScope.launch {
+                val attachments = ArrayList<AiChatImageAttachment>()
+                val tmpDir = appContext?.cacheDir
+                try {
+                    for ((idx, uri) in uris.take(4).withIndex()) {
+                        val tmpFile = File.createTempFile("ai_img_", ".tmp", tmpDir)
+                        try {
+                            resolver.openInputStream(uri)?.use { input ->
+                                tmpFile.outputStream().use { output -> input.copyTo(output) }
+                            }
+                            val bytes = encodeFileAsVisionJpegAndroid(tmpFile, maxDimensionPx = 768, quality = 78)
+                                ?: continue
+                            attachments.add(
+                                AiChatImageAttachment(
+                                    label = "图片 ${idx + 1}",
+                                    mimeType = "image/jpeg",
+                                    base64Data = Base64.getEncoder().encodeToString(bytes),
+                                ),
+                            )
+                        } finally {
+                            tmpFile.delete()
+                        }
+                    }
+                } finally {
+                    cleanupFiles.forEach { it?.delete() }
+                }
+                onMain {
+                    if (attachments.isEmpty()) {
+                        emitToast("无法读取所选图片")
+                    } else {
+                        sendAiAssistantMessage(
+                            rawText = caption.trim().ifBlank { "请帮我看看这些图片" },
+                            images = attachments,
+                        )
+                    }
+                }
+            }
+            return
+        }
         if (uris.isEmpty()) {
             cleanupFiles.forEach { it?.delete() }
             return
@@ -12184,6 +12329,24 @@ class AppStore(
     }
 
     fun removeMessages(roomId: Long, messageIds: List<String>) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            val ids = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            if (ids.isEmpty()) return
+            val idSet = ids.toHashSet()
+            onMain {
+                if (aiAssistantStreamingMessageId in idSet) {
+                    stopAiAssistantGeneration()
+                }
+                val aid = aiAssistantProfile.assistantId
+                aiAssistantMessages = aiAssistantMessages.filterNot { it.id in idSet }
+                syncVirtualAiAssistantRoomAndMessages()
+                persistAiAssistantLocalSnapshot()
+                if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                    ioScope.launch { bridgeClient.deleteAiAssistantMessages(aid, ids, clearAll = false) }
+                }
+            }
+            return
+        }
         val normalizedIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (normalizedIds.isEmpty()) return
         val pendingIds = normalizedIds.filter { it.startsWith("pending-") }
@@ -12534,6 +12697,10 @@ class AppStore(
     }
 
     fun togglePinRoom(roomId: Long) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            updateAiAssistantProfile { it.copy(pinned = !it.pinned) }
+            return
+        }
         val current = roomById(roomId) ?: return
         val nextPin = !current.isPinned
         updateSingleRoom(roomId) { it.copy(index = if (nextPin) 1 else 0) }
@@ -12543,6 +12710,15 @@ class AppStore(
     }
 
     fun markRoomRead(roomId: Long) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            val latestTs = aiAssistantMessages.lastOrNull { !it.deleted }?.createdAt ?: System.currentTimeMillis()
+            if (aiAssistantProfile.lastReadTime < latestTs) {
+                updateAiAssistantProfile(pushRemote = true) { it.copy(lastReadTime = maxOf(it.lastReadTime, latestTs)) }
+            } else {
+                syncVirtualAiAssistantRoomAndMessages()
+            }
+            return
+        }
         val existing = roomById(roomId) ?: return
         if (existing.unreadCount <= 0 && existing.mention == MentionType.NONE) return
         val changed = updateSingleRoom(roomId) { room ->
@@ -12577,6 +12753,10 @@ class AppStore(
     }
 
     fun setRoomNotifyMode(roomId: Long, mode: RoomNotifyMode) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+            updateAiAssistantProfile { it.copy(muted = mode.isMuted) }
+            return
+        }
         val normalized = mode.normalizeForRoom(roomId < 0L)
         val mappedPriority = normalized.toLegacyPriority(roomId < 0L)
         updateSingleRoom(roomId) { it.copy(notifyMode = normalized, priority = mappedPriority) }
@@ -13183,9 +13363,1866 @@ class AppStore(
     fun setAntiRecallEnabled(enabled: Boolean) = updatePrefs { it.copy(antiRecallEnabled = enabled) }
     fun setQuoteEnabled(enabled: Boolean) = updatePrefs { it.copy(quoteEnabled = enabled) }
     fun setAutoCheckUpdates(enabled: Boolean) = updatePrefs { it.copy(autoCheckUpdates = enabled) }
-    fun setAiConfig(config: AiConfig) = updatePrefs { it.copy(aiConfig = config.sanitized()) }
+    fun setAiConfig(config: AiConfig) {
+        val clean = config.sanitized()
+        updatePrefs { it.copy(aiConfig = clean) }
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch {
+                bridgeClient.saveBridgeAiConfig(clean).onFailure { err ->
+                    onMain { emitToast("同步 AI 配置到 Bifröst 失败：${err.message ?: "未知错误"}") }
+                }
+            }
+        }
+    }
+
+    suspend fun testAiModelConfig(config: im.yunluo7.hikaria.ai.AiModelConfig): im.yunluo7.hikaria.ai.AiConnectionTestResult =
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            bridgeClient.testBridgeAiModelConfig(config)
+        } else {
+            aiChatClient.testConnection(config)
+        }
+
+    suspend fun fetchAiModelList(config: im.yunluo7.hikaria.ai.AiModelConfig): Result<List<String>> =
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            bridgeClient.fetchBridgeAiModels(config)
+        } else {
+            aiChatClient.fetchAvailableModels(config)
+        }
 
     val aiChatClient: AiChatClient = AiChatClient()
+    private val aiAssistantAgent: AiAssistantAgent = AiAssistantAgent(aiChatClient)
+    private val aiBriefingEngine: AiBriefingEngine = AiBriefingEngine(aiChatClient)
+
+    var aiBriefingRunningTaskIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var aiBriefingProgressByTaskId by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    private val aiBriefingDeviceId: String by lazy { "android-${accountId.take(12)}" }
+    @Volatile
+    private var aiBriefingSchedulerStarted: Boolean = false
+
+    var supportsBridgeAiAssistantSync by mutableStateOf(false)
+        private set
+    var supportsBridgeAiRuntime by mutableStateOf(false)
+        private set
+    private var activeServerAiSearchId: String? = null
+    var aiAssistantProfile by mutableStateOf(AiAssistantProfile())
+        private set
+    var aiAssistantMessages by mutableStateOf<List<AiAssistantMessage>>(emptyList())
+        private set
+    var aiAssistantMessagesById by mutableStateOf<Map<String, AiAssistantMessage>>(emptyMap())
+        private set
+    var aiBriefingTasks by mutableStateOf<List<AiBriefingTask>>(emptyList())
+        private set
+    var aiAssistantGenerating by mutableStateOf(false)
+        private set
+    var aiAssistantStreamingMessageId by mutableStateOf<String?>(null)
+        private set
+    var aiAssistantActiveToolTraces by mutableStateOf<List<AiToolTraceItem>>(emptyList())
+        private set
+    var aiAssistantStatusHint by mutableStateOf("")
+        private set
+    var aiAssistantQueuedMessages by mutableStateOf<List<AiPendingFollowUp>>(emptyList())
+        private set
+    var aiAssistantPendingSteerMessages by mutableStateOf<List<AiPendingFollowUp>>(emptyList())
+        private set
+    private val aiAssistantSteerQueueLock = Any()
+    private val aiAssistantSteerInbox = ArrayDeque<AiPendingFollowUp>()
+    @Volatile
+    private var aiAssistantExecutingTools: Boolean = false
+    private var aiAssistantRevision: Long = 0L
+    private var aiAssistantGenSeq: Long = 0L
+    private var aiAssistantGenerationJob: Job? = null
+
+    fun setAiAssistantFollowUpMode(mode: AiFollowUpMode) {
+        updateAiAssistantProfile(pushRemote = true) { it.copy(followUpMode = mode) }
+    }
+
+    fun removeQueuedAiAssistantMessage(id: String) {
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch { bridgeClient.performAiAssistantQueueAction("remove", id) }
+            return
+        }
+        onMain {
+            aiAssistantQueuedMessages = aiAssistantQueuedMessages.filterNot { it.id == id }
+        }
+    }
+
+    fun clearQueuedAiAssistantMessages() {
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch { bridgeClient.performAiAssistantQueueAction("clear") }
+            return
+        }
+        onMain {
+            aiAssistantQueuedMessages = emptyList()
+        }
+    }
+
+    fun promoteQueuedAiAssistantMessageToSteer(id: String) {
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch { bridgeClient.performAiAssistantQueueAction("promote_steer", id) }
+            return
+        }
+        onMain {
+            val target = aiAssistantQueuedMessages.firstOrNull { it.id == id } ?: return@onMain
+            aiAssistantQueuedMessages = aiAssistantQueuedMessages.filterNot { it.id == id }
+            steerAiAssistantNow(target.text, target.images)
+        }
+    }
+
+    fun sendNextQueuedAiAssistantMessageNow() {
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch { bridgeClient.performAiAssistantQueueAction("send_next") }
+            return
+        }
+        onMain {
+            if (aiAssistantGenerating) return@onMain
+            val next = aiAssistantQueuedMessages.firstOrNull() ?: return@onMain
+            aiAssistantQueuedMessages = aiAssistantQueuedMessages.drop(1)
+            dispatchAiAssistantTurn(next.text, next.images)
+        }
+    }
+
+    private fun syncBridgeAiRuntimeOnConnect() {
+        if (!bridgeClient.isConnected || !supportsBridgeAiRuntime) return
+        ioScope.launch {
+            bridgeClient.fetchBridgeAiConfig().onSuccess { remoteCfg ->
+                onMain {
+                    val localCfg = prefsState.aiConfig.sanitized()
+                    if (remoteCfg.isConfigured) {
+                        if (remoteCfg != localCfg) {
+                            updatePrefs { it.copy(aiConfig = remoteCfg) }
+                        }
+                    } else if (localCfg.isConfigured) {
+                        ioScope.launch { bridgeClient.saveBridgeAiConfig(localCfg) }
+                    }
+                }
+            }
+            bridgeClient.fetchAiAssistantRuntimeState().onSuccess { st ->
+                onMain { applyServerAiAssistantRuntimeState(st) }
+            }
+            bridgeClient.fetchBridgeAiSummaryStates().onSuccess { list ->
+                onMain {
+                    list.forEach { applyServerAiSummaryState(it, isInitialPull = true) }
+                }
+            }
+        }
+    }
+
+    private fun applyServerAiAssistantRuntimeState(state: AiAssistantRuntimeStateSnapshot) {
+        aiAssistantGenerating = state.generating
+        aiAssistantStreamingMessageId = state.streamingMessageId
+        aiAssistantStatusHint = state.statusHint
+        aiAssistantActiveToolTraces = state.toolTraces
+        aiAssistantQueuedMessages = state.queuedMessages
+        aiAssistantPendingSteerMessages = state.pendingSteerMessages
+        aiBriefingRunningTaskIds = state.runningBriefingTaskIds
+        aiBriefingProgressByTaskId = state.briefingProgressByTaskId
+
+        val streamId = state.streamingMessageId
+        if (state.generating && !streamId.isNullOrBlank()) {
+            val existing = aiAssistantMessages.firstOrNull { it.id == streamId }
+            val createdAt = state.streamingCreatedAt.takeIf { it > 0L }
+                ?: existing?.createdAt
+                ?: System.currentTimeMillis()
+            val streamingMsg = (existing ?: AiAssistantMessage(
+                id = streamId,
+                assistantId = aiAssistantProfile.assistantId,
+                role = AiAssistantMessageRole.ASSISTANT,
+                content = "",
+                modelLabel = state.streamingModelLabel,
+                createdAt = createdAt,
+                updatedAt = createdAt,
+            )).copy(
+                content = state.streamingContent,
+                toolTraces = state.toolTraces,
+                modelLabel = state.streamingModelLabel.ifBlank { existing?.modelLabel.orEmpty() },
+                createdAt = createdAt,
+                updatedAt = System.currentTimeMillis(),
+                isStreaming = true,
+            )
+            val withoutStale = aiAssistantMessages.filterNot { it.id == streamId || it.isStreaming }
+            aiAssistantMessages = (withoutStale + streamingMsg)
+                .sortedWith(compareBy<AiAssistantMessage> { it.createdAt }.thenBy { it.id })
+            syncVirtualAiAssistantRoomAndMessages()
+        } else if (!state.generating && aiAssistantMessages.any { it.isStreaming }) {
+            aiAssistantMessages = aiAssistantMessages.filterNot { it.isStreaming }
+            syncVirtualAiAssistantRoomAndMessages()
+        }
+    }
+
+    private fun handleServerAiAssistantNotification(notification: AiAssistantRuntimeNotification) {
+        val virtualRoom = roomById(notification.roomId) ?: roomById(aiAssistantProfile.roomId)
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val viewingAi = selectedRoomId == aiAssistantProfile.roomId
+        val syntheticMsg = Message(
+            id = notification.messageId.ifBlank { "ai_notif_${notification.createdAt}" },
+            roomId = aiAssistantProfile.roomId,
+            senderId = aiAssistantProfile.roomId,
+            username = notification.title.ifBlank { aiAssistantProfile.name },
+            content = notification.preview.ifBlank { "收到 AI 助手新消息" },
+            timestamp = "",
+            time = notification.createdAt,
+        )
+        appContext?.let { ctx ->
+            BridgeNotificationManager.notifyIncomingMessage(
+                context = ctx,
+                room = virtualRoom,
+                message = syntheticMsg,
+                prefs = prefsState,
+                isForegroundViewingRoom = viewingAi && appForegroundState,
+                messageMention = MentionType.NONE,
+                effectivePriority = if (aiAssistantProfile.muted) 1 else 5,
+                effectiveNotifyMode = if (aiAssistantProfile.muted) RoomNotifyMode.RECEIVE_NO_NOTIFY else RoomNotifyMode.NOTIFY,
+                isAppForeground = appForegroundState,
+                notificationMode = effectiveNotificationMode,
+                selfUin = selfAccount?.uin ?: 0L,
+                accountId = accountId,
+            )
+        }
+        if (!viewingAi && appForegroundState && notification.preview.isNotBlank()) {
+            emitToast("✦ ${notification.preview}")
+        }
+    }
+
+    private fun applyServerAiSummaryState(serverState: AiSummaryRoomState, isInitialPull: Boolean = false) {
+        val roomId = serverState.roomId
+        val prev = aiSummaryStatesByRoom[roomId]
+        val isBackground = roomId !in openAiSummaryDialogRooms
+        val justFinished = !isInitialPull &&
+            (prev?.isRunning == true) &&
+            (serverState.phase == AiSummaryTaskPhase.COMPLETED || serverState.phase == AiSummaryTaskPhase.FAILED)
+        val nextUnseen = when {
+            !isBackground -> false
+            justFinished -> true
+            else -> prev?.hasUnseenCompletion == true && (serverState.phase == AiSummaryTaskPhase.COMPLETED || serverState.phase == AiSummaryTaskPhase.FAILED)
+        }
+        val nextNotice = when {
+            !isBackground -> false
+            justFinished -> true
+            else -> prev?.hasRoomListNotice == true && (serverState.phase == AiSummaryTaskPhase.COMPLETED || serverState.phase == AiSummaryTaskPhase.FAILED)
+        }
+        val resolvedRoomName = serverState.roomName.ifBlank { prev?.roomName ?: roomById(roomId)?.roomName.orEmpty() }
+        aiSummaryStatesByRoom = aiSummaryStatesByRoom + (
+            roomId to serverState.copy(
+                roomName = resolvedRoomName,
+                hasUnseenCompletion = nextUnseen,
+                hasRoomListNotice = nextNotice,
+            )
+            )
+        if (justFinished && isBackground) {
+            if (serverState.phase == AiSummaryTaskPhase.COMPLETED) {
+                emitToast("「$resolvedRoomName」消息总结已完成")
+            } else if (!serverState.errorMessage.isNullOrBlank()) {
+                emitToast("「$resolvedRoomName」${serverState.errorMessage}")
+            }
+        }
+    }
+
+    private fun applyServerAiSearchProgress(progress: AiServerSearchProgress) {
+        if (progress.searchId != activeServerAiSearchId) return
+        aiChatSearchState = aiChatSearchState.copy(
+            query = progress.query.ifBlank { aiChatSearchState.query },
+            phase = progress.phase,
+            statusDetail = progress.statusDetail,
+            intent = progress.intent.ifBlank { aiChatSearchState.intent },
+            keywords = if (progress.keywords.isNotEmpty()) progress.keywords else aiChatSearchState.keywords,
+            candidateClusterCount = if (progress.candidateClusterCount > 0 || progress.phase == AiChatSearchPhase.COMPLETED) {
+                progress.candidateClusterCount
+            } else {
+                aiChatSearchState.candidateClusterCount
+            },
+            totalHitCount = if (progress.totalHitCount > 0 || progress.phase == AiChatSearchPhase.COMPLETED) {
+                progress.totalHitCount
+            } else {
+                aiChatSearchState.totalHitCount
+            },
+            searchSourceLabel = progress.searchSourceLabel.ifBlank { aiChatSearchState.searchSourceLabel },
+            summary = if (progress.summary.isNotBlank() || progress.phase == AiChatSearchPhase.COMPLETED) {
+                progress.summary
+            } else {
+                aiChatSearchState.summary
+            },
+            matches = if (progress.matches.isNotEmpty() || progress.phase == AiChatSearchPhase.COMPLETED) {
+                progress.matches
+            } else {
+                aiChatSearchState.matches
+            },
+            errorMessage = progress.errorMessage,
+        )
+    }
+
+    fun aiAssistantMessageById(id: String): AiAssistantMessage? = aiAssistantMessagesById[id]
+
+    fun aiAssistantUnreadCount(): Int {
+        val profile = aiAssistantProfile
+        if (!profile.enabled) return 0
+        if (selectedRoomId == profile.roomId) return 0
+        return aiAssistantMessages.count {
+            !it.deleted &&
+                it.role != AiAssistantMessageRole.USER &&
+                it.role != AiAssistantMessageRole.DIVIDER &&
+                it.createdAt > profile.lastReadTime
+        }
+    }
+
+    fun setAiAssistantEnabled(enabled: Boolean) {
+        updateAiAssistantProfile(pushRemote = true) { it.copy(enabled = enabled) }
+    }
+
+    fun openAiAssistantRoom() {
+        onMain {
+            if (!aiAssistantProfile.enabled) {
+                updateAiAssistantProfile { it.copy(enabled = true) }
+            }
+            openRoom(aiAssistantProfile.roomId)
+        }
+    }
+
+    fun handleAiJumpUrl(url: String): Boolean {
+        val parsed = AiAssistantIds.parseJumpUrl(url) ?: return false
+        openRoomAndJumpToMessage(parsed.first, parsed.second)
+        return true
+    }
+
+    private fun mergeVirtualAiAssistantRoom(sourceRooms: List<Room>): List<Room> {
+        val withoutVirtual = sourceRooms.filterNot { AiAssistantIds.isAiAssistantRoom(it.roomId) }
+        val profile = aiAssistantProfile
+        if (!profile.enabled) return withoutVirtual
+        val activeMsgs = aiAssistantMessages.filter { !it.deleted }
+        val latest = activeMsgs.lastOrNull()
+        val unread = if (selectedRoomId == profile.roomId) {
+            0
+        } else {
+            activeMsgs.count {
+                it.role != AiAssistantMessageRole.USER &&
+                    it.role != AiAssistantMessageRole.DIVIDER &&
+                    it.createdAt > profile.lastReadTime
+            }
+        }
+        val virtualRoom = profile.toVirtualRoom(latestMessage = latest, unreadCount = unread)
+        return listOf(virtualRoom) + withoutVirtual
+    }
+
+    private fun syncVirtualAiAssistantRoomAndMessages() {
+        val profile = aiAssistantProfile
+        val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+        val selfUin = selfAccount?.uin ?: 0L
+        val selfName = selfAccount?.nick?.takeIf { it.isNotBlank() } ?: "我"
+        val activeMsgs = aiAssistantMessages.filter { !it.deleted }
+        aiAssistantMessagesById = activeMsgs.associateBy { it.id }
+        val chatMessages = activeMsgs.map { msg ->
+            msg.toChatMessage(
+                roomId = profile.roomId,
+                assistantName = profile.name,
+                selfUin = selfUin,
+                selfName = selfName,
+            )
+        }
+        messagesByRoom = messagesByRoom + (profile.roomId to chatMessages)
+        rooms = mergeVirtualAiAssistantRoom(rooms)
+    }
+
+    private fun persistAiAssistantLocalSnapshot() {
+        val localStore = cacheStore ?: return
+        val snapshot = AiAssistantSyncSnapshot(
+            revision = aiAssistantRevision,
+            serverTime = System.currentTimeMillis(),
+            profiles = listOf(aiAssistantProfile),
+            messagesByAssistant = mapOf(aiAssistantProfile.assistantId to aiAssistantMessages),
+            briefingTasks = aiBriefingTasks,
+        )
+        ioScope.launch {
+            localStore.saveAiAssistantSnapshot(snapshot)
+        }
+    }
+
+    private fun applyAiAssistantSnapshotLocked(
+        snapshot: AiAssistantSyncSnapshot,
+        mergeOnly: Boolean,
+    ) {
+        if (snapshot.revision > aiAssistantRevision) {
+            aiAssistantRevision = snapshot.revision
+        }
+        val remoteProfile = snapshot.profiles.firstOrNull { it.assistantId == AiAssistantIds.PRIMARY_ASSISTANT_ID }
+            ?: snapshot.profiles.firstOrNull()
+        if (remoteProfile != null) {
+            if (!mergeOnly || remoteProfile.updatedAt >= aiAssistantProfile.updatedAt) {
+                aiAssistantProfile = remoteProfile.copy(
+                    lastReadTime = maxOf(aiAssistantProfile.lastReadTime, remoteProfile.lastReadTime),
+                ).sanitized()
+            }
+        }
+        val remoteMsgs = snapshot.messagesByAssistant[aiAssistantProfile.assistantId].orEmpty()
+        if (!mergeOnly) {
+            aiAssistantMessages = remoteMsgs
+                .filterNot { it.deleted }
+                .sortedWith(compareBy<AiAssistantMessage> { it.createdAt }.thenBy { it.id })
+        } else if (remoteMsgs.isNotEmpty()) {
+            val byId = LinkedHashMap<String, AiAssistantMessage>()
+            aiAssistantMessages.filterNot { it.deleted }.forEach { byId[it.id] = it }
+            remoteMsgs.filterNot { it.deleted }.forEach { remote ->
+                val cur = byId[remote.id]
+                if (cur == null || remote.updatedAt >= cur.updatedAt) {
+                    byId[remote.id] = remote
+                }
+            }
+            aiAssistantMessages = byId.values.sortedWith(compareBy<AiAssistantMessage> { it.createdAt }.thenBy { it.id })
+        }
+        if (snapshot.briefingTasks.isNotEmpty() || !mergeOnly) {
+            aiBriefingTasks = snapshot.briefingTasks
+        }
+        if (!aiAssistantProfile.enabled) {
+            stopAiAssistantGeneration()
+            if (selectedRoomId == aiAssistantProfile.roomId) {
+                selectedRoomId = null
+            }
+        }
+        syncVirtualAiAssistantRoomAndMessages()
+    }
+
+    private fun pullAiAssistantSyncSnapshot() {
+        if (!bridgeClient.isConnected || !supportsBridgeAiAssistantSync) return
+        ioScope.launch {
+            bridgeClient.fetchAiAssistantSnapshot().onSuccess { remote ->
+                onMain {
+                    val hadLocalOnly = remote.profiles.isEmpty() &&
+                        (aiAssistantProfile.updatedAt > 0L || aiAssistantMessages.isNotEmpty())
+                    if (hadLocalOnly) {
+                        val localProfile = aiAssistantProfile
+                        val localMsgs = aiAssistantMessages.filterNot { it.deleted || it.isStreaming }
+                        val localTasks = aiBriefingTasks
+                        ioScope.launch {
+                            bridgeClient.upsertAiAssistantProfile(localProfile)
+                            localMsgs.forEach { bridgeClient.upsertAiAssistantMessage(it) }
+                            localTasks.forEach { bridgeClient.upsertAiBriefingTask(it) }
+                        }
+                    } else {
+                        val remoteProfile = remote.profiles.firstOrNull {
+                            it.assistantId == AiAssistantIds.PRIMARY_ASSISTANT_ID
+                        } ?: remote.profiles.firstOrNull()
+                        val localProfileNewer = aiAssistantProfile.updatedAt > 0L &&
+                            (remoteProfile == null || aiAssistantProfile.updatedAt > remoteProfile.updatedAt)
+                        val localProfileToPush = if (localProfileNewer) aiAssistantProfile else null
+                        applyAiAssistantSnapshotLocked(remote, mergeOnly = true)
+                        persistAiAssistantLocalSnapshot()
+                        syncAndroidBriefingWorkerSchedule()
+                        if (localProfileToPush != null) {
+                            ioScope.launch {
+                                bridgeClient.upsertAiAssistantProfile(localProfileToPush)
+                            }
+                        }
+                        if (aiAssistantProfile.enabled) {
+                            ioScope.launch {
+                                delay(800L)
+                                checkAndRunDueBriefings("sync_pull")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyRemoteAiAssistantSyncEvent(event: AiAssistantSyncEvent) {
+        if (event.revision > aiAssistantRevision) {
+            aiAssistantRevision = event.revision
+        }
+        when (event) {
+            is AiAssistantSyncEvent.ProfileUpserted -> {
+                if (event.profile.assistantId == aiAssistantProfile.assistantId &&
+                    event.profile.updatedAt >= aiAssistantProfile.updatedAt
+                ) {
+                    val nextProfile = event.profile.copy(
+                        lastReadTime = maxOf(aiAssistantProfile.lastReadTime, event.profile.lastReadTime),
+                    ).sanitized()
+                    aiAssistantProfile = nextProfile
+                    if (!nextProfile.enabled) {
+                        stopAiAssistantGeneration()
+                        if (selectedRoomId == nextProfile.roomId) {
+                            selectedRoomId = null
+                        }
+                    }
+                    syncVirtualAiAssistantRoomAndMessages()
+                    persistAiAssistantLocalSnapshot()
+                    syncAndroidBriefingWorkerSchedule()
+                }
+            }
+
+            is AiAssistantSyncEvent.MessageUpserted -> {
+                if (event.assistantId != aiAssistantProfile.assistantId) return
+                val next = aiAssistantMessages.toMutableList()
+                val idx = next.indexOfFirst { it.id == event.message.id }
+                if (event.message.deleted) {
+                    if (idx >= 0) next.removeAt(idx)
+                } else if (idx >= 0) {
+                    if (event.message.updatedAt >= next[idx].updatedAt) {
+                        next[idx] = event.message
+                    }
+                } else {
+                    next.add(event.message)
+                }
+                aiAssistantMessages = next.sortedWith(compareBy<AiAssistantMessage> { it.createdAt }.thenBy { it.id })
+                syncVirtualAiAssistantRoomAndMessages()
+                persistAiAssistantLocalSnapshot()
+            }
+
+            is AiAssistantSyncEvent.MessagesDeleted -> {
+                if (event.assistantId != aiAssistantProfile.assistantId) return
+                aiAssistantMessages = if (event.clearAll) {
+                    emptyList()
+                } else {
+                    val dropSet = event.messageIds.toHashSet()
+                    aiAssistantMessages.filterNot { it.id in dropSet }
+                }
+                syncVirtualAiAssistantRoomAndMessages()
+                persistAiAssistantLocalSnapshot()
+            }
+
+            is AiAssistantSyncEvent.BriefingTaskUpserted -> {
+                val next = aiBriefingTasks.filterNot { it.id == event.task.id } + event.task
+                aiBriefingTasks = next.sortedWith(compareBy<AiBriefingTask> { it.hour }.thenBy { it.minute }.thenBy { it.id })
+                persistAiAssistantLocalSnapshot()
+                syncAndroidBriefingWorkerSchedule()
+            }
+
+            is AiAssistantSyncEvent.BriefingTaskDeleted -> {
+                aiBriefingTasks = aiBriefingTasks.filterNot { it.id == event.taskId }
+                persistAiAssistantLocalSnapshot()
+                syncAndroidBriefingWorkerSchedule()
+            }
+        }
+    }
+
+    fun updateAiAssistantProfile(
+        pushRemote: Boolean = true,
+        transform: (AiAssistantProfile) -> AiAssistantProfile,
+    ) {
+        onMain {
+            val now = maxOf(System.currentTimeMillis(), aiAssistantProfile.updatedAt + 1L)
+            val updated = transform(aiAssistantProfile).copy(updatedAt = now).sanitized()
+            aiAssistantProfile = updated
+            if (!updated.enabled) {
+                stopAiAssistantGeneration()
+                if (selectedRoomId == updated.roomId) {
+                    selectedRoomId = null
+                }
+            }
+            syncVirtualAiAssistantRoomAndMessages()
+            persistAiAssistantLocalSnapshot()
+            syncAndroidBriefingWorkerSchedule()
+            if (pushRemote && bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                ioScope.launch {
+                    bridgeClient.upsertAiAssistantProfile(updated).onSuccess { serverProfile ->
+                        onMain {
+                            if (aiAssistantProfile.updatedAt == updated.updatedAt &&
+                                serverProfile.updatedAt > aiAssistantProfile.updatedAt
+                            ) {
+                                val synced = serverProfile.copy(
+                                    lastReadTime = maxOf(aiAssistantProfile.lastReadTime, serverProfile.lastReadTime),
+                                ).sanitized()
+                                aiAssistantProfile = synced
+                                if (!synced.enabled) {
+                                    stopAiAssistantGeneration()
+                                    if (selectedRoomId == synced.roomId) {
+                                        selectedRoomId = null
+                                    }
+                                }
+                                syncVirtualAiAssistantRoomAndMessages()
+                                persistAiAssistantLocalSnapshot()
+                                syncAndroidBriefingWorkerSchedule()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun updateAiAssistantAvatarFromUri(uri: Uri, onDone: (Boolean) -> Unit = {}) {
+        val resolver = appContext?.contentResolver
+        if (resolver == null) {
+            onDone(false)
+            return
+        }
+        ioScope.launch {
+            val tmpFile = File.createTempFile("ai_avatar_", ".tmp", appContext?.cacheDir)
+            val bytes = try {
+                resolver.openInputStream(uri)?.use { input ->
+                    tmpFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                encodeFileAsVisionJpegAndroid(tmpFile, maxDimensionPx = 256, quality = 82)
+            } finally {
+                tmpFile.delete()
+            }
+            onMain {
+                if (bytes == null || bytes.isEmpty()) {
+                    emitToast("无法读取或压缩所选头像图片")
+                    onDone(false)
+                } else {
+                    val b64 = Base64.getEncoder().encodeToString(bytes)
+                    updateAiAssistantProfile { it.copy(avatarBase64 = b64) }
+                    emitToast("已更新 AI 助手头像")
+                    onDone(true)
+                }
+            }
+        }
+    }
+
+    fun clearAiAssistantAvatar() {
+        updateAiAssistantProfile { it.copy(avatarBase64 = "") }
+        emitToast("已恢复默认 AI 助手头像")
+    }
+
+    fun toggleAiAssistantExcludedRoom(roomId: Long) {
+        if (roomId == 0L || AiAssistantIds.isAiAssistantRoom(roomId)) return
+        updateAiAssistantProfile { profile ->
+            val next = if (roomId in profile.excludedRoomIds) {
+                profile.excludedRoomIds.filterNot { it == roomId }
+            } else {
+                profile.excludedRoomIds + roomId
+            }
+            profile.copy(excludedRoomIds = next)
+        }
+    }
+
+    fun insertAiAssistantContextDivider() {
+        onMain {
+            val now = System.currentTimeMillis()
+            val divider = AiAssistantMessage(
+                id = "ai_div_${now}_${(Math.random() * 10000).toInt()}",
+                assistantId = aiAssistantProfile.assistantId,
+                role = AiAssistantMessageRole.DIVIDER,
+                content = "已开启新对话，以上记录不再带入上下文",
+                createdAt = now,
+                updatedAt = now,
+            )
+            aiAssistantMessages = aiAssistantMessages + divider
+            syncVirtualAiAssistantRoomAndMessages()
+            persistAiAssistantLocalSnapshot()
+            if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                ioScope.launch { bridgeClient.upsertAiAssistantMessage(divider) }
+            }
+        }
+    }
+
+    fun deleteAiAssistantMessage(messageId: String) {
+        onMain {
+            if (aiAssistantStreamingMessageId == messageId) {
+                stopAiAssistantGeneration()
+            }
+            val aid = aiAssistantProfile.assistantId
+            aiAssistantMessages = aiAssistantMessages.filterNot { it.id == messageId }
+            syncVirtualAiAssistantRoomAndMessages()
+            persistAiAssistantLocalSnapshot()
+            if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                ioScope.launch { bridgeClient.deleteAiAssistantMessages(aid, listOf(messageId), clearAll = false) }
+            }
+        }
+    }
+
+    fun clearAiAssistantHistory() {
+        onMain {
+            stopAiAssistantGeneration()
+            aiAssistantQueuedMessages = emptyList()
+            val aid = aiAssistantProfile.assistantId
+            aiAssistantMessages = emptyList()
+            syncVirtualAiAssistantRoomAndMessages()
+            persistAiAssistantLocalSnapshot()
+            if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                ioScope.launch { bridgeClient.deleteAiAssistantMessages(aid, emptyList(), clearAll = true) }
+            }
+            emitToast("已清空 AI 助手聊天记录")
+        }
+    }
+
+    fun stopAiAssistantGeneration() {
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch { bridgeClient.stopAiAssistantRuntimeGeneration() }
+            return
+        }
+        onMain {
+            aiAssistantGenSeq += 1L
+            aiAssistantGenerationJob?.cancel()
+            aiAssistantGenerationJob = null
+            aiAssistantExecutingTools = false
+            synchronized(aiAssistantSteerQueueLock) { aiAssistantSteerInbox.clear() }
+            aiAssistantPendingSteerMessages = emptyList()
+            val streamingId = aiAssistantStreamingMessageId
+            aiAssistantGenerating = false
+            aiAssistantStreamingMessageId = null
+            aiAssistantStatusHint = ""
+            aiAssistantActiveToolTraces = emptyList()
+            if (streamingId != null) {
+                val now = System.currentTimeMillis()
+                var finalized: AiAssistantMessage? = null
+                val target = aiAssistantMessages.firstOrNull { it.id == streamingId }
+                if (target != null && target.content.isBlank() && target.toolTraces.isEmpty()) {
+                    aiAssistantMessages = aiAssistantMessages.filterNot { it.id == streamingId }
+                } else {
+                    aiAssistantMessages = aiAssistantMessages.map { msg ->
+                        if (msg.id == streamingId) {
+                            val nextMsg = msg.copy(
+                                content = msg.content.ifBlank { "（已停止生成）" },
+                                isStreaming = false,
+                                updatedAt = now,
+                            )
+                            finalized = nextMsg
+                            nextMsg
+                        } else {
+                            msg
+                        }
+                    }
+                }
+                syncVirtualAiAssistantRoomAndMessages()
+                persistAiAssistantLocalSnapshot()
+                finalized?.let { msg ->
+                    if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                        ioScope.launch { bridgeClient.upsertAiAssistantMessage(msg) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun sendAiAssistantMessage(
+        rawText: String,
+        images: List<AiChatImageAttachment> = emptyList(),
+    ): String? {
+        val text = rawText.trim()
+        if (text.isEmpty() && images.isEmpty()) return null
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch {
+                bridgeClient.sendAiAssistantRuntimeMessage(text, images).onFailure { err ->
+                    onMain { emitToast(err.message ?: "发送 AI 助手消息失败") }
+                }
+            }
+            return "bridge_sent_${System.currentTimeMillis()}"
+        }
+        if (images.isEmpty() && (text.equals("/new", ignoreCase = true) || text == "/新对话" || text.equals("/clear", ignoreCase = true))) {
+            if (aiAssistantGenerating) stopAiAssistantGeneration()
+            insertAiAssistantContextDivider()
+            return "divider"
+        }
+        val profile = aiAssistantProfile
+        val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.CHAT, profile.preferredModelId)
+        val modelConfig = resolvedProfile?.config?.sanitized()
+        if (modelConfig == null || !modelConfig.isConfigured) {
+            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+            return null
+        }
+
+        if (aiAssistantGenerating) {
+            val pending = AiPendingFollowUp(
+                id = "ai_q_${System.currentTimeMillis()}_${(Math.random() * 10000).toInt()}",
+                text = text,
+                images = images,
+                createdAt = System.currentTimeMillis(),
+            )
+            return when (profile.followUpMode) {
+                AiFollowUpMode.QUEUE -> {
+                    onMain {
+                        aiAssistantQueuedMessages = aiAssistantQueuedMessages + pending
+                    }
+                    pending.id
+                }
+
+                AiFollowUpMode.STEER -> {
+                    onMain {
+                        steerAiAssistantNow(text, images)
+                    }
+                    pending.id
+                }
+            }
+        }
+
+        return dispatchAiAssistantTurn(text, images)
+    }
+
+    private fun steerAiAssistantNow(
+        text: String,
+        images: List<AiChatImageAttachment> = emptyList(),
+    ) {
+        if (!aiAssistantGenerating) {
+            dispatchAiAssistantTurn(text, images)
+            return
+        }
+        if (aiAssistantExecutingTools) {
+            val steerItem = AiPendingFollowUp(
+                id = "ai_s_${System.currentTimeMillis()}_${(Math.random() * 10000).toInt()}",
+                text = text,
+                images = images,
+                createdAt = System.currentTimeMillis(),
+            )
+            synchronized(aiAssistantSteerQueueLock) {
+                aiAssistantSteerInbox.addLast(steerItem)
+            }
+            aiAssistantPendingSteerMessages = aiAssistantPendingSteerMessages + steerItem
+            aiAssistantStatusHint = "已收到插话引导，当前工具完成后注入…"
+            return
+        }
+
+        val oldStreamingId = aiAssistantStreamingMessageId
+        aiAssistantGenSeq += 1L
+        aiAssistantGenerationJob?.cancel()
+        aiAssistantGenerationJob = null
+        aiAssistantGenerating = false
+        aiAssistantStreamingMessageId = null
+        aiAssistantActiveToolTraces = emptyList()
+        aiAssistantStatusHint = ""
+        synchronized(aiAssistantSteerQueueLock) { aiAssistantSteerInbox.clear() }
+        aiAssistantPendingSteerMessages = emptyList()
+        if (oldStreamingId != null) {
+            val now = System.currentTimeMillis()
+            val oldMsg = aiAssistantMessages.firstOrNull { it.id == oldStreamingId }
+            var finalizedOld: AiAssistantMessage? = null
+            if (oldMsg != null && oldMsg.content.isBlank()) {
+                aiAssistantMessages = aiAssistantMessages.filterNot { it.id == oldStreamingId }
+            } else if (oldMsg != null) {
+                val doneOld = oldMsg.copy(isStreaming = false, updatedAt = now)
+                finalizedOld = doneOld
+                aiAssistantMessages = aiAssistantMessages.map { if (it.id == oldStreamingId) doneOld else it }
+            }
+            finalizedOld?.let { msg ->
+                if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                    ioScope.launch { bridgeClient.upsertAiAssistantMessage(msg) }
+                }
+            }
+        }
+        dispatchAiAssistantTurn(text, images)
+    }
+
+    private fun dispatchAiAssistantTurn(
+        text: String,
+        images: List<AiChatImageAttachment> = emptyList(),
+    ): String? {
+        val profile = aiAssistantProfile
+        val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.CHAT, profile.preferredModelId)
+        val modelConfig = resolvedProfile?.config?.sanitized()
+        if (modelConfig == null || !modelConfig.isConfigured) {
+            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+            return null
+        }
+
+        val now = System.currentTimeMillis()
+        val userMsgId = "ai_u_${now}_${(Math.random() * 10000).toInt()}"
+        val assistantMsgId = "ai_a_${now + 1}_${(Math.random() * 10000).toInt()}"
+        val previewItems = images.take(4).map { img ->
+            AiAssistantImagePreview(label = img.label, mimeType = img.mimeType, base64Data = img.base64Data)
+        }
+        val userMessage = AiAssistantMessage(
+            id = userMsgId,
+            assistantId = profile.assistantId,
+            role = AiAssistantMessageRole.USER,
+            content = text.ifBlank { "[图片]" },
+            imagePreviews = previewItems,
+            createdAt = now,
+            updatedAt = now,
+        )
+        val historyBeforeUser = aiAssistantMessages.filter { !it.deleted && !it.isStreaming }
+        val placeholderReply = AiAssistantMessage(
+            id = assistantMsgId,
+            assistantId = profile.assistantId,
+            role = AiAssistantMessageRole.ASSISTANT,
+            content = "",
+            modelLabel = resolvedProfile.displayName,
+            createdAt = now + 1L,
+            updatedAt = now + 1L,
+            isStreaming = true,
+        )
+
+        onMain {
+            aiAssistantGenSeq += 1L
+            val seq = aiAssistantGenSeq
+            aiAssistantGenerationJob?.cancel()
+            aiAssistantExecutingTools = false
+            synchronized(aiAssistantSteerQueueLock) { aiAssistantSteerInbox.clear() }
+            aiAssistantPendingSteerMessages = emptyList()
+            aiAssistantMessages = aiAssistantMessages + userMessage + placeholderReply
+            aiAssistantGenerating = true
+            aiAssistantStreamingMessageId = assistantMsgId
+            aiAssistantActiveToolTraces = emptyList()
+            aiAssistantStatusHint = "正在思考…"
+            aiAssistantProfile = aiAssistantProfile.copy(lastReadTime = maxOf(aiAssistantProfile.lastReadTime, now + 1L))
+            syncVirtualAiAssistantRoomAndMessages()
+            persistAiAssistantLocalSnapshot()
+            if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                ioScope.launch { bridgeClient.upsertAiAssistantMessage(userMessage) }
+            }
+
+            launchAiAssistantAgentJob(
+                seq = seq,
+                assistantMsgId = assistantMsgId,
+                modelConfig = modelConfig,
+                modelLabel = resolvedProfile.displayName,
+                profile = profile,
+                historyBeforeUser = historyBeforeUser,
+                userText = text.ifBlank { "请分析我发送的图片" },
+                userImages = images,
+            )
+        }
+        return userMsgId
+    }
+
+    fun regenerateAiAssistantReply(assistantMessageId: String) {
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch {
+                bridgeClient.regenerateAiAssistantRuntimeReply(assistantMessageId).onFailure { err ->
+                    onMain { emitToast(err.message ?: "重新生成失败") }
+                }
+            }
+            return
+        }
+        val currentList = aiAssistantMessages
+        val targetMsg = currentList.firstOrNull { it.id == assistantMessageId } ?: return
+        if (targetMsg.role == AiAssistantMessageRole.BRIEFING) {
+            val task = aiBriefingTasks.firstOrNull { it.id == targetMsg.briefingTaskId }
+            if (task == null) {
+                emitToast("原定时简报任务已删除，无法重新生成")
+                return
+            }
+            if (task.id in aiBriefingRunningTaskIds) {
+                emitToast("「${task.title}」正在生成中…")
+                return
+            }
+            val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.BRIEFING)
+            if (resolvedProfile == null || !resolvedProfile.isConfigured) {
+                emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+                return
+            }
+            emitToast("正在重新生成「${task.title}」…")
+            ioScope.launch {
+                executeBriefingTaskInternal(
+                    task = task,
+                    slotKey = "",
+                    isScheduled = false,
+                    replaceMessageId = assistantMessageId,
+                )
+            }
+            return
+        }
+        val idx = currentList.indexOfFirst { it.id == assistantMessageId && it.role == AiAssistantMessageRole.ASSISTANT }
+        if (idx <= 0) return
+        val userIdx = (idx - 1 downTo 0).firstOrNull { currentList[it].role == AiAssistantMessageRole.USER } ?: return
+        val userMsg = currentList[userIdx]
+        val profile = aiAssistantProfile
+        val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.CHAT, profile.preferredModelId)
+        val modelConfig = resolvedProfile?.config?.sanitized()
+        if (modelConfig == null || !modelConfig.isConfigured) {
+            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+            return
+        }
+        val historyBeforeUser = currentList.subList(0, userIdx).filter { !it.deleted && !it.isStreaming }
+        val images = userMsg.imagePreviews.map {
+            AiChatImageAttachment(label = it.label, mimeType = it.mimeType, base64Data = it.base64Data)
+        }
+        onMain {
+            aiAssistantGenSeq += 1L
+            val seq = aiAssistantGenSeq
+            aiAssistantGenerationJob?.cancel()
+            val now = System.currentTimeMillis()
+            aiAssistantMessages = aiAssistantMessages.map { msg ->
+                if (msg.id == assistantMessageId) {
+                    msg.copy(
+                        content = "",
+                        reasoningSummary = "",
+                        toolTraces = emptyList(),
+                        jumpRefs = emptyList(),
+                        modelLabel = resolvedProfile.displayName,
+                        inputTokens = 0,
+                        outputTokens = 0,
+                        contextUsedTokens = 0,
+                        contextLimitTokens = 0,
+                        tokensPerSecond = 0.0,
+                        updatedAt = now,
+                        isStreaming = true,
+                    )
+                } else {
+                    msg
+                }
+            }
+            aiAssistantGenerating = true
+            aiAssistantStreamingMessageId = assistantMessageId
+            aiAssistantActiveToolTraces = emptyList()
+            aiAssistantStatusHint = "正在重新生成…"
+            syncVirtualAiAssistantRoomAndMessages()
+
+            launchAiAssistantAgentJob(
+                seq = seq,
+                assistantMsgId = assistantMessageId,
+                modelConfig = modelConfig,
+                modelLabel = resolvedProfile.displayName,
+                profile = profile,
+                historyBeforeUser = historyBeforeUser,
+                userText = userMsg.content,
+                userImages = images,
+            )
+        }
+    }
+
+    fun runAiAssistantQuickSummary(
+        targetRoomId: Long,
+        rangePreset: String = "last_24h",
+        focus: String = "",
+        detailLevel: AiSummaryDetailLevel = AiSummaryDetailLevel.CONCISE,
+    ) {
+        val targetRoom = roomById(targetRoomId) ?: return
+        val rangeLabel = when (rangePreset) {
+            "unread" -> "未读开始"
+            "today" -> "今天"
+            "this_week" -> "本周"
+            else -> "近 24 小时"
+        }
+        val detailLabel = if (detailLevel == AiSummaryDetailLevel.DETAILED) "详细" else "精简"
+        val prompt = buildString {
+            append("请帮我用「").append(detailLabel).append("」模式总结「")
+            append(targetRoom.roomName).append("」（room_id=").append(targetRoom.roomId)
+            append("）").append(rangeLabel).append("的聊天记录，并附上关键消息的跳转链接。")
+            if (focus.isNotBlank()) {
+                append("重点关注：").append(focus.trim())
+            }
+        }
+        openAiAssistantRoom()
+        sendAiAssistantMessage(prompt)
+    }
+
+    fun runAiAssistantQuickSearch(
+        query: String,
+        targetRoomIds: List<Long> = emptyList(),
+    ) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        val scopeDesc = if (targetRoomIds.isEmpty()) {
+            ""
+        } else {
+            val names = targetRoomIds.mapNotNull { roomById(it)?.let { r -> "${r.roomName}(room_id=${r.roomId})" } }
+            if (names.isNotEmpty()) "（限定在 ${names.joinToString("、")} 中搜索）" else ""
+        }
+        openAiAssistantRoom()
+        sendAiAssistantMessage("请帮我模糊检索聊天记录里关于「$q」的内容$scopeDesc，列出相关事件并附上原文跳转链接。")
+    }
+
+    // =========================================================================
+    // 定时 AI 早报 / 晚报 / 自定义简报调度与执行
+    // =========================================================================
+
+    private fun syncAndroidBriefingWorkerSchedule() {
+        val ctx = appContext ?: return
+        // 当 Bifröst 服务端支持 24×7 AI 运行时，手机端不再调度后台 WorkManager 定时唤醒
+        val shouldScheduleLocal = !supportsBridgeAiRuntime &&
+            aiAssistantProfile.enabled &&
+            aiBriefingTasks.any { it.enabled }
+        AiBriefingWorker.syncSchedule(ctx, shouldScheduleLocal)
+    }
+
+    private fun startAiBriefingSchedulerLoop() {
+        if (aiBriefingSchedulerStarted) return
+        aiBriefingSchedulerStarted = true
+        ioScope.launch {
+            delay(10_000L)
+            syncAndroidBriefingWorkerSchedule()
+            while (true) {
+                runCatching { checkAndRunDueBriefings("android_timer") }
+                delay(30_000L)
+            }
+        }
+    }
+
+    fun saveAiBriefingTask(task: AiBriefingTask) {
+        onMain {
+            val now = System.currentTimeMillis()
+            val clean = task.copy(
+                id = task.id.trim().ifEmpty { "brief_${now}_${(Math.random() * 1000).toInt()}" },
+                assistantId = aiAssistantProfile.assistantId,
+                title = task.title.trim().take(64).ifEmpty { "AI 简报" },
+                hour = task.hour.coerceIn(0, 23),
+                minute = task.minute.coerceIn(0, 59),
+                daysOfWeek = task.daysOfWeek.filter { it in 1..7 }.distinct().sorted(),
+                roomIds = task.roomIds.filter { it != 0L && !AiAssistantIds.isAiAssistantRoom(it) }.distinct(),
+                catchUpHours = task.catchUpHours.coerceIn(0, 72),
+                updatedAt = now,
+            )
+            val next = (aiBriefingTasks.filterNot { it.id == clean.id } + clean)
+                .sortedWith(compareBy<AiBriefingTask> { it.hour }.thenBy { it.minute }.thenBy { it.id })
+            aiBriefingTasks = next
+            persistAiAssistantLocalSnapshot()
+            syncAndroidBriefingWorkerSchedule()
+            if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                ioScope.launch { bridgeClient.upsertAiBriefingTask(clean) }
+            }
+            emitToast("已保存定时简报「${clean.title}」(${clean.formattedTime})")
+        }
+    }
+
+    fun createPresetAiBriefingTask(presetId: String) {
+        val preset = DEFAULT_AI_BRIEFING_PRESETS.firstOrNull { it.id == presetId } ?: DEFAULT_AI_BRIEFING_PRESETS.first()
+        val now = System.currentTimeMillis()
+        val task = AiBriefingTask(
+            id = "brief_${preset.id}_$now",
+            assistantId = aiAssistantProfile.assistantId,
+            title = preset.title,
+            enabled = true,
+            hour = preset.hour,
+            minute = preset.minute,
+            daysOfWeek = preset.daysOfWeek,
+            scopeMode = AiBriefingScopeMode.UNMUTED_ROOMS,
+            lookbackMode = preset.lookbackMode,
+            detailLevel = preset.detailLevel,
+            customFocus = preset.customFocus,
+            skipWhenQuiet = true,
+            catchUpHours = 6,
+            updatedAt = now,
+        )
+        saveAiBriefingTask(task)
+    }
+
+    fun toggleAiBriefingTaskEnabled(taskId: String, enabled: Boolean) {
+        val existing = aiBriefingTasks.firstOrNull { it.id == taskId } ?: return
+        saveAiBriefingTask(existing.copy(enabled = enabled))
+    }
+
+    fun deleteAiBriefingTask(taskId: String) {
+        onMain {
+            val target = aiBriefingTasks.firstOrNull { it.id == taskId } ?: return@onMain
+            aiBriefingTasks = aiBriefingTasks.filterNot { it.id == taskId }
+            persistAiAssistantLocalSnapshot()
+            syncAndroidBriefingWorkerSchedule()
+            if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                ioScope.launch { bridgeClient.deleteAiBriefingTask(taskId) }
+            }
+            emitToast("已删除定时简报「${target.title}」")
+        }
+    }
+
+    fun triggerAiBriefingNow(taskId: String, openAssistant: Boolean = false) {
+        val task = aiBriefingTasks.firstOrNull { it.id == taskId } ?: return
+        if (taskId in aiBriefingRunningTaskIds) {
+            emitToast("「${task.title}」正在生成中…")
+            return
+        }
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            if (openAssistant) openAiAssistantRoom()
+            ioScope.launch {
+                bridgeClient.triggerAiBriefingOnBridge(taskId).onFailure { err ->
+                    onMain { emitToast(err.message ?: "触发简报失败") }
+                }
+            }
+            return
+        }
+        val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.BRIEFING)
+        if (resolvedProfile == null || !resolvedProfile.isConfigured) {
+            emitToast("请先在「设置 → 更多功能 → AI 配置」填写 API 信息")
+            return
+        }
+        if (openAssistant) openAiAssistantRoom()
+        ioScope.launch {
+            executeBriefingTaskInternal(
+                task = task,
+                slotKey = "",
+                isScheduled = false,
+            )
+        }
+    }
+
+    suspend fun checkAndRunDueBriefings(triggerSource: String = "timer") {
+        if (supportsBridgeAiRuntime) return
+        if (!aiAssistantProfile.enabled) return
+        val tasksSnapshot = aiBriefingTasks.filter { it.enabled }
+        if (tasksSnapshot.isEmpty()) return
+        val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.BRIEFING)
+        if (resolvedProfile == null || !resolvedProfile.isConfigured) return
+
+        val nowMs = System.currentTimeMillis()
+        for (task in tasksSnapshot) {
+            if (task.id in aiBriefingRunningTaskIds) continue
+            val due = AiBriefingSchedulePolicy.findDueSlot(task, nowMs = nowMs) ?: continue
+            if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                val claim = bridgeClient.claimAiBriefingRun(
+                    taskId = task.id,
+                    slotKey = due.slotKey,
+                    deviceId = aiBriefingDeviceId,
+                ).getOrNull()
+                if (claim != null && !claim.granted) {
+                    if (claim.completed) {
+                        onMain {
+                            aiBriefingTasks = aiBriefingTasks.map {
+                                if (it.id == task.id) it.copy(lastRunSlotKey = due.slotKey) else it
+                            }
+                            persistAiAssistantLocalSnapshot()
+                        }
+                    }
+                    continue
+                }
+            }
+            executeBriefingTaskInternal(
+                task = task,
+                slotKey = due.slotKey,
+                isScheduled = true,
+            )
+        }
+    }
+
+    private suspend fun executeBriefingTaskInternal(
+        task: AiBriefingTask,
+        slotKey: String,
+        isScheduled: Boolean,
+        replaceMessageId: String? = null,
+    ) {
+        if (isScheduled && !aiAssistantProfile.enabled) return
+        val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.BRIEFING) ?: return
+        val modelConfig = resolvedProfile.config.sanitized()
+        if (!modelConfig.isConfigured) return
+
+        val nowMs = System.currentTimeMillis()
+        val lookbackStartMs = AiBriefingSchedulePolicy.computeLookbackStartMs(task, nowMs = nowMs)
+        val excludedIds = aiAssistantProfile.excludedRoomIds.toSet()
+        val targetRooms = AiBriefingSchedulePolicy.resolveTargetRooms(
+            task = task,
+            allRooms = rooms,
+            excludedRoomIds = excludedIds,
+            lookbackStartMs = lookbackStartMs,
+        )
+
+        onMain {
+            aiBriefingRunningTaskIds = aiBriefingRunningTaskIds + task.id
+            aiBriefingProgressByTaskId = aiBriefingProgressByTaskId + (task.id to "正在收集 ${targetRooms.size} 个会话的新消息…")
+        }
+
+        try {
+            if (targetRooms.isEmpty()) {
+                val statusMsg = if (task.scopeMode == AiBriefingScopeMode.SELECTED_ROOMS) {
+                    "尚未选择要纳入简报的聊天"
+                } else {
+                    "暂无符合条件的活跃聊天"
+                }
+                finalizeBriefingState(
+                    task = task,
+                    slotKey = slotKey,
+                    status = if (isScheduled && task.skipWhenQuiet) "skipped" else "error",
+                    error = if (isScheduled && task.skipWhenQuiet) "" else statusMsg,
+                    coveredUntilMs = if (isScheduled) nowMs else task.lastCoveredUntilMs,
+                    isScheduled = isScheduled,
+                )
+                if (!isScheduled) onMain { emitToast("「${task.title}」：$statusMsg") }
+                return
+            }
+
+            val window = AiSummaryTimeWindow(startEpochMs = lookbackStartMs, endEpochMs = nowMs)
+            val inputs = ArrayList<AiBriefingRoomInput>(targetRooms.size)
+            for ((idx, targetRoom) in targetRooms.withIndex()) {
+                onMain {
+                    aiBriefingProgressByTaskId = aiBriefingProgressByTaskId + (
+                        task.id to "收集「${targetRoom.roomName}」（${idx + 1}/${targetRooms.size}）…"
+                        )
+                }
+                val loaded = runCatching {
+                    loadMessagesForAiSummary(
+                        roomId = targetRoom.roomId,
+                        range = AiSummaryRange.CUSTOM_TIME,
+                        customTimeWindow = window,
+                    )
+                }.getOrNull()
+                val msgs = loaded?.messages.orEmpty()
+                if (msgs.isNotEmpty()) {
+                    inputs.add(AiBriefingRoomInput(room = targetRoom, messages = msgs))
+                }
+            }
+
+            val result = aiBriefingEngine.generateBriefing(
+                modelConfig = modelConfig,
+                task = task,
+                roomInputs = inputs,
+                lookbackStartMs = lookbackStartMs,
+                nowMs = nowMs,
+                onProgress = { statusText ->
+                    onMain {
+                        aiBriefingProgressByTaskId = aiBriefingProgressByTaskId + (task.id to statusText)
+                    }
+                },
+            )
+
+            result.onSuccess { output ->
+                val finishNow = System.currentTimeMillis()
+                if (output.skippedQuiet) {
+                    finalizeBriefingState(
+                        task = task,
+                        slotKey = slotKey,
+                        status = "skipped",
+                        error = "",
+                        coveredUntilMs = finishNow,
+                        isScheduled = isScheduled,
+                    )
+                    if (!isScheduled) {
+                        onMain { emitToast("「${task.title}」本时段暂无新消息，已静默跳过") }
+                    }
+                    return@onSuccess
+                }
+
+                if (isScheduled && !aiAssistantProfile.enabled) {
+                    finalizeBriefingState(
+                        task = task,
+                        slotKey = slotKey,
+                        status = "skipped",
+                        error = "",
+                        coveredUntilMs = task.lastCoveredUntilMs,
+                        isScheduled = isScheduled,
+                    )
+                    return@onSuccess
+                }
+
+                val existingReplaced = replaceMessageId?.let { rid ->
+                    aiAssistantMessages.firstOrNull { it.id == rid }
+                }
+                val briefingMsg = AiAssistantMessage(
+                    id = existingReplaced?.id ?: "ai_brief_${finishNow}_${(Math.random() * 10000).toInt()}",
+                    assistantId = aiAssistantProfile.assistantId,
+                    role = AiAssistantMessageRole.BRIEFING,
+                    content = output.markdown,
+                    jumpRefs = output.jumpRefs,
+                    briefingTaskId = task.id,
+                    briefingTitle = task.title,
+                    modelLabel = resolvedProfile.displayName,
+                    inputTokens = output.inputTokens,
+                    outputTokens = output.outputTokens,
+                    contextUsedTokens = output.inputTokens + output.outputTokens,
+                    contextLimitTokens = aiAssistantProfile.maxContextTokens,
+                    tokensPerSecond = output.tokensPerSecond,
+                    createdAt = existingReplaced?.createdAt ?: finishNow,
+                    updatedAt = finishNow,
+                )
+                onMain {
+                    if (!isScheduled && !aiAssistantProfile.enabled) {
+                        aiAssistantProfile = aiAssistantProfile.copy(
+                            enabled = true,
+                            updatedAt = maxOf(finishNow, aiAssistantProfile.updatedAt + 1L),
+                        )
+                    }
+                    aiAssistantMessages = if (existingReplaced != null) {
+                        aiAssistantMessages.map { if (it.id == existingReplaced.id) briefingMsg else it }
+                    } else {
+                        aiAssistantMessages + briefingMsg
+                    }
+                    if (selectedRoomId == aiAssistantProfile.roomId && appForegroundState) {
+                        aiAssistantProfile = aiAssistantProfile.copy(
+                            lastReadTime = maxOf(aiAssistantProfile.lastReadTime, finishNow),
+                        )
+                    }
+                    syncVirtualAiAssistantRoomAndMessages()
+                    val virtualRoom = roomById(aiAssistantProfile.roomId)
+                    val selfAccount = (sessionState as? BridgeSessionState.Connected)?.account
+                    val selfName = selfAccount?.nick?.takeIf { it.isNotBlank() } ?: "我"
+                    val chatMsg = briefingMsg.toChatMessage(
+                        roomId = aiAssistantProfile.roomId,
+                        assistantName = aiAssistantProfile.name,
+                        selfUin = selfAccount?.uin ?: 0L,
+                        selfName = selfName,
+                    ).copy(
+                        content = "📰 ${task.title}已送达（涵盖 ${output.coveredRoomCount} 个会话，共 ${output.totalMessageCount} 条新消息）",
+                    )
+                    val viewingAi = selectedRoomId == aiAssistantProfile.roomId
+                    appContext?.let { ctx ->
+                        BridgeNotificationManager.notifyIncomingMessage(
+                            context = ctx,
+                            room = virtualRoom,
+                            message = chatMsg,
+                            prefs = prefsState,
+                            isForegroundViewingRoom = viewingAi && appForegroundState,
+                            messageMention = MentionType.NONE,
+                            effectivePriority = if (aiAssistantProfile.muted) 1 else 5,
+                            effectiveNotifyMode = if (aiAssistantProfile.muted) RoomNotifyMode.RECEIVE_NO_NOTIFY else RoomNotifyMode.NOTIFY,
+                            isAppForeground = appForegroundState,
+                            selfName = selfName,
+                            notificationMode = effectiveNotificationMode,
+                            selfUin = selfAccount?.uin ?: 0L,
+                            accountId = accountId,
+                        )
+                    }
+                    if (!viewingAi && appForegroundState) {
+                        emitToast("✦ 「${task.title}」已生成并送达 ${aiAssistantProfile.name}")
+                    }
+                }
+                if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                    bridgeClient.upsertAiAssistantMessage(briefingMsg)
+                }
+                finalizeBriefingState(
+                    task = task,
+                    slotKey = slotKey,
+                    status = "success",
+                    error = "",
+                    coveredUntilMs = finishNow,
+                    isScheduled = isScheduled,
+                )
+            }.onFailure { err ->
+                val errMsg = err.message?.takeIf { it.isNotBlank() } ?: "简报生成失败"
+                finalizeBriefingState(
+                    task = task,
+                    slotKey = slotKey,
+                    status = "error",
+                    error = errMsg,
+                    coveredUntilMs = task.lastCoveredUntilMs,
+                    isScheduled = isScheduled,
+                )
+                if (!isScheduled) onMain { emitToast("「${task.title}」生成失败：$errMsg") }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            val errMsg = t.message?.takeIf { it.isNotBlank() } ?: "简报执行异常"
+            finalizeBriefingState(
+                task = task,
+                slotKey = slotKey,
+                status = "error",
+                error = errMsg,
+                coveredUntilMs = task.lastCoveredUntilMs,
+                isScheduled = isScheduled,
+            )
+        } finally {
+            onMain {
+                aiBriefingRunningTaskIds = aiBriefingRunningTaskIds - task.id
+                aiBriefingProgressByTaskId = aiBriefingProgressByTaskId - task.id
+            }
+        }
+    }
+
+    private suspend fun finalizeBriefingState(
+        task: AiBriefingTask,
+        slotKey: String,
+        status: String,
+        error: String,
+        coveredUntilMs: Long,
+        isScheduled: Boolean,
+    ) {
+        val now = System.currentTimeMillis()
+        var updatedTask: AiBriefingTask? = null
+        onMain {
+            aiBriefingTasks = aiBriefingTasks.map { cur ->
+                if (cur.id == task.id) {
+                    val next = cur.copy(
+                        lastStatus = status,
+                        lastError = if (status == "error") error.take(240) else "",
+                        lastRunAt = now,
+                        lastRunSlotKey = if (status != "error" && slotKey.isNotBlank()) slotKey else cur.lastRunSlotKey,
+                        lastCoveredUntilMs = if (status != "error" && coveredUntilMs > 0L) {
+                            maxOf(cur.lastCoveredUntilMs, coveredUntilMs)
+                        } else {
+                            cur.lastCoveredUntilMs
+                        },
+                        updatedAt = now,
+                    )
+                    updatedTask = next
+                    next
+                } else {
+                    cur
+                }
+            }
+            persistAiAssistantLocalSnapshot()
+        }
+        if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+            if (isScheduled && slotKey.isNotBlank()) {
+                bridgeClient.finishAiBriefingRun(
+                    taskId = task.id,
+                    slotKey = slotKey,
+                    deviceId = aiBriefingDeviceId,
+                    status = status,
+                    coveredUntilMs = coveredUntilMs,
+                    error = error,
+                )
+            } else {
+                updatedTask?.let { bridgeClient.upsertAiBriefingTask(it) }
+            }
+        }
+    }
+
+    private fun launchAiAssistantAgentJob(
+        seq: Long,
+        assistantMsgId: String,
+        modelConfig: im.yunluo7.hikaria.ai.AiModelConfig,
+        modelLabel: String,
+        profile: AiAssistantProfile,
+        historyBeforeUser: List<AiAssistantMessage>,
+        userText: String,
+        userImages: List<AiChatImageAttachment>,
+    ) {
+        aiAssistantGenerationJob = ioScope.launch {
+            fun isCurrent(): Boolean = aiAssistantGenSeq == seq
+            var lastStreamEmitNanos = 0L
+            try {
+                val runResult = aiAssistantAgent.runConversation(
+                    modelConfig = modelConfig,
+                    profile = profile,
+                    historyMessages = historyBeforeUser,
+                    userText = userText,
+                    userImages = userImages,
+                    toolHost = buildAiAssistantToolHost(),
+                    onTextUpdate = { textSnapshot ->
+                        val nowNanos = System.nanoTime()
+                        if (nowNanos - lastStreamEmitNanos >= 55_000_000L || textSnapshot.isEmpty()) {
+                            lastStreamEmitNanos = nowNanos
+                            onMain {
+                                if (!isCurrent()) return@onMain
+                                aiAssistantStatusHint = if (textSnapshot.isNotBlank()) "正在回复…" else "正在整理结果…"
+                                aiAssistantMessages = aiAssistantMessages.map { msg ->
+                                    if (msg.id == assistantMsgId) msg.copy(content = textSnapshot) else msg
+                                }
+                                syncVirtualAiAssistantRoomAndMessages()
+                            }
+                        }
+                    },
+                    onReasoningUpdate = {
+                        onMain {
+                            if (!isCurrent()) return@onMain
+                            if (aiAssistantStatusHint == "正在思考…" || aiAssistantStatusHint.isBlank()) {
+                                aiAssistantStatusHint = "正在深度思考…"
+                            }
+                        }
+                    },
+                    onToolTracesUpdate = { traces ->
+                        onMain {
+                            if (!isCurrent()) return@onMain
+                            aiAssistantActiveToolTraces = traces
+                            val running = traces.lastOrNull { it.status == AiToolTraceStatus.RUNNING }
+                            aiAssistantStatusHint = running?.label?.let { "正在$it…" } ?: "正在整理工具结果…"
+                            aiAssistantMessages = aiAssistantMessages.map { msg ->
+                                if (msg.id == assistantMsgId) msg.copy(toolTraces = traces) else msg
+                            }
+                            syncVirtualAiAssistantRoomAndMessages()
+                        }
+                    },
+                    drainSteerMessages = {
+                        synchronized(aiAssistantSteerQueueLock) {
+                            if (aiAssistantSteerInbox.isEmpty()) {
+                                emptyList()
+                            } else {
+                                val drained = ArrayList<AiPendingFollowUp>(aiAssistantSteerInbox.size)
+                                while (aiAssistantSteerInbox.isNotEmpty()) {
+                                    drained.add(aiAssistantSteerInbox.removeFirst())
+                                }
+                                drained
+                            }
+                        }
+                    },
+                    onSteerInjected = { steeredItems ->
+                        onMain {
+                            if (!isCurrent()) return@onMain
+                            val dropIds = steeredItems.map { it.id }.toHashSet()
+                            aiAssistantPendingSteerMessages = aiAssistantPendingSteerMessages.filterNot { it.id in dropIds }
+                            val baseNow = System.currentTimeMillis()
+                            val newUserMsgs = steeredItems.mapIndexed { idx, item ->
+                                val ts = baseNow + idx.toLong()
+                                AiAssistantMessage(
+                                    id = "ai_u_steer_${ts}_${(Math.random() * 10000).toInt()}",
+                                    assistantId = profile.assistantId,
+                                    role = AiAssistantMessageRole.USER,
+                                    content = item.text.ifBlank { "[图片]" },
+                                    imagePreviews = item.images.take(4).map { img ->
+                                        AiAssistantImagePreview(img.label, img.mimeType, img.base64Data)
+                                    },
+                                    createdAt = ts,
+                                    updatedAt = ts,
+                                )
+                            }
+                            val replyTs = baseNow + steeredItems.size.toLong() + 1L
+                            val list = aiAssistantMessages.toMutableList()
+                            val streamIdx = list.indexOfFirst { it.id == assistantMsgId }
+                            if (streamIdx >= 0) {
+                                val shifted = list[streamIdx].copy(createdAt = replyTs, updatedAt = replyTs)
+                                list[streamIdx] = shifted
+                                list.addAll(streamIdx, newUserMsgs)
+                            } else {
+                                list.addAll(newUserMsgs)
+                            }
+                            aiAssistantMessages = list
+                            aiAssistantStatusHint = "已吸收插话引导，继续思考…"
+                            syncVirtualAiAssistantRoomAndMessages()
+                            persistAiAssistantLocalSnapshot()
+                            if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                                ioScope.launch {
+                                    newUserMsgs.forEach { bridgeClient.upsertAiAssistantMessage(it) }
+                                }
+                            }
+                        }
+                    },
+                    onPhaseChanged = { executingTools ->
+                        aiAssistantExecutingTools = executingTools
+                    },
+                )
+                onMain {
+                    if (!isCurrent()) return@onMain
+                    val finishNow = System.currentTimeMillis()
+                    var finalMessage: AiAssistantMessage? = null
+                    runResult.onSuccess { res ->
+                        aiAssistantMessages = aiAssistantMessages.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                val nextMsg = msg.copy(
+                                    content = res.text,
+                                    reasoningSummary = res.reasoningText,
+                                    toolTraces = res.toolTraces,
+                                    jumpRefs = res.jumpRefs,
+                                    modelLabel = modelLabel,
+                                    inputTokens = res.inputTokens,
+                                    outputTokens = res.outputTokens,
+                                    contextUsedTokens = res.contextUsedTokens,
+                                    contextLimitTokens = res.contextLimitTokens,
+                                    tokensPerSecond = res.tokensPerSecond,
+                                    updatedAt = finishNow,
+                                    isStreaming = false,
+                                )
+                                finalMessage = nextMsg
+                                nextMsg
+                            } else {
+                                msg
+                            }
+                        }
+                    }.onFailure { err ->
+                        val errText = err.message?.takeIf { it.isNotBlank() } ?: "生成失败，请检查 AI 模型配置"
+                        aiAssistantMessages = aiAssistantMessages.map { msg ->
+                            if (msg.id == assistantMsgId) {
+                                val nextMsg = msg.copy(
+                                    content = "⚠️ 回复失败：$errText",
+                                    updatedAt = finishNow,
+                                    isStreaming = false,
+                                )
+                                finalMessage = nextMsg
+                                nextMsg
+                            } else {
+                                msg
+                            }
+                        }
+                    }
+                    aiAssistantExecutingTools = false
+                    aiAssistantGenerating = false
+                    aiAssistantStreamingMessageId = null
+                    aiAssistantStatusHint = ""
+                    aiAssistantActiveToolTraces = emptyList()
+                    synchronized(aiAssistantSteerQueueLock) { aiAssistantSteerInbox.clear() }
+                    aiAssistantPendingSteerMessages = emptyList()
+                    if (selectedRoomId == aiAssistantProfile.roomId) {
+                        aiAssistantProfile = aiAssistantProfile.copy(
+                            lastReadTime = maxOf(aiAssistantProfile.lastReadTime, finishNow),
+                        )
+                    }
+                    syncVirtualAiAssistantRoomAndMessages()
+                    persistAiAssistantLocalSnapshot()
+                    finalMessage?.let { msg ->
+                        if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
+                            ioScope.launch { bridgeClient.upsertAiAssistantMessage(msg) }
+                        }
+                    }
+                    val nextQueued = aiAssistantQueuedMessages.firstOrNull()
+                    if (nextQueued != null && aiAssistantProfile.enabled) {
+                        aiAssistantQueuedMessages = aiAssistantQueuedMessages.drop(1)
+                        dispatchAiAssistantTurn(nextQueued.text, nextQueued.images)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            }
+        }
+    }
+
+    private fun buildAiAssistantToolHost(): AiAssistantToolHost = object : AiAssistantToolHost {
+        override fun listVisibleRooms(excludedRoomIds: Set<Long>): List<Room> =
+            rooms.filter { !AiAssistantIds.isAiAssistantRoom(it.roomId) && it.roomId !in excludedRoomIds }
+
+        override suspend fun loadRoomMessages(
+            roomId: Long,
+            startTimeMs: Long?,
+            endTimeMs: Long?,
+            limit: Int,
+        ): List<Message> {
+            val localStore = cacheStore
+            val fromDb = if (localStore != null) {
+                if (startTimeMs != null) {
+                    localStore.loadMessagesInRange(roomId, startTimeMs, endTimeMs)
+                } else {
+                    localStore.loadRecentMessages(roomId, limit)
+                }
+            } else {
+                emptyList()
+            }
+            val inMem = messagesByRoom[roomId].orEmpty().filter { msg ->
+                !msg.deleted &&
+                    (startTimeMs == null || msg.time >= startTimeMs) &&
+                    (endTimeMs == null || msg.time <= endTimeMs)
+            }
+            var combined = MessageWindowReducer.sortAndDedupe(fromDb + inMem).filterNot { it.deleted }
+            if (combined.isEmpty() && bridgeClient.isConnected) {
+                val remote = bridgeClient.fetchMessages(roomId).getOrNull().orEmpty()
+                combined = MessageWindowReducer.sortAndDedupe(remote).filter { msg ->
+                    !msg.deleted &&
+                        (startTimeMs == null || msg.time >= startTimeMs) &&
+                        (endTimeMs == null || msg.time <= endTimeMs)
+                }
+            }
+            return combined.takeLast(limit)
+        }
+
+        override suspend fun summarizeRoom(
+            roomId: Long,
+            rangePreset: String,
+            startTimeMs: Long?,
+            endTimeMs: Long?,
+            focus: String,
+            detailLevel: AiSummaryDetailLevel,
+        ): Result<AiToolSummaryOutput> = runCatching {
+            val room = roomById(roomId) ?: error("找不到会话 $roomId")
+            val summaryModel = prefsState.aiConfig.resolveModel(AiModelSlot.SUMMARY).sanitized()
+            if (!summaryModel.isConfigured) error("尚未配置消息总结模型")
+            val range = when (rangePreset) {
+                "unread" -> AiSummaryRange.FROM_UNREAD
+                "today" -> AiSummaryRange.TODAY
+                "this_week", "last_7d" -> AiSummaryRange.THIS_WEEK
+                else -> AiSummaryRange.LAST_24_HOURS
+            }
+            val loaded = loadMessagesForAiSummary(roomId = roomId, range = range)
+            val prepared = AiMessageSummaryEngine.prepareTranscript(
+                roomName = room.roomName,
+                isGroup = room.isGroup,
+                messages = loaded.messages,
+                range = range,
+                unreadContext = loaded.unreadContext,
+                customTimeWindow = loaded.customTimeWindow,
+            )
+            if (prepared.refs.isEmpty()) {
+                return@runCatching AiToolSummaryOutput(
+                    roomId = roomId,
+                    roomName = room.roomName,
+                    messageCount = 0,
+                    rangeLabel = range.label,
+                    summaryMarkdown = "该时间范围内暂无可总结的消息。",
+                )
+            }
+            val finalPrompt = if (prepared.chunks.size <= 1) {
+                AiMessageSummaryEngine.buildUserPrompt(prepared = prepared, focusHint = focus)
+            } else {
+                val mapSys = AiMessageSummaryEngine.buildChunkMapSystemPrompt(detailLevel)
+                val chunkOutputs = prepared.chunks.map { chunk ->
+                    val chunkText = aiChatClient.streamChatCompletion(
+                        config = summaryModel,
+                        systemPrompt = mapSys,
+                        userPrompt = AiMessageSummaryEngine.buildChunkMapUserPrompt(prepared, chunk, focus),
+                        onDelta = {},
+                    ).getOrThrow()
+                    chunk to chunkText
+                }
+                AiMessageSummaryEngine.buildMergeReduceUserPrompt(prepared, chunkOutputs, focus, detailLevel)
+            }
+            val rawMd = aiChatClient.streamChatCompletion(
+                config = summaryModel,
+                systemPrompt = AiMessageSummaryEngine.buildSystemPrompt(detailLevel),
+                userPrompt = finalPrompt,
+                onDelta = {},
+            ).getOrThrow()
+
+            val jumpRefs = ArrayList<AiMessageJumpRef>()
+            val linkedMd = Regex("\\[#(\\d+)]").replace(rawMd) { m ->
+                val idx = m.groupValues[1].toIntOrNull()
+                val ref = idx?.let { prepared.refByIndex[it] }
+                if (ref != null) {
+                    val jumpUrl = AiAssistantIds.buildJumpUrl(roomId, ref.messageId)
+                    jumpRefs.add(
+                        AiMessageJumpRef(
+                            roomId = roomId,
+                            roomName = room.roomName,
+                            messageId = ref.messageId,
+                            label = "${room.roomName} · ${ref.senderName}",
+                            preview = ref.snippet.take(80),
+                        ),
+                    )
+                    "[${room.roomName}·#$idx]($jumpUrl)"
+                } else {
+                    m.value
+                }
+            }
+            AiToolSummaryOutput(
+                roomId = roomId,
+                roomName = room.roomName,
+                messageCount = prepared.refs.size,
+                rangeLabel = prepared.timeSpanLabel.ifBlank { range.label },
+                summaryMarkdown = linkedMd,
+                jumpRefs = jumpRefs.distinctBy { "${it.roomId}:${it.messageId}" },
+            )
+        }
+
+        override suspend fun searchHistory(
+            query: String,
+            roomIds: List<Long>,
+        ): Result<AiToolSearchOutput> = runCatching {
+            val searchModel = prefsState.aiConfig.resolveModel(AiModelSlot.SEARCH).sanitized()
+            if (!searchModel.isConfigured) error("尚未配置 AI 检索模型")
+            val excluded = aiAssistantProfile.excludedRoomIds.toSet()
+            val visibleRooms = rooms.filter { !AiAssistantIds.isAiAssistantRoom(it.roomId) && it.roomId !in excluded }
+            val roomLookup = visibleRooms.associateBy { it.roomId }
+            val pinned = roomIds.filter { it in roomLookup }.distinct().take(6)
+
+            val planRaw = aiChatClient.streamChatCompletion(
+                config = searchModel,
+                systemPrompt = AiChatSearchEngine.buildPlanSystemPrompt(),
+                userPrompt = AiChatSearchEngine.buildPlanUserPrompt(query, visibleRooms, pinned),
+                temperature = 0.15,
+                maxTokens = null,
+                onDelta = {},
+            ).getOrThrow()
+            val plan = AiChatSearchEngine.parseQueryPlan(planRaw, query, roomLookup.keys)
+            val effectiveRoomIds = if (pinned.isNotEmpty()) pinned else plan.roomIds
+            val senderIds = resolveSenderIdsForAiSearch(plan.senderHints, contacts, visibleRooms)
+            var batch = recallAiSearchClusters(
+                keywords = plan.keywords,
+                roomIds = effectiveRoomIds,
+                senderIds = senderIds,
+                startTime = plan.startTimeMs,
+                endTime = plan.endTimeMs,
+                roomLookup = roomLookup,
+            )
+            if (batch.clusters.isEmpty()) {
+                val retryKws = (plan.broadKeywords + AiChatSearchEngine.extractFallbackTerms(query) + plan.keywords)
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase() }
+                    .take(12)
+                if (retryKws.isNotEmpty()) {
+                    batch = recallAiSearchClusters(
+                        keywords = retryKws,
+                        roomIds = pinned,
+                        senderIds = emptyList(),
+                        startTime = null,
+                        endTime = null,
+                        roomLookup = roomLookup,
+                    )
+                }
+            }
+            if (batch.clusters.isEmpty()) {
+                return@runCatching AiToolSearchOutput(query = query, hits = emptyList(), note = "未检索到匹配的聊天记录")
+            }
+            val rerankInput = AiChatSearchEngine.prepareRerankContext(batch.clusters, roomLookup)
+            val rerankRaw = aiChatClient.streamChatCompletion(
+                config = searchModel,
+                systemPrompt = AiChatSearchEngine.buildRerankSystemPrompt(),
+                userPrompt = AiChatSearchEngine.buildRerankUserPrompt(query, plan, rerankInput),
+                temperature = 0.2,
+                maxTokens = null,
+                onDelta = {},
+            ).getOrThrow()
+            val outcome = AiChatSearchEngine.parseRerankResult(rerankRaw, rerankInput)
+            AiToolSearchOutput(query = query, hits = outcome.matches, note = outcome.summary)
+        }
+
+        override suspend fun loadMessageContext(
+            roomId: Long,
+            messageId: String,
+            before: Int,
+            after: Int,
+        ): List<Message> {
+            val remote = if (bridgeClient.isConnected) {
+                bridgeClient.fetchMessagesAround(roomId, messageId, before, after).getOrNull().orEmpty()
+            } else {
+                emptyList()
+            }
+            if (remote.isNotEmpty()) return remote
+            val localStore = cacheStore ?: return emptyList()
+            return localStore.loadMessagesAround(roomId, messageId, before, after)
+        }
+    }
     var aiChatSearchMode by mutableStateOf(false)
         private set
     var aiChatSearchTargetRoomIds by mutableStateOf<List<Long>>(emptyList())
@@ -13240,6 +15277,11 @@ class AppStore(
 
     fun stopAiChatSearch() {
         onMain {
+            val serverId = activeServerAiSearchId
+            activeServerAiSearchId = null
+            if (serverId != null && bridgeClient.isConnected && supportsBridgeAiRuntime) {
+                bridgeClient.stopAiSearchOnBridge(serverId)
+            }
             aiChatSearchSeq += 1L
             aiChatSearchJob?.cancel()
             aiChatSearchJob = null
@@ -13254,6 +15296,11 @@ class AppStore(
 
     fun clearAiChatSearch() {
         onMain {
+            val serverId = activeServerAiSearchId
+            activeServerAiSearchId = null
+            if (serverId != null && bridgeClient.isConnected && supportsBridgeAiRuntime) {
+                bridgeClient.stopAiSearchOnBridge(serverId)
+            }
             aiChatSearchSeq += 1L
             aiChatSearchJob?.cancel()
             aiChatSearchJob = null
@@ -13264,7 +15311,41 @@ class AppStore(
     fun runAiChatSearch(rawQuery: String = roomQuery) {
         val q = rawQuery.trim()
         if (q.isEmpty()) return
-        val modelConfig = prefsState.aiConfig.defaultModel.sanitized()
+        val pinnedRoomIds = aiChatSearchTargetRoomIds.filter { it != 0L && !AiAssistantIds.isAiAssistantRoom(it) }.distinct().take(6)
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            onMain {
+                activeServerAiSearchId?.let { bridgeClient.stopAiSearchOnBridge(it) }
+                val searchId = "s_${System.currentTimeMillis()}_${(Math.random() * 10000).toInt()}"
+                activeServerAiSearchId = searchId
+                aiChatSearchSeq += 1L
+                aiChatSearchJob?.cancel()
+                aiChatSearchState = AiChatSearchState(
+                    query = q,
+                    phase = AiChatSearchPhase.PLANNING,
+                    statusDetail = "正在 Bifröst 服务端理解描述并拆解搜索线索…",
+                    targetRoomIds = pinnedRoomIds,
+                )
+                aiChatSearchJob = ioScope.launch {
+                    bridgeClient.runAiSearchOnBridge(searchId, q, pinnedRoomIds).fold(
+                        onSuccess = { finalProg ->
+                            onMain { applyServerAiSearchProgress(finalProg) }
+                        },
+                        onFailure = { err ->
+                            onMain {
+                                if (activeServerAiSearchId != searchId) return@onMain
+                                aiChatSearchState = aiChatSearchState.copy(
+                                    phase = AiChatSearchPhase.FAILED,
+                                    statusDetail = "",
+                                    errorMessage = err.message ?: "AI 检索失败",
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+            return
+        }
+        val modelConfig = prefsState.aiConfig.resolveModel(AiModelSlot.SEARCH).sanitized()
         if (!modelConfig.isConfigured) {
             onMain {
                 aiChatSearchState = AiChatSearchState(
@@ -13276,10 +15357,9 @@ class AppStore(
             return
         }
 
-        val roomsSnapshot = rooms
+        val roomsSnapshot = rooms.filterNot { AiAssistantIds.isAiAssistantRoom(it.roomId) }
         val contactsSnapshot = contacts
         val roomLookup = roomsSnapshot.associateBy { it.roomId }
-        val pinnedRoomIds = aiChatSearchTargetRoomIds.filter { it != 0L }.distinct().take(6)
 
         onMain {
             val seq = ++aiChatSearchSeq
@@ -13638,6 +15718,10 @@ class AppStore(
     }
 
     fun stopAiSummary(roomId: Long) {
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch { bridgeClient.stopAiSummaryOnBridge(roomId) }
+            return
+        }
         onMain {
             aiSummaryRunSeqByRoom[roomId] = (aiSummaryRunSeqByRoom[roomId] ?: 0L) + 1L
             aiSummaryJobsByRoom.remove(roomId)?.cancel()
@@ -13665,11 +15749,6 @@ class AppStore(
         customStartText: String = "",
         customEndText: String = "",
     ) {
-        val modelConfig = prefsState.aiConfig.defaultModel.sanitized()
-        if (!modelConfig.isConfigured) {
-            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
-            return
-        }
         val customWindow: AiSummaryTimeWindow? = if (range == AiSummaryRange.CUSTOM_TIME) {
             AiSummaryTimeCodec.parseWindow(customStartText, customEndText).getOrElse { err ->
                 emitToast(err.message ?: "时间范围格式无效")
@@ -13683,6 +15762,32 @@ class AppStore(
         val cleanFocus = focusHint.trim()
         val cleanCustomStart = customStartText.trim()
         val cleanCustomEnd = customEndText.trim()
+
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch {
+                bridgeClient.startAiSummaryOnBridge(
+                    roomId = roomId,
+                    roomName = roomLabel,
+                    range = range,
+                    detailLevel = detailLevel,
+                    includeImages = includeImages,
+                    focusHint = cleanFocus,
+                    customStartMs = customWindow?.startEpochMs,
+                    customEndMs = customWindow?.endEpochMs,
+                    customStartText = cleanCustomStart,
+                    customEndText = cleanCustomEnd,
+                ).onFailure { err ->
+                    onMain { emitToast(err.message ?: "启动服务端消息总结失败") }
+                }
+            }
+            return
+        }
+
+        val modelConfig = prefsState.aiConfig.resolveModel(AiModelSlot.SUMMARY).sanitized()
+        if (!modelConfig.isConfigured) {
+            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+            return
+        }
 
         onMain {
             val seq = (aiSummaryRunSeqByRoom[roomId] ?: 0L) + 1L

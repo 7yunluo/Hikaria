@@ -59,7 +59,12 @@ import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.ui.components.AiAssistantEmptyWelcomeCard
+import im.yunluo7.hikaria.ui.components.AiAssistantGeneratingBar
+import im.yunluo7.hikaria.ui.components.AiAssistantMessageBridge
 import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
+import im.yunluo7.hikaria.ui.components.LocalAiAssistantMessageBridge
 import im.yunluo7.hikaria.ui.dialogs.AiMessageSummaryDialog
 import im.yunluo7.hikaria.ui.dialogs.ChatQuoteDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopAiSummaryStatusPill
@@ -1101,6 +1106,7 @@ fun WindowScope.ChatPane(
     }
 
     fun handleMessageActionUrl(msg: Message, rawUrl: String) {
+        if (store.handleAiJumpUrl(rawUrl)) return
         val inlineCmd = MessageFormatter.parseInlineCommandUrl(rawUrl)
         when {
             inlineCmd != null -> {
@@ -1311,7 +1317,9 @@ fun WindowScope.ChatPane(
     val onOpenRoomProfileCallback = remember(room.roomId) {
         {
             val curRoom = currentRoom
-            if (!curRoom.isGroup) {
+            if (AiAssistantIds.isAiAssistantRoom(curRoom.roomId)) {
+                onToggleRightPanel()
+            } else if (!curRoom.isGroup) {
                 currentOnOpenUserProfile(
                     UserProfileTarget(
                         userId = curRoom.roomId,
@@ -1628,8 +1636,32 @@ fun WindowScope.ChatPane(
                         }
                     },
             ) {
+                val isAiAssistantRoom = AiAssistantIds.isAiAssistantRoom(room.roomId)
+                val aiMessageBridge = if (isAiAssistantRoom) {
+                    val statusHint = store.aiAssistantStatusHint
+                    val isDark = liuli.isDark
+                    remember(store, statusHint, isDark) {
+                        AiAssistantMessageBridge(
+                            messageById = store::aiAssistantMessageById,
+                            statusHint = statusHint,
+                            isDark = isDark,
+                            onJumpToRef = { targetRoomId, targetMsgId ->
+                                store.openRoomAndJumpToMessage(targetRoomId, targetMsgId)
+                            },
+                            onRegenerate = { msgId -> store.regenerateAiAssistantReply(msgId) },
+                            onCopyMarkdown = { md ->
+                                DesktopPlatform.copyTextToClipboard(md)
+                                store.emitLocalToast("已复制 AI 回复")
+                            },
+                            onDeleteMessage = { msgId -> store.deleteAiAssistantMessage(msgId) },
+                        )
+                    }
+                } else {
+                    null
+                }
                 CompositionLocalProvider(
                     LocalChatScrollMotion provides scrollMotionState,
+                    LocalAiAssistantMessageBridge provides aiMessageBridge,
                 ) {
                 LazyColumn(
                     state = listState,
@@ -1650,6 +1682,26 @@ fun WindowScope.ChatPane(
                 ) {
                     item(key = "bottom_anchor", contentType = "bottom_anchor") {
                         Spacer(modifier = Modifier.height(0.dp))
+                    }
+                    if (isAiAssistantRoom && store.aiAssistantMessages.isEmpty()) {
+                        item(key = "ai_welcome", contentType = "ai_welcome") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AiAssistantEmptyWelcomeCard(
+                                    assistantName = store.aiAssistantProfile.name,
+                                    subtitle = store.aiAssistantProfile.subtitle,
+                                    isConfigured = store.prefsState.aiConfig.isConfigured,
+                                    isDark = liuli.isDark,
+                                    onOpenAiSettings = onOpenAiSettings,
+                                    onPickStarter = { prompt -> store.sendAiAssistantMessage(prompt) },
+                                    modifier = Modifier.fillMaxWidth(0.88f),
+                                )
+                            }
+                        }
                     }
                     if (hasLoadNewerRow) {
                         item(key = "load_newer", contentType = "load_newer") {
@@ -1821,7 +1873,7 @@ fun WindowScope.ChatPane(
                                 )
                             }
                         }
-                    } else if (!windowState.isInitialLoading) {
+                    } else if (!windowState.isInitialLoading && !isAiAssistantRoom) {
                         item(key = "cloud_backfill_btn", contentType = "cloud_backfill_btn") {
                             Box(
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
@@ -2113,7 +2165,7 @@ fun WindowScope.ChatPane(
                         onOpenRoomProfile = onOpenRoomProfileCallback,
                         onToggleSearch = onToggleSessionSearchCallback,
                         onToggleRightPanel = onToggleRightPanel,
-                        showVoiceCallButton = store.supportsVoiceCall,
+                        showVoiceCallButton = store.supportsVoiceCall && !AiAssistantIds.isAiAssistantRoom(room.roomId),
                         onVoiceCallClick = {
                             if (room.isGroup) {
                                 if (joinedThisGroupVoice) {
@@ -3633,6 +3685,46 @@ private fun ChatAiSummaryStatusHost(
     isDialogOpen: Boolean,
     onOpenDialog: () -> Unit,
 ) {
+    val liuli = LocalLiuliPalette.current
+    if (AiAssistantIds.isAiAssistantRoom(roomId)) {
+        val isGen by remember(store) { derivedStateOf { store.aiAssistantGenerating } }
+        val statusHint by remember(store) { derivedStateOf { store.aiAssistantStatusHint } }
+        val followUpMode by remember(store) { derivedStateOf { store.aiAssistantProfile.followUpMode } }
+        val queuedMessages by remember(store) { derivedStateOf { store.aiAssistantQueuedMessages } }
+        val pendingSteerMessages by remember(store) { derivedStateOf { store.aiAssistantPendingSteerMessages } }
+        val showBar = isGen || queuedMessages.isNotEmpty() || pendingSteerMessages.isNotEmpty()
+        ComposerDropletVisibility(
+            visible = showBar,
+            resetKey = roomId,
+            style = ComposerDropletStyle.CAPSULE,
+            direction = DropletExpandDirection.DOWN,
+            pivotX = 0.5f,
+            enableBridge = false,
+            panelCornerRadius = 20.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AiAssistantGeneratingBar(
+                    statusHint = statusHint,
+                    isDark = liuli.isDark,
+                    onStop = { store.stopAiAssistantGeneration() },
+                    isGenerating = isGen,
+                    followUpMode = followUpMode,
+                    onFollowUpModeChange = { store.setAiAssistantFollowUpMode(it) },
+                    queuedMessages = queuedMessages,
+                    pendingSteerMessages = pendingSteerMessages,
+                    onPromoteQueuedToSteer = { store.promoteQueuedAiAssistantMessageToSteer(it) },
+                    onRemoveQueued = { store.removeQueuedAiAssistantMessage(it) },
+                    onSendNextQueued = { store.sendNextQueuedAiAssistantMessageNow() },
+                    onClearQueued = { store.clearQueuedAiAssistantMessages() },
+                )
+            }
+        }
+        return
+    }
     val summaryState by remember(store, roomId) {
         derivedStateOf { store.aiSummaryStateFor(roomId) }
     }

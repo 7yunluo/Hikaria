@@ -3,6 +3,9 @@
 
 package im.yunluo7.hikaria.data
 
+import im.yunluo7.hikaria.ai.AiAssistantCodec
+import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.ai.AiAssistantSyncSnapshot
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.LastMessage
@@ -855,7 +858,28 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
     }
 
     fun saveRooms(rooms: List<Room>) {
-        saveKv(KEY_ROOMS, LocalCacheCodec.encodeRooms(rooms))
+        saveKv(KEY_ROOMS, LocalCacheCodec.encodeRooms(rooms.filterNot { AiAssistantIds.isAiAssistantRoom(it.roomId) }))
+    }
+
+    fun loadAiAssistantSnapshot(): AiAssistantSyncSnapshot? = synchronized(dbLock) {
+        runCatching {
+            val c = conn()
+            c.prepareStatement("SELECT v FROM kv_cache WHERE k = ? LIMIT 1").use { ps ->
+                ps.setString(1, KEY_AI_ASSISTANT_SNAPSHOT)
+                ps.executeQuery().use { rs ->
+                    if (rs.next()) {
+                        val raw = rs.getString(1)
+                        if (!raw.isNullOrBlank()) AiAssistantCodec.decodeSnapshot(JSONObject(raw)) else null
+                    } else {
+                        null
+                    }
+                }
+            }
+        }.getOrNull()
+    }
+
+    fun saveAiAssistantSnapshot(snapshot: AiAssistantSyncSnapshot) {
+        saveKv(KEY_AI_ASSISTANT_SNAPSHOT, AiAssistantCodec.encodeSnapshot(snapshot).toString())
     }
 
     fun saveChatGroups(groups: List<ChatGroup>) {
@@ -1925,6 +1949,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         const val KEY_DRAFTS = "drafts"
         const val KEY_DRAFT_RECORDS = "draft_records"
         const val KEY_ROAMING_STAMPS = "roaming_stamps"
+        const val KEY_AI_ASSISTANT_SNAPSHOT = "ai_assistant_snapshot"
         const val INITIAL_HYDRATE_ROOMS = 30
         const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 40
 

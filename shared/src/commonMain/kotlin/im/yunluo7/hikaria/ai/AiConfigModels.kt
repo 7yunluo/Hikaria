@@ -6,6 +6,7 @@ package im.yunluo7.hikaria.ai
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.data.BridgeHealthClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
@@ -43,6 +44,23 @@ enum class AiApiFormat(
     }
 }
 
+enum class AiModelSlot(
+    val id: String,
+    val label: String,
+    val description: String,
+) {
+    CHAT("chat", "AI 助手对话", "日常对话、多轮问答与工具调用（默认主力模型）"),
+    SUMMARY("summary", "消息总结", "群聊与私聊消息分块总结"),
+    SEARCH("search", "AI 模糊检索", "关键词意图规划与语义精排"),
+    BRIEFING("briefing", "定时早报 / 晚报", "跨群增量汇总与定时简报"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): AiModelSlot =
+            entries.firstOrNull { it.id.equals(raw?.trim().orEmpty(), ignoreCase = true) } ?: CHAT
+    }
+}
+
 @Immutable
 data class AiModelConfig(
     val apiFormat: AiApiFormat = AiApiFormat.OPENAI_COMPATIBLE,
@@ -52,6 +70,9 @@ data class AiModelConfig(
 ) {
     val isConfigured: Boolean
         get() = AiEndpointPolicy.normalizeBaseUrl(baseUrl) != null && model.trim().isNotEmpty()
+
+    val hasAnyField: Boolean
+        get() = baseUrl.isNotBlank() || apiKey.isNotBlank() || model.isNotBlank()
 
     val resolvedChatEndpoint: String?
         get() = AiEndpointPolicy.resolveChatEndpoint(
@@ -68,17 +89,171 @@ data class AiModelConfig(
     )
 }
 
+@Immutable
+data class AiModelProfile(
+    val id: String,
+    val name: String = "",
+    val config: AiModelConfig = AiModelConfig(),
+) {
+    val isConfigured: Boolean
+        get() = config.isConfigured
+
+    val displayName: String
+        get() = name.trim().ifEmpty { config.model.trim().ifEmpty { "未命名模型" } }
+
+    fun sanitized(fallbackId: String = DEFAULT_AI_MODEL_PROFILE_ID): AiModelProfile {
+        val cleanConfig = config.sanitized()
+        val cleanId = id.trim().ifEmpty { fallbackId }
+        val cleanName = name.trim().ifEmpty { cleanConfig.model.ifEmpty { "默认模型" } }
+        return AiModelProfile(
+            id = cleanId,
+            name = cleanName,
+            config = cleanConfig,
+        )
+    }
+}
+
+@Immutable
+data class AiModelSlots(
+    val chatProfileId: String = "",
+    val summaryProfileId: String = "",
+    val searchProfileId: String = "",
+    val briefingProfileId: String = "",
+) {
+    fun profileIdFor(slot: AiModelSlot): String = when (slot) {
+        AiModelSlot.CHAT -> chatProfileId
+        AiModelSlot.SUMMARY -> summaryProfileId
+        AiModelSlot.SEARCH -> searchProfileId
+        AiModelSlot.BRIEFING -> briefingProfileId
+    }
+
+    fun withSlot(slot: AiModelSlot, profileId: String): AiModelSlots = when (slot) {
+        AiModelSlot.CHAT -> copy(chatProfileId = profileId.trim())
+        AiModelSlot.SUMMARY -> copy(summaryProfileId = profileId.trim())
+        AiModelSlot.SEARCH -> copy(searchProfileId = profileId.trim())
+        AiModelSlot.BRIEFING -> copy(briefingProfileId = profileId.trim())
+    }
+
+    fun sanitized(validProfileIds: Set<String>): AiModelSlots = AiModelSlots(
+        chatProfileId = chatProfileId.trim().takeIf { it in validProfileIds }.orEmpty(),
+        summaryProfileId = summaryProfileId.trim().takeIf { it in validProfileIds }.orEmpty(),
+        searchProfileId = searchProfileId.trim().takeIf { it in validProfileIds }.orEmpty(),
+        briefingProfileId = briefingProfileId.trim().takeIf { it in validProfileIds }.orEmpty(),
+    )
+}
+
+const val DEFAULT_AI_MODEL_PROFILE_ID = "default"
+
 /**
- * AI 配置容器：当前仅包含单一默认模型，保留嵌套结构以便后续扩展多模型与能力槽位。
+ * AI 配置容器：支持多模型配置列表与 4 个能力槽位，同时保持 [defaultModel] 字段向后兼容。
+ * 所有 API Key 仅存储在客户端本地，绝不同步至远端服务。
  */
 @Immutable
 data class AiConfig(
     val defaultModel: AiModelConfig = AiModelConfig(),
+    val profiles: List<AiModelProfile> = emptyList(),
+    val slots: AiModelSlots = AiModelSlots(),
 ) {
-    val isConfigured: Boolean
-        get() = defaultModel.isConfigured
+    val effectiveProfiles: List<AiModelProfile>
+        get() = if (profiles.isNotEmpty()) {
+            profiles
+        } else if (defaultModel.hasAnyField) {
+            listOf(
+                AiModelProfile(
+                    id = DEFAULT_AI_MODEL_PROFILE_ID,
+                    name = defaultModel.model.trim().ifEmpty { "默认模型" },
+                    config = defaultModel,
+                ),
+            )
+        } else {
+            emptyList()
+        }
 
-    fun sanitized(): AiConfig = copy(defaultModel = defaultModel.sanitized())
+    val isConfigured: Boolean
+        get() = resolveProfile(AiModelSlot.CHAT) != null || defaultModel.isConfigured
+
+    fun resolveProfile(
+        slot: AiModelSlot,
+        overrideProfileId: String? = null,
+    ): AiModelProfile? {
+        val list = effectiveProfiles
+        val cleanOverride = overrideProfileId?.trim().orEmpty()
+        if (cleanOverride.isNotEmpty()) {
+            list.firstOrNull {
+                it.isConfigured &&
+                    (it.id.equals(cleanOverride, ignoreCase = true) ||
+                        it.displayName.equals(cleanOverride, ignoreCase = true))
+            }?.let { return it }
+        }
+        val slotId = slots.profileIdFor(slot).trim()
+        if (slotId.isNotEmpty()) {
+            list.firstOrNull { it.id == slotId && it.isConfigured }?.let { return it }
+        }
+        val chatId = slots.chatProfileId.trim()
+        if (chatId.isNotEmpty()) {
+            list.firstOrNull { it.id == chatId && it.isConfigured }?.let { return it }
+        }
+        list.firstOrNull { it.isConfigured }?.let { return it }
+        if (defaultModel.isConfigured) {
+            return AiModelProfile(
+                id = DEFAULT_AI_MODEL_PROFILE_ID,
+                name = defaultModel.model.trim().ifEmpty { "默认模型" },
+                config = defaultModel,
+            )
+        }
+        return null
+    }
+
+    fun resolveModel(
+        slot: AiModelSlot,
+        overrideProfileId: String? = null,
+    ): AiModelConfig = resolveProfile(slot, overrideProfileId)?.config ?: defaultModel
+
+    fun sanitized(): AiConfig {
+        val cleanDefault = defaultModel.sanitized()
+        val rawProfiles = if (profiles.isNotEmpty()) {
+            profiles
+        } else if (cleanDefault.hasAnyField) {
+            listOf(
+                AiModelProfile(
+                    id = DEFAULT_AI_MODEL_PROFILE_ID,
+                    name = cleanDefault.model.ifEmpty { "默认模型" },
+                    config = cleanDefault,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+        val seenIds = LinkedHashSet<String>()
+        val dedupedProfiles = ArrayList<AiModelProfile>(rawProfiles.size)
+        rawProfiles.forEachIndexed { idx, profile ->
+            val baseId = profile.id.trim().ifEmpty {
+                if (idx == 0) DEFAULT_AI_MODEL_PROFILE_ID else "model_${idx + 1}"
+            }
+            var uniqueId = baseId
+            var suffix = 2
+            while (!seenIds.add(uniqueId)) {
+                uniqueId = "${baseId}_$suffix"
+                suffix++
+            }
+            dedupedProfiles.add(profile.sanitized(fallbackId = uniqueId))
+        }
+        val validIds = dedupedProfiles.mapTo(LinkedHashSet()) { it.id }
+        var cleanSlots = slots.sanitized(validIds)
+        if (cleanSlots.chatProfileId.isEmpty() && dedupedProfiles.isNotEmpty()) {
+            val preferredPrimary = dedupedProfiles.firstOrNull { it.isConfigured } ?: dedupedProfiles.first()
+            cleanSlots = cleanSlots.copy(chatProfileId = preferredPrimary.id)
+        }
+        val syncedDefault = dedupedProfiles.firstOrNull { it.id == cleanSlots.chatProfileId }?.config
+            ?: dedupedProfiles.firstOrNull { it.isConfigured }?.config
+            ?: dedupedProfiles.firstOrNull()?.config
+            ?: cleanDefault
+        return AiConfig(
+            defaultModel = syncedDefault,
+            profiles = dedupedProfiles,
+            slots = cleanSlots,
+        )
+    }
 }
 
 object AiEndpointPolicy {
@@ -235,25 +410,51 @@ object AiEndpointPolicy {
 }
 
 object AiConfigCodec {
-    private const val CURRENT_VERSION = 1
+    private const val CURRENT_VERSION = 2
     private const val KEY_VERSION = "version"
     private const val KEY_DEFAULT_MODEL = "defaultModel"
+    private const val KEY_PROFILES = "profiles"
+    private const val KEY_SLOTS = "slots"
+    private const val KEY_ID = "id"
+    private const val KEY_NAME = "name"
     private const val KEY_API_FORMAT = "apiFormat"
     private const val KEY_BASE_URL = "baseUrl"
     private const val KEY_API_KEY = "apiKey"
     private const val KEY_MODEL = "model"
+    private const val KEY_SLOT_CHAT = "chatProfileId"
+    private const val KEY_SLOT_SUMMARY = "summaryProfileId"
+    private const val KEY_SLOT_SEARCH = "searchProfileId"
+    private const val KEY_SLOT_BRIEFING = "briefingProfileId"
 
     fun encode(config: AiConfig): JSONObject {
         val clean = config.sanitized()
         return JSONObject().apply {
             put(KEY_VERSION, CURRENT_VERSION)
+            put(KEY_DEFAULT_MODEL, encodeModelConfig(clean.defaultModel))
             put(
-                KEY_DEFAULT_MODEL,
+                KEY_PROFILES,
+                JSONArray().apply {
+                    clean.profiles.forEach { profile ->
+                        put(
+                            JSONObject().apply {
+                                put(KEY_ID, profile.id)
+                                put(KEY_NAME, profile.name)
+                                put(KEY_API_FORMAT, profile.config.apiFormat.id)
+                                put(KEY_BASE_URL, profile.config.baseUrl)
+                                put(KEY_API_KEY, profile.config.apiKey)
+                                put(KEY_MODEL, profile.config.model)
+                            },
+                        )
+                    }
+                },
+            )
+            put(
+                KEY_SLOTS,
                 JSONObject().apply {
-                    put(KEY_API_FORMAT, clean.defaultModel.apiFormat.id)
-                    put(KEY_BASE_URL, clean.defaultModel.baseUrl)
-                    put(KEY_API_KEY, clean.defaultModel.apiKey)
-                    put(KEY_MODEL, clean.defaultModel.model)
+                    put(KEY_SLOT_CHAT, clean.slots.chatProfileId)
+                    put(KEY_SLOT_SUMMARY, clean.slots.summaryProfileId)
+                    put(KEY_SLOT_SEARCH, clean.slots.searchProfileId)
+                    put(KEY_SLOT_BRIEFING, clean.slots.briefingProfileId)
                 },
             )
         }
@@ -261,14 +462,46 @@ object AiConfigCodec {
 
     fun decode(obj: JSONObject?): AiConfig {
         if (obj == null) return AiConfig()
-        val modelObj = obj.optJSONObject(KEY_DEFAULT_MODEL) ?: obj
+        val defaultObj = obj.optJSONObject(KEY_DEFAULT_MODEL) ?: obj
+        val defaultModel = decodeModelConfig(defaultObj)
+        val profilesArr = obj.optJSONArray(KEY_PROFILES)
+        val profiles = if (profilesArr != null && profilesArr.length() > 0) {
+            buildList(profilesArr.length()) {
+                for (i in 0 until profilesArr.length()) {
+                    val item = profilesArr.optJSONObject(i) ?: continue
+                    val cfgObj = item.optJSONObject("config") ?: item
+                    val cfg = decodeModelConfig(cfgObj)
+                    val id = optCleanString(item, KEY_ID).ifEmpty { "model_${i + 1}" }
+                    val name = optCleanString(item, KEY_NAME).ifEmpty { cfg.model.ifEmpty { "模型 ${i + 1}" } }
+                    add(AiModelProfile(id = id, name = name, config = cfg))
+                }
+            }
+        } else if (defaultModel.hasAnyField) {
+            listOf(
+                AiModelProfile(
+                    id = DEFAULT_AI_MODEL_PROFILE_ID,
+                    name = defaultModel.model.ifEmpty { "默认模型" },
+                    config = defaultModel,
+                ),
+            )
+        } else {
+            emptyList()
+        }
+        val slotsObj = obj.optJSONObject(KEY_SLOTS)
+        val slots = if (slotsObj != null) {
+            AiModelSlots(
+                chatProfileId = optCleanString(slotsObj, KEY_SLOT_CHAT),
+                summaryProfileId = optCleanString(slotsObj, KEY_SLOT_SUMMARY),
+                searchProfileId = optCleanString(slotsObj, KEY_SLOT_SEARCH),
+                briefingProfileId = optCleanString(slotsObj, KEY_SLOT_BRIEFING),
+            )
+        } else {
+            AiModelSlots(chatProfileId = profiles.firstOrNull()?.id.orEmpty())
+        }
         return AiConfig(
-            defaultModel = AiModelConfig(
-                apiFormat = AiApiFormat.fromId(optCleanString(modelObj, KEY_API_FORMAT)),
-                baseUrl = optCleanString(modelObj, KEY_BASE_URL),
-                apiKey = optCleanString(modelObj, KEY_API_KEY),
-                model = optCleanString(modelObj, KEY_MODEL),
-            ),
+            defaultModel = defaultModel,
+            profiles = profiles,
+            slots = slots,
         ).sanitized()
     }
 
@@ -278,6 +511,21 @@ object AiConfigCodec {
         if (raw.isNullOrBlank()) return AiConfig()
         return runCatching { decode(JSONObject(raw)) }.getOrDefault(AiConfig())
     }
+
+    fun encodeModelConfig(cfg: AiModelConfig): JSONObject = JSONObject().apply {
+        val clean = cfg.sanitized()
+        put(KEY_API_FORMAT, clean.apiFormat.id)
+        put(KEY_BASE_URL, clean.baseUrl)
+        put(KEY_API_KEY, clean.apiKey)
+        put(KEY_MODEL, clean.model)
+    }
+
+    private fun decodeModelConfig(obj: JSONObject): AiModelConfig = AiModelConfig(
+        apiFormat = AiApiFormat.fromId(optCleanString(obj, KEY_API_FORMAT)),
+        baseUrl = optCleanString(obj, KEY_BASE_URL),
+        apiKey = optCleanString(obj, KEY_API_KEY),
+        model = optCleanString(obj, KEY_MODEL),
+    )
 
     private fun optCleanString(obj: JSONObject, key: String): String {
         if (!obj.has(key) || obj.isNull(key)) return ""

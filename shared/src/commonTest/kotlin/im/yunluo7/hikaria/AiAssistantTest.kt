@@ -1,0 +1,365 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria
+
+import im.yunluo7.hikaria.ai.AiApiFormat
+import im.yunluo7.hikaria.ai.AiAssistantAgent
+import im.yunluo7.hikaria.ai.AiAssistantCodec
+import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.ai.AiAssistantMessage
+import im.yunluo7.hikaria.ai.AiAssistantMessageRole
+import im.yunluo7.hikaria.ai.AiAssistantPersonaPreset
+import im.yunluo7.hikaria.ai.AiAssistantProfile
+import im.yunluo7.hikaria.ai.DEFAULT_AI_ASSISTANT_PERSONA_PRESETS
+import im.yunluo7.hikaria.ai.AiBriefingTask
+import im.yunluo7.hikaria.ai.AiChatClient
+import im.yunluo7.hikaria.ai.AiChatTurn
+import im.yunluo7.hikaria.ai.AiChatTurnRole
+import im.yunluo7.hikaria.ai.AiConfig
+import im.yunluo7.hikaria.ai.AiConfigCodec
+import im.yunluo7.hikaria.ai.AiFollowUpMode
+import im.yunluo7.hikaria.ai.AiMessageJumpRef
+import im.yunluo7.hikaria.ai.AiModelConfig
+import im.yunluo7.hikaria.ai.AiModelProfile
+import im.yunluo7.hikaria.ai.AiModelSlot
+import im.yunluo7.hikaria.ai.AiModelSlots
+import im.yunluo7.hikaria.ai.AiToolCall
+import im.yunluo7.hikaria.ai.AiToolDefinition
+import im.yunluo7.hikaria.ai.AiToolParameterSchema
+import im.yunluo7.hikaria.ai.formatCompactTokenCount
+import im.yunluo7.hikaria.ai.formatTokensPerSecond
+import org.json.JSONObject
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AiAssistantTest {
+
+    @Test
+    fun multiModelConfigMigratesV1AndResolvesSlots() {
+        val v1Json = """
+            {
+              "version": 1,
+              "defaultModel": {
+                "apiFormat": "openai_compatible",
+                "baseUrl": "https://api.example.com/v1",
+                "apiKey": "sk-test",
+                "model": "deepseek-v4.1-flash"
+              }
+            }
+        """.trimIndent()
+        val migrated = AiConfigCodec.decodeString(v1Json)
+        assertTrue(migrated.isConfigured)
+        assertEquals(1, migrated.profiles.size)
+        assertEquals("deepseek-v4.1-flash", migrated.resolveModel(AiModelSlot.CHAT).model)
+        assertEquals("deepseek-v4.1-flash", migrated.resolveModel(AiModelSlot.BRIEFING).model)
+
+        val multi = AiConfig(
+            profiles = listOf(
+                AiModelProfile(
+                    id = "main",
+                    name = "主力对话",
+                    config = AiModelConfig(AiApiFormat.ANTHROPIC, "https://api.anthropic.com/v1", "k1", "claude-sonnet"),
+                ),
+                AiModelProfile(
+                    id = "fast",
+                    name = "轻量快模型",
+                    config = AiModelConfig(AiApiFormat.OPENAI_COMPATIBLE, "https://api.example.com/v1", "k2", "gpt-4o-mini"),
+                ),
+            ),
+            slots = AiModelSlots(
+                chatProfileId = "main",
+                summaryProfileId = "fast",
+                searchProfileId = "fast",
+                briefingProfileId = "",
+            ),
+        ).sanitized()
+        val roundTrip = AiConfigCodec.decodeString(AiConfigCodec.encodeString(multi))
+        assertEquals("claude-sonnet", roundTrip.resolveModel(AiModelSlot.CHAT).model)
+        assertEquals("gpt-4o-mini", roundTrip.resolveModel(AiModelSlot.SUMMARY).model)
+        assertEquals("gpt-4o-mini", roundTrip.resolveModel(AiModelSlot.SEARCH).model)
+        // 空槽位应自动回退到主力对话模型
+        assertEquals("claude-sonnet", roundTrip.resolveModel(AiModelSlot.BRIEFING).model)
+        assertEquals("claude-sonnet", roundTrip.defaultModel.model)
+    }
+
+    @Test
+    fun assistantIdsAndJumpUrlRoundTripSafely() {
+        assertTrue(AiAssistantIds.isAiAssistantRoom(AiAssistantIds.PRIMARY_ROOM_ID))
+        assertFalse(AiAssistantIds.isAiAssistantRoom(-10086L))
+        assertFalse(AiAssistantIds.isAiAssistantRoom(123456789L))
+        assertFalse(AiAssistantIds.isAiAssistantRoom(0L))
+
+        val url = AiAssistantIds.buildJumpUrl(-10086L, "msg:123/abc def")
+        val parsed = AiAssistantIds.parseJumpUrl(url)
+        assertNotNull(parsed)
+        assertEquals(-10086L, parsed.first)
+        assertEquals("msg:123/abc def", parsed.second)
+        assertNull(AiAssistantIds.parseJumpUrl("https://example.com"))
+    }
+
+    @Test
+    fun contextTurnsRespectLatestDividerAndTokenBudget() {
+        val history = listOf(
+            AiAssistantMessage(id = "1", role = AiAssistantMessageRole.USER, content = "旧话题1", createdAt = 1L),
+            AiAssistantMessage(id = "2", role = AiAssistantMessageRole.ASSISTANT, content = "旧回复1", createdAt = 2L),
+            AiAssistantMessage(id = "3", role = AiAssistantMessageRole.DIVIDER, content = "新对话", createdAt = 3L),
+            AiAssistantMessage(id = "4", role = AiAssistantMessageRole.USER, content = "新话题A", createdAt = 4L),
+            AiAssistantMessage(id = "5", role = AiAssistantMessageRole.ASSISTANT, content = "新回复A", createdAt = 5L),
+        )
+        val turns = AiAssistantAgent.buildContextTurns(
+            historyMessages = history,
+            maxContextTokens = 16_000,
+            latestUserText = "继续追问",
+        )
+        assertEquals(3, turns.size)
+        assertEquals("新话题A", turns[0].text)
+        assertEquals("新回复A", turns[1].text)
+        assertEquals("继续追问", turns[2].text)
+
+        // 当历史消息超出 Token 上限时，仅保留最新且能装入预算的消息 + 当前提问
+        val bigOld = "这是一段很长的中文聊天内容用于测试上下文窗口截断逻辑。".repeat(60)
+        val longHistory = listOf(
+            AiAssistantMessage(id = "a", role = AiAssistantMessageRole.USER, content = bigOld, createdAt = 10L),
+            AiAssistantMessage(id = "b", role = AiAssistantMessageRole.ASSISTANT, content = "简短总结", createdAt = 11L),
+        )
+        val trimmed = AiAssistantAgent.buildContextTurns(
+            historyMessages = longHistory,
+            maxContextTokens = 1_000,
+            latestUserText = "最新问题",
+            systemPromptTokens = 200,
+        )
+        assertEquals(2, trimmed.size)
+        assertEquals("简短总结", trimmed[0].text)
+        assertEquals("最新问题", trimmed[1].text)
+
+        // 连续两条用户消息（插话场景）应合并为一个 USER 轮次以兼容三协议角色交替要求
+        val consecutive = AiAssistantAgent.buildContextTurns(
+            historyMessages = listOf(
+                AiAssistantMessage(id = "u1", role = AiAssistantMessageRole.USER, content = "先看群A", createdAt = 1L),
+            ),
+            maxContextTokens = 16_000,
+            latestUserText = "再看群B",
+        )
+        assertEquals(1, consecutive.size)
+        assertTrue(consecutive[0].text.contains("先看群A"))
+        assertTrue(consecutive[0].text.contains("再看群B"))
+    }
+
+    @Test
+    fun toolCallStreamAccumulatorSupportsAllThreeProtocols() {
+        // OpenAI incremental tool_calls
+        val openAiAcc = AiChatClient.Companion.ToolCallStreamAccumulator()
+        openAiAcc.consumeStreamChunk(
+            AiApiFormat.OPENAI_COMPATIBLE,
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"list_chats","arguments":"{\"que"}}]}}]}""",
+        )
+        openAiAcc.consumeStreamChunk(
+            AiApiFormat.OPENAI_COMPATIBLE,
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ry\":\"手台\"}"}}]}}]}""",
+        )
+        val openAiCalls = openAiAcc.toToolCalls()
+        assertEquals(1, openAiCalls.size)
+        assertEquals("call_1", openAiCalls[0].id)
+        assertEquals("list_chats", openAiCalls[0].name)
+        assertEquals("""{"query":"手台"}""", openAiCalls[0].argumentsJson)
+
+        // Anthropic content_block_start + input_json_delta
+        val anthAcc = AiChatClient.Companion.ToolCallStreamAccumulator()
+        anthAcc.consumeStreamChunk(
+            AiApiFormat.ANTHROPIC,
+            """{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"search_chat_history"}}""",
+        )
+        anthAcc.consumeStreamChunk(
+            AiApiFormat.ANTHROPIC,
+            """{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"舞萌\"}"}}""",
+        )
+        val anthCalls = anthAcc.toToolCalls()
+        assertEquals(1, anthCalls.size)
+        assertEquals("toolu_1", anthCalls[0].id)
+        assertEquals("search_chat_history", anthCalls[0].name)
+        assertEquals("""{"query":"舞萌"}""", anthCalls[0].argumentsJson)
+
+        // Gemini functionCall with thoughtSignature
+        val geminiAcc = AiChatClient.Companion.ToolCallStreamAccumulator()
+        geminiAcc.consumeStreamChunk(
+            AiApiFormat.GEMINI,
+            """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"summarize_chat","args":{"room_id":-10086}},"thoughtSignature":"sig_abc"}]}}]}""",
+        )
+        val geminiCalls = geminiAcc.toToolCalls()
+        assertEquals(1, geminiCalls.size)
+        assertEquals("summarize_chat", geminiCalls[0].name)
+        assertEquals("sig_abc", geminiCalls[0].thoughtSignature)
+        assertEquals(-10086L, JSONObject(geminiCalls[0].argumentsJson).optLong("room_id"))
+    }
+
+    @Test
+    fun buildAgentPayloadEncodesToolsForAllThreeFormats() {
+        val tools = listOf(
+            AiToolDefinition(
+                name = "list_chats",
+                description = "List chats",
+                parameters = listOf(
+                    AiToolParameterSchema("query", "string", "search term", required = false),
+                ),
+            ),
+        )
+        val turns = listOf(
+            AiChatTurn(AiChatTurnRole.USER, text = "查一下群"),
+            AiChatTurn(
+                AiChatTurnRole.ASSISTANT,
+                toolCalls = listOf(AiToolCall("c1", "list_chats", """{"query":"月之嗦面"}""")),
+            ),
+            AiChatTurn(AiChatTurnRole.TOOL, text = """{"chats":[]}""", toolCallId = "c1", toolName = "list_chats"),
+        )
+        val openAi = AiChatClient.buildAgentPayload(
+            config = AiModelConfig(AiApiFormat.OPENAI_COMPATIBLE, "https://api.openai.com/v1", "k", "gpt-4o"),
+            systemPrompt = "sys",
+            turns = turns,
+            tools = tools,
+            temperature = 0.5,
+            maxTokens = null,
+            stream = true,
+        )
+        assertEquals(1, openAi.getJSONArray("tools").length())
+        assertEquals("tool", openAi.getJSONArray("messages").getJSONObject(3).getString("role"))
+
+        val anthropic = AiChatClient.buildAgentPayload(
+            config = AiModelConfig(AiApiFormat.ANTHROPIC, "https://api.anthropic.com/v1", "k", "claude"),
+            systemPrompt = "sys",
+            turns = turns,
+            tools = tools,
+            temperature = 0.5,
+            maxTokens = null,
+            stream = true,
+        )
+        assertEquals(1, anthropic.getJSONArray("tools").length())
+        assertEquals(
+            "tool_result",
+            anthropic.getJSONArray("messages").getJSONObject(2).getJSONArray("content").getJSONObject(0).getString("type"),
+        )
+
+        val gemini = AiChatClient.buildAgentPayload(
+            config = AiModelConfig(AiApiFormat.GEMINI, "https://generativelanguage.googleapis.com/v1beta", "k", "gemini-2.5-flash"),
+            systemPrompt = "sys",
+            turns = turns,
+            tools = tools,
+            temperature = 0.5,
+            maxTokens = null,
+            stream = true,
+        )
+        assertEquals(
+            1,
+            gemini.getJSONArray("tools").getJSONObject(0).getJSONArray("functionDeclarations").length(),
+        )
+
+        // 工具结果后紧跟用户插话引导：Anthropic 和 Gemini 应将插话并入同一条 user 消息
+        val steeredTurns = turns + AiChatTurn(AiChatTurnRole.USER, text = "顺便看看输入法群")
+        val anthSteered = AiChatClient.buildAgentPayload(
+            config = AiModelConfig(AiApiFormat.ANTHROPIC, "https://api.anthropic.com/v1", "k", "claude"),
+            systemPrompt = "sys",
+            turns = steeredTurns,
+            tools = tools,
+            temperature = 0.5,
+            maxTokens = null,
+            stream = true,
+        )
+        assertEquals(3, anthSteered.getJSONArray("messages").length())
+        assertEquals(2, anthSteered.getJSONArray("messages").getJSONObject(2).getJSONArray("content").length())
+
+        val geminiSteered = AiChatClient.buildAgentPayload(
+            config = AiModelConfig(AiApiFormat.GEMINI, "https://generativelanguage.googleapis.com/v1beta", "k", "gemini-2.5-flash"),
+            systemPrompt = "sys",
+            turns = steeredTurns,
+            tools = tools,
+            temperature = 0.5,
+            maxTokens = null,
+            stream = true,
+        )
+        assertEquals(3, geminiSteered.getJSONArray("contents").length())
+        assertEquals(2, geminiSteered.getJSONArray("contents").getJSONObject(2).getJSONArray("parts").length())
+    }
+
+    @Test
+    fun syncCodecRoundTripsProfileMessageAndBriefing() {
+        assertEquals(1, DEFAULT_AI_ASSISTANT_PERSONA_PRESETS.size)
+        val profile = AiAssistantProfile(
+            name = "小光",
+            temperature = 0.75,
+            maxContextTokens = 32_000,
+            followUpMode = AiFollowUpMode.STEER,
+            customPersonas = listOf(
+                AiAssistantPersonaPreset(
+                    id = "custom_1",
+                    title = "代码搭档",
+                    systemPrompt = "你擅长 Kotlin 和 Compose 架构排错",
+                    temperature = 0.3,
+                    maxContextTokens = 64_000,
+                ),
+            ),
+            excludedRoomIds = listOf(-100L, 200L),
+        )
+        val decodedProfile = AiAssistantCodec.decodeProfile(AiAssistantCodec.encodeProfile(profile))
+        assertNotNull(decodedProfile)
+        assertEquals("小光", decodedProfile.name)
+        assertEquals(0.75, decodedProfile.temperature)
+        assertEquals(32_000, decodedProfile.maxContextTokens)
+        assertEquals(AiFollowUpMode.STEER, decodedProfile.followUpMode)
+        assertEquals(1, decodedProfile.customPersonas.size)
+        assertEquals("代码搭档", decodedProfile.customPersonas[0].title)
+        assertEquals(64_000, decodedProfile.customPersonas[0].maxContextTokens)
+        assertEquals(listOf(-100L, 200L), decodedProfile.excludedRoomIds)
+
+        val msg = AiAssistantMessage(
+            id = "m1",
+            role = AiAssistantMessageRole.ASSISTANT,
+            content = "找到了 [月之嗦面](hikaria://jump/-10086/abc)",
+            jumpRefs = listOf(AiMessageJumpRef(-10086L, "月之嗦面", "abc", "月之嗦面", "手台")),
+            inputTokens = 1850,
+            outputTokens = 420,
+            contextUsedTokens = 2270,
+            contextLimitTokens = 16_000,
+            tokensPerSecond = 62.4,
+        )
+        val decodedMsg = AiAssistantCodec.decodeMessage(AiAssistantCodec.encodeMessage(msg))
+        assertNotNull(decodedMsg)
+        assertEquals(1, decodedMsg.jumpRefs.size)
+        assertEquals(1850, decodedMsg.inputTokens)
+        assertEquals(420, decodedMsg.outputTokens)
+        assertEquals(2270, decodedMsg.contextUsedTokens)
+        assertEquals(16_000, decodedMsg.contextLimitTokens)
+        assertEquals(62.4, decodedMsg.tokensPerSecond)
+
+        assertEquals("420", formatCompactTokenCount(420))
+        assertEquals("2.4k", formatCompactTokenCount(2400))
+        assertEquals("16k", formatCompactTokenCount(16_000))
+        assertEquals("62.4 t/s", formatTokensPerSecond(62.4))
+        assertEquals("142 t/s", formatTokensPerSecond(142.3))
+
+        val openAiUsage = AiChatClient.Companion.UsageStreamAccumulator()
+        openAiUsage.consumeChunk(AiApiFormat.OPENAI_COMPATIBLE, """{"usage":{"prompt_tokens":1200,"completion_tokens":345}}""")
+        assertEquals(1200, openAiUsage.inputTokens)
+        assertEquals(345, openAiUsage.outputTokens)
+
+        val anthUsage = AiChatClient.Companion.UsageStreamAccumulator()
+        anthUsage.consumeChunk(AiApiFormat.ANTHROPIC, """{"type":"message_start","message":{"usage":{"input_tokens":800,"cache_read_input_tokens":200}}}""")
+        anthUsage.consumeChunk(AiApiFormat.ANTHROPIC, """{"type":"message_delta","usage":{"output_tokens":250}}""")
+        assertEquals(1000, anthUsage.inputTokens)
+        assertEquals(250, anthUsage.outputTokens)
+
+        val geminiUsage = AiChatClient.Companion.UsageStreamAccumulator()
+        geminiUsage.consumeChunk(AiApiFormat.GEMINI, """{"usageMetadata":{"promptTokenCount":900,"candidatesTokenCount":300,"thoughtsTokenCount":120}}""")
+        assertEquals(900, geminiUsage.inputTokens)
+        assertEquals(420, geminiUsage.outputTokens)
+
+        val task = AiBriefingTask(id = "b1", title = "AI 晚报", hour = 22, minute = 15, daysOfWeek = listOf(1, 3, 5))
+        val decodedTask = AiAssistantCodec.decodeBriefingTask(AiAssistantCodec.encodeBriefingTask(task))
+        assertNotNull(decodedTask)
+        assertEquals("22:15", decodedTask.formattedTime)
+        assertEquals(listOf(1, 3, 5), decodedTask.daysOfWeek)
+    }
+}

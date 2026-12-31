@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.ui.components
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,13 +20,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
@@ -34,8 +38,10 @@ import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.MaterialSchemes
 import im.yunluo7.hikaria.ui.theme.PaletteSeeds
+import org.jetbrains.skia.Image as SkiaImage
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
@@ -52,6 +58,14 @@ private fun cachedAvatarPalette(id: Long, isDark: Boolean): Pair<Color, Color> {
 }
 
 val LocalForceDefaultAvatar = compositionLocalOf { false }
+val LocalAiAssistantAvatarBase64 = compositionLocalOf { "" }
+
+private val AI_AVATAR_GRADIENT = listOf(
+    Color(0xFF38BDF8),
+    Color(0xFF818CF8),
+    Color(0xFFC084FC),
+    Color(0xFFF472B6),
+)
 
 private fun resolveAvatarDecodeMaxPx(targetPx: Int): Int = when {
     targetPx <= 64 -> 64
@@ -77,6 +91,53 @@ fun ChatAvatar(
 ) {
     val chatColors = LocalChatColors.current
     val forceDefaultAvatar = LocalForceDefaultAvatar.current
+    if (AiAssistantIds.isAiAssistantRoom(id)) {
+        val customBase64 = LocalAiAssistantAvatarBase64.current
+        val decodedBitmap = remember(customBase64) {
+            if (customBase64.isBlank()) null
+            else runCatching {
+                val bytes = Base64.getDecoder().decode(customBase64.substringAfter("base64,", customBase64).trim())
+                SkiaImage.makeFromEncoded(bytes).toComposeImageBitmap()
+            }.getOrNull()
+        }
+        val clickModifier = when {
+            onDoubleClick != null -> Modifier.combinedClickable(
+                onClick = { onClick?.invoke() },
+                onDoubleClick = onDoubleClick,
+            )
+            onClick != null -> Modifier.clickable(onClick = onClick)
+            else -> Modifier
+        }
+        Box(modifier = modifier.size(size)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(AI_AVATAR_GRADIENT))
+                    .border(1.5.dp, Brush.sweepGradient(AI_AVATAR_GRADIENT + AI_AVATAR_GRADIENT.first()), CircleShape)
+                    .then(clickModifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (decodedBitmap != null) {
+                    Image(
+                        bitmap = decodedBitmap,
+                        contentDescription = name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Text(
+                        text = "✦",
+                        fontSize = (size.value * 0.46f).sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        return
+    }
     if (forceDefaultAvatar) {
         val (bgColor, fgColor) = if (id == ANONYMOUS_SELF_SENDER_ID || id <= 0L) {
             MiuixTheme.colorScheme.surfaceContainerHigh to MiuixTheme.colorScheme.onSurfaceVariantSummary

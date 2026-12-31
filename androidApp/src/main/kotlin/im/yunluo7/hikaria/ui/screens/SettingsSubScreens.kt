@@ -73,6 +73,9 @@ import im.yunluo7.hikaria.ai.AiConfig
 import im.yunluo7.hikaria.ai.AiConnectionTestResult
 import im.yunluo7.hikaria.ai.AiEndpointPolicy
 import im.yunluo7.hikaria.ai.AiModelConfig
+import im.yunluo7.hikaria.ai.AiModelProfile
+import im.yunluo7.hikaria.ai.AiModelSlot
+import im.yunluo7.hikaria.ai.DEFAULT_AI_MODEL_PROFILE_ID
 import im.yunluo7.hikaria.data.AccountProfile
 import im.yunluo7.hikaria.data.AccountRegistryState
 import im.yunluo7.hikaria.data.AppStore
@@ -106,6 +109,7 @@ import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.ChatWallpaperBackground
 import im.yunluo7.hikaria.ui.components.CollapsibleTopBar
+import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.components.GlassSwitchPreference
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.QuoteIcon
@@ -2291,6 +2295,7 @@ fun FeatureSettingsScreen(
     store: AppStore,
     insets: WindowInsets,
     onBack: () -> Unit,
+    onOpenAiAssistant: () -> Unit = {},
 ) {
     val prefs = store.prefsState
     var showIgnoredChatsDialog by remember { mutableStateOf(false) }
@@ -2301,7 +2306,10 @@ fun FeatureSettingsScreen(
         onBack = onBack,
     ) {
         item(key = "feature_ai_config") {
-            AndroidAiConfigSection(store = store)
+            AndroidAiConfigSection(
+                store = store,
+                onOpenAiAssistant = onOpenAiAssistant,
+            )
         }
 
         item(key = "feature_enhancements") {
@@ -2419,16 +2427,39 @@ fun FeatureSettingsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AndroidAiConfigSection(store: AppStore) {
+private fun AndroidAiConfigSection(
+    store: AppStore,
+    onOpenAiAssistant: () -> Unit = {},
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val savedModel = store.prefsState.aiConfig.defaultModel
+    val savedAiConfig = store.prefsState.aiConfig.sanitized()
+    val savedProfiles = savedAiConfig.effectiveProfiles
+    val assistantProfile = store.aiAssistantProfile
 
-    var apiFormat by remember(savedModel) { mutableStateOf(savedModel.apiFormat) }
-    var baseUrl by remember(savedModel) { mutableStateOf(savedModel.baseUrl) }
-    var apiKey by remember(savedModel) { mutableStateOf(savedModel.apiKey) }
-    var model by remember(savedModel) { mutableStateOf(savedModel.model) }
+    var selectedProfileId by remember(savedProfiles.map { it.id }) {
+        mutableStateOf(
+            savedProfiles.firstOrNull { it.id == savedAiConfig.slots.chatProfileId }?.id
+                ?: savedProfiles.firstOrNull()?.id
+                ?: DEFAULT_AI_MODEL_PROFILE_ID,
+        )
+    }
+    var creatingNew by remember { mutableStateOf(false) }
+
+    val activeSavedProfile = remember(savedProfiles, selectedProfileId, creatingNew) {
+        if (creatingNew) null else savedProfiles.firstOrNull { it.id == selectedProfileId }
+    }
+    val initialModel = activeSavedProfile?.config ?: AiModelConfig()
+
+    var profileName by remember(activeSavedProfile, creatingNew) {
+        mutableStateOf(activeSavedProfile?.name.orEmpty())
+    }
+    var apiFormat by remember(activeSavedProfile, creatingNew) { mutableStateOf(initialModel.apiFormat) }
+    var baseUrl by remember(activeSavedProfile, creatingNew) { mutableStateOf(initialModel.baseUrl) }
+    var apiKey by remember(activeSavedProfile, creatingNew) { mutableStateOf(initialModel.apiKey) }
+    var model by remember(activeSavedProfile, creatingNew) { mutableStateOf(initialModel.model) }
     var showApiKey by remember { mutableStateOf(false) }
 
     var isTesting by remember { mutableStateOf(false) }
@@ -2448,7 +2479,9 @@ private fun AndroidAiConfigSection(store: AppStore) {
             model = model,
         ).sanitized()
     }
-    val isDirty = draftModel != savedModel.sanitized()
+    val isDirty = creatingNew ||
+        draftModel != initialModel.sanitized() ||
+        profileName.trim() != activeSavedProfile?.name?.trim().orEmpty()
     val resolvedEndpoint = remember(apiFormat, baseUrl, model) {
         AiEndpointPolicy.resolveChatEndpoint(
             format = apiFormat,
@@ -2458,9 +2491,15 @@ private fun AndroidAiConfigSection(store: AppStore) {
         )
     }
 
+    val hintText = when {
+        savedProfiles.count { it.isConfigured } > 1 -> "${savedProfiles.count { it.isConfigured }} 个模型已配置"
+        savedAiConfig.isConfigured -> savedAiConfig.resolveProfile(AiModelSlot.CHAT)?.displayName ?: "已配置"
+        else -> "未配置"
+    }
+
     SectionGroup(
-        title = "AI 配置",
-        hint = if (savedModel.isConfigured) savedModel.model else "未配置",
+        title = "AI 模型与助手配置",
+        hint = hintText,
     ) {
         Column(
             modifier = Modifier
@@ -2469,10 +2508,118 @@ private fun AndroidAiConfigSection(store: AppStore) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "不内置任何 AI 服务，需填写自有 API；当前使用单一默认模型，后续可扩展多模型。",
+                text = if (store.supportsBridgeAiRuntime) {
+                    "纯自有接口（BYOK）。当前由 Bifröst 服务端 24×7 运行 AI 助手、定时简报、总结与检索，配置安全保存在你的 Bifröst 服务端并跨端共享。"
+                } else {
+                    "纯自有接口（BYOK），API Key 仅保存在本机。支持配置多个模型并分别为助手对话、消息总结、AI 检索和定时简报指定槽位。"
+                },
                 fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onBackgroundVariant,
             )
+
+            val bridgeSyncHint = if (store.isBridgeConnected && store.supportsBridgeAiAssistantSync) {
+                "已通过 Bifröst 实时同步"
+            } else {
+                "连接 Bifröst 后自动跨端同步"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "启用内置 AI 助手（${assistantProfile.name}）",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "全局开关 · 关闭后隐藏快捷入口与助手会话并暂停定时简报（$bridgeSyncHint）",
+                        fontSize = 11.5.sp,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    )
+                }
+                GlassSwitch(
+                    checked = assistantProfile.enabled,
+                    onCheckedChange = { enabled ->
+                        store.setAiAssistantEnabled(enabled)
+                    },
+                )
+            }
+            if (assistantProfile.enabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "可随时从消息页顶栏 ✦ 快捷入口直达助手",
+                        fontSize = 11.5.sp,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        text = "打开助手",
+                        onClick = onOpenAiAssistant,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "已配置模型",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    savedProfiles.forEach { prof ->
+                        val isPrimary = prof.id == savedAiConfig.slots.chatProfileId
+                        val selected = !creatingNew && selectedProfileId == prof.id
+                        val label = if (isPrimary) "${prof.displayName} · 主力" else prof.displayName
+                        AndroidAiChip(label = label, selected = selected) {
+                            creatingNew = false
+                            selectedProfileId = prof.id
+                            testResult = null
+                            fetchModelsError = null
+                            validationError = null
+                        }
+                    }
+                    AndroidAiChip(label = "+ 新增模型", selected = creatingNew) {
+                        creatingNew = true
+                        profileName = ""
+                        apiFormat = AiApiFormat.OPENAI_COMPATIBLE
+                        baseUrl = ""
+                        apiKey = ""
+                        model = ""
+                        testResult = null
+                        fetchModelsError = null
+                        validationError = null
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "配置别名（可选）",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MiuixTheme.colorScheme.onSurface,
+                )
+                TextField(
+                    value = profileName,
+                    onValueChange = { profileName = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = "例如 主力对话 / 轻量快模型",
+                    useLabelAsPlaceholder = true,
+                    singleLine = true,
+                )
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -2595,7 +2742,7 @@ private fun AndroidAiConfigSection(store: AppStore) {
                                 isFetchingModels = true
                                 fetchModelsError = null
                                 scope.launch {
-                                    val res = store.aiChatClient.fetchAvailableModels(draftModel)
+                                    val res = store.fetchAiModelList(draftModel)
                                     isFetchingModels = false
                                     res.fold(
                                         onSuccess = { list ->
@@ -2653,7 +2800,6 @@ private fun AndroidAiConfigSection(store: AppStore) {
                 )
             }
 
-            @OptIn(ExperimentalLayoutApi::class)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2668,47 +2814,119 @@ private fun AndroidAiConfigSection(store: AppStore) {
                         testResult = null
                         validationError = null
                         scope.launch {
-                            val result = store.aiChatClient.testConnection(draftModel)
+                            val result = store.testAiModelConfig(draftModel)
                             isTesting = false
                             testResult = result
                         }
                     },
                 )
-                if (baseUrl.isNotBlank() || apiKey.isNotBlank() || model.isNotBlank() || savedModel.isConfigured) {
+                if (!creatingNew && activeSavedProfile != null) {
                     TextButton(
-                        text = "清空",
+                        text = if (savedProfiles.size > 1) "删除此模型" else "清空",
                         minHeight = 36.dp,
                         onClick = {
-                            baseUrl = ""
-                            apiKey = ""
-                            model = ""
+                            val remaining = savedProfiles.filterNot { it.id == activeSavedProfile.id }
+                            val nextConfig = if (remaining.isEmpty()) {
+                                AiConfig()
+                            } else {
+                                savedAiConfig.copy(profiles = remaining).sanitized()
+                            }
+                            store.setAiConfig(nextConfig)
+                            selectedProfileId = nextConfig.profiles.firstOrNull()?.id ?: DEFAULT_AI_MODEL_PROFILE_ID
                             testResult = null
                             fetchModelsError = null
                             validationError = null
-                            store.setAiConfig(AiConfig())
-                            Toast.makeText(context, "已清空 AI 配置", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(
+                                context,
+                                if (remaining.isEmpty()) "已清空 AI 配置" else "已删除模型",
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         },
                     )
                 }
                 TextButton(
-                    text = if (isDirty) "保存配置" else "已保存",
+                    text = if (creatingNew) "添加模型" else if (isDirty) "保存模型" else "已保存",
                     colors = ButtonDefaults.textButtonColorsPrimary(),
-                    enabled = isDirty || (!savedModel.isConfigured && draftModel.isConfigured),
+                    enabled = isDirty || (!savedAiConfig.isConfigured && draftModel.isConfigured),
                     minHeight = 36.dp,
                     onClick = {
-                        if (draftModel.baseUrl.isNotEmpty() && AiEndpointPolicy.normalizeBaseUrl(draftModel.baseUrl) == null) {
-                            validationError = "API 地址格式无效，请检查后重试"
+                        if (draftModel.baseUrl.isEmpty() || AiEndpointPolicy.normalizeBaseUrl(draftModel.baseUrl) == null) {
+                            validationError = "请填写有效的 API 地址"
                             return@TextButton
                         }
-                        if (draftModel.baseUrl.isNotEmpty() && draftModel.model.isEmpty()) {
+                        if (draftModel.model.isEmpty()) {
                             validationError = "请填写模型名称"
                             return@TextButton
                         }
                         validationError = null
-                        store.setAiConfig(AiConfig(defaultModel = draftModel))
-                        Toast.makeText(context, "已保存 AI 配置", Toast.LENGTH_SHORT).show()
+                        val targetId = if (creatingNew || activeSavedProfile == null) {
+                            "model_${System.currentTimeMillis()}"
+                        } else {
+                            activeSavedProfile.id
+                        }
+                        val newProfile = AiModelProfile(
+                            id = targetId,
+                            name = profileName.trim().ifEmpty { draftModel.model },
+                            config = draftModel,
+                        )
+                        val nextProfiles = if (creatingNew || activeSavedProfile == null) {
+                            savedProfiles + newProfile
+                        } else {
+                            savedProfiles.map { if (it.id == targetId) newProfile else it }
+                        }
+                        val nextConfig = savedAiConfig.copy(profiles = nextProfiles).sanitized()
+                        store.setAiConfig(nextConfig)
+                        creatingNew = false
+                        selectedProfileId = targetId
+                        Toast.makeText(context, "已保存模型「${newProfile.displayName}」", Toast.LENGTH_SHORT).show()
                     },
                 )
+            }
+
+            // 4 场景槽位分配
+            val configuredProfiles = savedProfiles.filter { it.isConfigured }
+            if (configuredProfiles.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "场景模型槽位分配",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.onSurface,
+                    )
+                    AiModelSlot.entries.forEach { slot ->
+                        val assignedId = savedAiConfig.slots.profileIdFor(slot)
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MiuixTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "${slot.label} · ${slot.description}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MiuixTheme.colorScheme.onSurface,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (slot != AiModelSlot.CHAT) {
+                                    AndroidAiChip("跟随主力", assignedId.isEmpty()) {
+                                        store.setAiConfig(savedAiConfig.copy(slots = savedAiConfig.slots.withSlot(slot, "")))
+                                    }
+                                }
+                                configuredProfiles.forEach { prof ->
+                                    AndroidAiChip(prof.displayName, assignedId == prof.id) {
+                                        store.setAiConfig(savedAiConfig.copy(slots = savedAiConfig.slots.withSlot(slot, prof.id)))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2870,6 +3088,40 @@ fun KeepAliveSettingsScreen(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun AndroidAiChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val bg = if (selected) {
+        MiuixTheme.colorScheme.primaryContainer
+    } else {
+        MiuixTheme.colorScheme.surfaceContainerHigh
+    }
+    val fg = if (selected) {
+        MiuixTheme.colorScheme.onPrimaryContainer
+    } else {
+        MiuixTheme.colorScheme.onSurface
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.WindowScope
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.NotificationMode
@@ -110,11 +111,23 @@ fun WindowScope.RightSidePanel(
     onOpenMediaGallery: (Long) -> Unit,
     onOpenUserProfile: (UserProfileTarget) -> Unit,
     onMentionMember: (GroupMember) -> Unit,
+    onOpenAiSettings: () -> Unit = {},
     isUndecorated: Boolean = false,
     onToggleWindowMaximize: () -> Unit = {},
     onRestoreBeforeDrag: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    if (AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+        DesktopAiAssistantSidePanel(
+            store = store,
+            onOpenAiSettings = onOpenAiSettings,
+            isUndecorated = isUndecorated,
+            onToggleWindowMaximize = onToggleWindowMaximize,
+            onRestoreBeforeDrag = onRestoreBeforeDrag,
+            modifier = modifier,
+        )
+        return
+    }
     val liuli = LocalLiuliPalette.current
     val rawUin = abs(room.roomId)
 

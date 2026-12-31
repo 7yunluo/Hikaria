@@ -166,6 +166,7 @@ import im.yunluo7.hikaria.ui.chat.shouldAutoFocusComposer
 import im.yunluo7.hikaria.ui.chat.tryPasteClipboardMediaToAttachments
 import im.yunluo7.hikaria.ui.components.LeftNavAutoHideOverlay
 import im.yunluo7.hikaria.ui.components.LeftNavPinnedIsland
+import im.yunluo7.hikaria.ui.components.LocalAiAssistantAvatarBase64
 import im.yunluo7.hikaria.ui.components.ResizerHandle
 import im.yunluo7.hikaria.ui.components.RightSidePanel
 import im.yunluo7.hikaria.ui.components.WallpaperLayer
@@ -1789,6 +1790,7 @@ fun main() {
                     LocalDesktopImageLoader provides imageLoader,
                     LocalLoadOriginalImagesByDefault provides chromePrefs.loadOriginalImagesByDefault,
                     LocalDesktopDragController provides dragController,
+                    LocalAiAssistantAvatarBase64 provides store.aiAssistantProfile.avatarBase64,
                 ) {
                     key(activeAccountId) {
                     val windowShape = if (applyWindowRounding) RoundedCornerShape(14.dp) else RectangleShape
@@ -2120,6 +2122,7 @@ fun main() {
                                         mentionSeq += 1
                                         externalMentionRequest = mentionSeq.toLong() to member
                                     },
+                                    onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_FEATURES },
                                     isUndecorated = isUndecorated || safeInsets.isFusedTitleBar,
                                     onToggleWindowMaximize = { toggleWindowMaximize() },
                                     onRestoreBeforeDrag = { restoreWindowBeforeDrag() },

@@ -19,6 +19,7 @@ import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.PendingShareItem
@@ -30,6 +31,7 @@ import im.yunluo7.hikaria.service.BridgeNotificationManager
 import im.yunluo7.hikaria.voice.VoiceCallForegroundService
 import im.yunluo7.hikaria.voice.VoiceSystemFloatingWindow
 import im.yunluo7.hikaria.ui.media.AnimatedDrawableLifecycle
+import im.yunluo7.hikaria.ui.components.LocalAiAssistantAvatarBase64
 import im.yunluo7.hikaria.ui.screens.MainScreen
 import im.yunluo7.hikaria.ui.theme.HikariaTheme
 import im.yunluo7.hikaria.ui.theme.ThemeMode
@@ -93,8 +95,12 @@ class MainActivity : ComponentActivity() {
                 animatedEmojiEnabled = prefs.animatedEmojiEnabled,
                 dimChatWallpaperInDarkMode = prefs.dimChatWallpaperInDarkMode,
             ) {
-                key(activeCtx.accountId) {
-                    MainScreen(store = store)
+                CompositionLocalProvider(
+                    LocalAiAssistantAvatarBase64 provides store.aiAssistantProfile.avatarBase64,
+                ) {
+                    key(activeCtx.accountId) {
+                        MainScreen(store = store)
+                    }
                 }
             }
         }

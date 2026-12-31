@@ -1,0 +1,1165 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package im.yunluo7.hikaria.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.WindowScope
+import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.ai.AiAssistantPersonaPreset
+import im.yunluo7.hikaria.ai.AiBriefingSchedulePolicy
+import im.yunluo7.hikaria.ai.AiBriefingTask
+import im.yunluo7.hikaria.ai.AiFollowUpMode
+import im.yunluo7.hikaria.ai.AiModelSlot
+import im.yunluo7.hikaria.ai.AiSummaryDetailLevel
+import im.yunluo7.hikaria.ai.DEFAULT_AI_ASSISTANT_PERSONA_PRESET
+import im.yunluo7.hikaria.ai.DEFAULT_AI_PERSONA_ID
+import im.yunluo7.hikaria.ai.MAX_AI_CONTEXT_TOKENS
+import im.yunluo7.hikaria.ai.MIN_AI_CONTEXT_TOKENS
+import im.yunluo7.hikaria.ai.formatAiTemperature
+import im.yunluo7.hikaria.data.AppStore
+import im.yunluo7.hikaria.platform.DesktopPlatform
+import im.yunluo7.hikaria.ui.dialogs.DesktopAiBriefingEditorDialog
+import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Switch
+import top.yukonga.miuix.kmp.basic.Text
+import java.util.Locale
+
+private val AiPanelIslandShape = RoundedCornerShape(14.dp)
+private val AiPanelCardShape = RoundedCornerShape(11.dp)
+private val AiPanelChipShape = RoundedCornerShape(7.dp)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun WindowScope.DesktopAiAssistantSidePanel(
+    store: AppStore,
+    onOpenAiSettings: () -> Unit,
+    isUndecorated: Boolean = false,
+    onToggleWindowMaximize: () -> Unit = {},
+    onRestoreBeforeDrag: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val scope = rememberCoroutineScope()
+    val profile = store.aiAssistantProfile
+    val aiConfig = store.prefsState.aiConfig.sanitized()
+    val configuredProfiles = remember(aiConfig) { aiConfig.effectiveProfiles.filter { it.isConfigured } }
+    val activeModelProfile = remember(aiConfig, profile.preferredModelId) {
+        aiConfig.resolveProfile(AiModelSlot.CHAT, profile.preferredModelId)
+    }
+
+    var nameDraft by remember(profile.name) { mutableStateOf(profile.name) }
+    var subtitleDraft by remember(profile.subtitle) { mutableStateOf(profile.subtitle) }
+    var promptDraft by remember(profile.systemPrompt) { mutableStateOf(profile.systemPrompt) }
+    var tempDraft by remember(profile.temperature) { mutableStateOf(formatAiTemperature(profile.temperature)) }
+    var contextTokensDraft by remember(profile.maxContextTokens) { mutableStateOf(profile.maxContextTokens.toString()) }
+    var selectedCustomPersonaId by remember { mutableStateOf<String?>(null) }
+    var customPersonaTitleDraft by remember { mutableStateOf("") }
+    var creatingPersona by remember { mutableStateOf(false) }
+    var newPersonaTitle by remember { mutableStateOf("") }
+    var newPersonaPrompt by remember { mutableStateOf("") }
+    var newPersonaTemp by remember { mutableStateOf(formatAiTemperature(profile.temperature)) }
+    var newPersonaTokens by remember { mutableStateOf(profile.maxContextTokens.toString()) }
+    var showPersonaEditor by remember { mutableStateOf(false) }
+
+    var showQuickSummary by remember { mutableStateOf(false) }
+    var summaryRoomFilter by remember { mutableStateOf("") }
+    var selectedSummaryRoomId by remember { mutableStateOf<Long?>(null) }
+    var summaryRangePreset by remember { mutableStateOf("last_24h") }
+    var summaryDetail by remember { mutableStateOf(AiSummaryDetailLevel.CONCISE) }
+    var summaryFocus by remember { mutableStateOf("") }
+
+    var quickSearchQuery by remember { mutableStateOf("") }
+    var showPrivacyList by remember { mutableStateOf(false) }
+    var privacyFilter by remember { mutableStateOf("") }
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    var editingBriefingTask by remember { mutableStateOf<AiBriefingTask?>(null) }
+    var showCreateBriefingDialog by remember { mutableStateOf(false) }
+
+    val realRooms = remember(store.rooms) {
+        store.rooms.filterNot { AiAssistantIds.isAiAssistantRoom(it.roomId) }
+    }
+    val scrollState = rememberScrollState()
+
+    GlassPanel(
+        modifier = modifier.fillMaxHeight(),
+        shape = AiPanelIslandShape,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            // 1. 顶部 AI 助手身份卡片
+            HikariaWindowDragArea(
+                enabled = isUndecorated,
+                onDoubleClick = onToggleWindowMaximize,
+                onRestoreBeforeDrag = onRestoreBeforeDrag,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AiPanelCardShape)
+                        .background(liuli.surfaceCard)
+                        .border(1.dp, liuli.hairline, AiPanelCardShape)
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ChatAvatar(
+                        id = profile.roomId,
+                        name = profile.name,
+                        isGroup = false,
+                        size = 56.dp,
+                        onClick = {
+                            scope.launch {
+                                val picked = withContext(Dispatchers.IO) {
+                                    DesktopPlatform.pickOpenFiles(
+                                        title = "选择 AI 助手头像",
+                                        multiSelection = false,
+                                        extensions = listOf("png", "jpg", "jpeg", "webp"),
+                                    )
+                                }
+                                picked.firstOrNull()?.let { file ->
+                                    store.updateAiAssistantAvatarFromFile(file)
+                                }
+                            }
+                        },
+                    )
+                    Text(
+                        text = profile.name,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = liuli.onGlass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = profile.subtitle.ifBlank { "点击头像更换形象" },
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AiSmallActionPill(
+                            text = "换头像",
+                            accent = false,
+                            onClick = {
+                                scope.launch {
+                                    val picked = withContext(Dispatchers.IO) {
+                                        DesktopPlatform.pickOpenFiles(
+                                            title = "选择 AI 助手头像",
+                                            multiSelection = false,
+                                            extensions = listOf("png", "jpg", "jpeg", "webp"),
+                                        )
+                                    }
+                                    picked.firstOrNull()?.let { store.updateAiAssistantAvatarFromFile(it) }
+                                }
+                            },
+                        )
+                        if (profile.avatarBase64.isNotBlank()) {
+                            AiSmallActionPill(
+                                text = "默认头像",
+                                accent = false,
+                                onClick = { store.clearAiAssistantAvatar() },
+                            )
+                        }
+                        val runtimeBadgeText = when {
+                            store.supportsBridgeAiRuntime -> "✦ Bifröst 服务端运行"
+                            store.supportsBridgeAiAssistantSync -> "✦ 已跨端同步"
+                            else -> "仅本机"
+                        }
+                        AiSmallActionPill(
+                            text = runtimeBadgeText,
+                            accent = store.supportsBridgeAiRuntime || store.supportsBridgeAiAssistantSync,
+                            onClick = {},
+                        )
+                    }
+                }
+            }
+
+            // 2. 当前模型与对话操作
+            AiSideCard(title = "对话模型", trailing = activeModelProfile?.displayName ?: "未配置") {
+                if (configuredProfiles.isEmpty()) {
+                    Text(
+                        text = "尚未配置 API 模型，请先前往 AI 设置填写自有密钥与地址。",
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        AiChoiceTag(
+                            text = "跟随主力",
+                            selected = profile.preferredModelId.isEmpty(),
+                            onClick = { store.updateAiAssistantProfile { it.copy(preferredModelId = "") } },
+                        )
+                        configuredProfiles.forEach { prof ->
+                            AiChoiceTag(
+                                text = prof.displayName,
+                                selected = profile.preferredModelId == prof.id,
+                                onClick = { store.updateAiAssistantProfile { it.copy(preferredModelId = prof.id) } },
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AiSmallActionPill(
+                        text = "管理模型与槽位",
+                        accent = true,
+                        onClick = onOpenAiSettings,
+                    )
+                    AiSmallActionPill(
+                        text = "开启新对话",
+                        accent = false,
+                        onClick = { store.insertAiAssistantContextDivider() },
+                    )
+                }
+                // 生成中发送消息策略（排队发送 / 插话引导）
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .clip(AiPanelChipShape)
+                        .background(liuli.surfaceCardSubtle)
+                        .border(1.dp, liuli.hairline, AiPanelChipShape)
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "生成中发送消息",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = liuli.onGlass,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(liuli.surfaceCard)
+                                .border(0.8.dp, liuli.hairline, CircleShape)
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            AiFollowUpMode.entries.forEach { mode ->
+                                val selected = profile.followUpMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (selected) liuli.selectedContainer else Color.Transparent)
+                                        .clickable { store.setAiAssistantFollowUpMode(mode) }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        fontSize = 10.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (selected) liuli.onSelectedContainer else liuli.onGlassSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (profile.followUpMode == AiFollowUpMode.QUEUE) {
+                            "当前回复或工具执行完成后按序发送，不打断进行中的任务"
+                        } else {
+                            "工具运行中自动注入引导；输出正文时立即插话改向"
+                        },
+                        fontSize = 10.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                }
+            }
+
+            // 3. 站内快捷 AI 能力（总结群聊 / 模糊检索）
+            AiSideCard(title = "站内快捷能力") {
+                // 快捷模糊检索
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DesktopCompactTextField(
+                        value = quickSearchQuery,
+                        onValueChange = { quickSearchQuery = it },
+                        placeholder = "模糊搜聊天记录…",
+                        modifier = Modifier.weight(1f),
+                    )
+                    AiSmallActionPill(
+                        text = "检索",
+                        accent = quickSearchQuery.isNotBlank(),
+                        onClick = {
+                            val q = quickSearchQuery.trim()
+                            if (q.isNotEmpty()) {
+                                quickSearchQuery = ""
+                                store.runAiAssistantQuickSearch(q)
+                            }
+                        },
+                    )
+                }
+
+                // 展开总结指定聊天
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AiPanelChipShape)
+                        .background(liuli.surfaceCardSubtle)
+                        .clickable { showQuickSummary = !showQuickSummary }
+                        .padding(horizontal = 9.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "✦ 总结指定群聊 / 私聊",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.onGlass,
+                    )
+                    Text(
+                        text = if (showQuickSummary) "收起" else "展开",
+                        fontSize = 10.5.sp,
+                        color = liuli.brand,
+                    )
+                }
+
+                AnimatedVisibility(visible = showQuickSummary) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        DesktopCompactTextField(
+                            value = summaryRoomFilter,
+                            onValueChange = { summaryRoomFilter = it },
+                            placeholder = "筛选群名或好友名…",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val filteredRooms = remember(realRooms, summaryRoomFilter, profile.excludedRoomIds) {
+                            val q = summaryRoomFilter.trim().lowercase(Locale.ROOT)
+                            val excluded = profile.excludedRoomIds.toSet()
+                            realRooms
+                                .filter { it.roomId !in excluded }
+                                .filter { q.isEmpty() || it.roomName.lowercase(Locale.ROOT).contains(q) }
+                                .take(12)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 128.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            filteredRooms.forEach { target ->
+                                val picked = selectedSummaryRoomId == target.roomId
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(AiPanelChipShape)
+                                        .background(if (picked) liuli.selectedContainer else Color.Transparent)
+                                        .clickable { selectedSummaryRoomId = target.roomId }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = if (target.isGroup) "群" else "私",
+                                        fontSize = 9.5.sp,
+                                        color = if (picked) liuli.onSelectedContainer else liuli.onGlassSecondary,
+                                    )
+                                    Text(
+                                        text = target.roomName,
+                                        fontSize = 11.5.sp,
+                                        color = if (picked) liuli.onSelectedContainer else liuli.onGlass,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            listOf("unread" to "从未读", "today" to "当天", "last_24h" to "近24h", "this_week" to "本周")
+                                .forEach { (key, label) ->
+                                    AiChoiceTag(label, summaryRangePreset == key) { summaryRangePreset = key }
+                                }
+                            AiChoiceTag("精简", summaryDetail == AiSummaryDetailLevel.CONCISE) {
+                                summaryDetail = AiSummaryDetailLevel.CONCISE
+                            }
+                            AiChoiceTag("详细", summaryDetail == AiSummaryDetailLevel.DETAILED) {
+                                summaryDetail = AiSummaryDetailLevel.DETAILED
+                            }
+                        }
+                        DesktopCompactTextField(
+                            value = summaryFocus,
+                            onValueChange = { summaryFocus = it },
+                            placeholder = "可选关注点（如只看通知和链接）",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val targetId = selectedSummaryRoomId
+                        AiSmallActionPill(
+                            text = if (targetId != null) "发送给助手总结" else "请先选择上方会话",
+                            accent = targetId != null,
+                            onClick = {
+                                if (targetId != null) {
+                                    store.runAiAssistantQuickSummary(
+                                        targetRoomId = targetId,
+                                        rangePreset = summaryRangePreset,
+                                        focus = summaryFocus,
+                                        detailLevel = summaryDetail,
+                                    )
+                                    showQuickSummary = false
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
+            // 4. 人设与系统提示词编辑
+            val allPersonas = remember(profile.customPersonas) {
+                listOf(DEFAULT_AI_ASSISTANT_PERSONA_PRESET) + profile.customPersonas
+            }
+            val matchedCustomPersona = remember(profile.customPersonas, selectedCustomPersonaId, profile.systemPrompt) {
+                profile.customPersonas.firstOrNull { it.id == selectedCustomPersonaId }
+                    ?: profile.customPersonas.firstOrNull { it.systemPrompt.trim() == profile.systemPrompt.trim() }
+            }
+            val activePersonaId = when {
+                creatingPersona -> null
+                matchedCustomPersona != null -> matchedCustomPersona.id
+                profile.systemPrompt.trim() == DEFAULT_AI_ASSISTANT_PERSONA_PRESET.systemPrompt.trim() -> DEFAULT_AI_PERSONA_ID
+                else -> null
+            }
+
+            AiSideCard(
+                title = "人设与提示词",
+                trailing = if (showPersonaEditor || creatingPersona) "收起" else "编辑",
+                onHeaderClick = {
+                    if (creatingPersona) {
+                        creatingPersona = false
+                        showPersonaEditor = false
+                    } else {
+                        showPersonaEditor = !showPersonaEditor
+                        if (showPersonaEditor && matchedCustomPersona != null) {
+                            selectedCustomPersonaId = matchedCustomPersona.id
+                            customPersonaTitleDraft = matchedCustomPersona.title
+                        }
+                    }
+                },
+            ) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    allPersonas.forEach { preset ->
+                        val active = activePersonaId == preset.id
+                        AiChoiceTag(preset.title, active) {
+                            creatingPersona = false
+                            selectedCustomPersonaId = if (preset.id == DEFAULT_AI_PERSONA_ID) null else preset.id
+                            customPersonaTitleDraft = if (preset.id == DEFAULT_AI_PERSONA_ID) "" else preset.title
+                            promptDraft = preset.systemPrompt
+                            tempDraft = formatAiTemperature(preset.temperature)
+                            contextTokensDraft = preset.maxContextTokens.toString()
+                            store.updateAiAssistantProfile {
+                                it.copy(
+                                    systemPrompt = preset.systemPrompt,
+                                    temperature = preset.temperature,
+                                    maxContextTokens = preset.maxContextTokens,
+                                )
+                            }
+                            store.emitLocalToast("已切换人设：${preset.title}")
+                        }
+                    }
+                    AiChoiceTag("+ 新建人设", creatingPersona) {
+                        creatingPersona = !creatingPersona
+                        if (creatingPersona) {
+                            showPersonaEditor = true
+                            newPersonaTitle = ""
+                            newPersonaPrompt = ""
+                            newPersonaTemp = formatAiTemperature(profile.temperature)
+                            newPersonaTokens = profile.maxContextTokens.toString()
+                        }
+                    }
+                }
+                Text(
+                    text = "温度：${formatAiTemperature(profile.temperature)} · 上下文：${String.format(Locale.US, "%,d", profile.maxContextTokens)} tokens",
+                    fontSize = 10.5.sp,
+                    color = liuli.onGlassSecondary,
+                )
+
+                AnimatedVisibility(visible = creatingPersona) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .clip(AiPanelChipShape)
+                            .background(liuli.surfaceCardSubtle)
+                            .border(1.dp, liuli.hairline, AiPanelChipShape)
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "新建自定义人设",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = liuli.onGlass,
+                        )
+                        DesktopCompactTextField(
+                            value = newPersonaTitle,
+                            onValueChange = { newPersonaTitle = it.take(32) },
+                            placeholder = "人设名称（如 技术搭档 / 翻译官）",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        DesktopCompactTextField(
+                            value = newPersonaPrompt,
+                            onValueChange = { newPersonaPrompt = it },
+                            placeholder = "系统提示词（System Prompt）",
+                            singleLine = false,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("创意温度 (0~2)", fontSize = 10.sp, color = liuli.onGlassSecondary)
+                                DesktopCompactTextField(
+                                    value = newPersonaTemp,
+                                    onValueChange = { raw ->
+                                        newPersonaTemp = raw.filter { it.isDigit() || it == '.' }.take(4)
+                                    },
+                                    placeholder = "0.6",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1.3f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("上下文上限 (Tokens)", fontSize = 10.sp, color = liuli.onGlassSecondary)
+                                DesktopCompactTextField(
+                                    value = newPersonaTokens,
+                                    onValueChange = { raw ->
+                                        newPersonaTokens = raw.filter { it.isDigit() }.take(6)
+                                    },
+                                    placeholder = "16000",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AiSmallActionPill(
+                                text = "添加并应用",
+                                accent = true,
+                                onClick = {
+                                    val title = newPersonaTitle.trim()
+                                    if (title.isEmpty()) {
+                                        store.emitLocalToast("请输入人设名称")
+                                        return@AiSmallActionPill
+                                    }
+                                    val parsedTemp = newPersonaTemp.trim().toDoubleOrNull()
+                                    if (parsedTemp == null || parsedTemp !in 0.0..2.0) {
+                                        store.emitLocalToast("创意温度请输入 0.0 ~ 2.0 之间的数字")
+                                        return@AiSmallActionPill
+                                    }
+                                    val parsedTokens = newPersonaTokens.trim().toIntOrNull()
+                                    if (parsedTokens == null || parsedTokens !in MIN_AI_CONTEXT_TOKENS..MAX_AI_CONTEXT_TOKENS) {
+                                        store.emitLocalToast("上下文 Tokens 请输入 $MIN_AI_CONTEXT_TOKENS ~ $MAX_AI_CONTEXT_TOKENS 之间的整数")
+                                        return@AiSmallActionPill
+                                    }
+                                    val created = AiAssistantPersonaPreset(
+                                        id = "persona_${System.currentTimeMillis()}",
+                                        title = title,
+                                        systemPrompt = newPersonaPrompt.trim(),
+                                        temperature = parsedTemp,
+                                        maxContextTokens = parsedTokens,
+                                    ).sanitized()
+                                    selectedCustomPersonaId = created.id
+                                    customPersonaTitleDraft = created.title
+                                    promptDraft = created.systemPrompt
+                                    tempDraft = formatAiTemperature(created.temperature)
+                                    contextTokensDraft = created.maxContextTokens.toString()
+                                    creatingPersona = false
+                                    store.updateAiAssistantProfile {
+                                        it.copy(
+                                            systemPrompt = created.systemPrompt,
+                                            temperature = created.temperature,
+                                            maxContextTokens = created.maxContextTokens,
+                                            customPersonas = it.customPersonas + created,
+                                        )
+                                    }
+                                    store.emitLocalToast("已添加并应用人设「${created.title}」")
+                                },
+                            )
+                            AiSmallActionPill(
+                                text = "取消",
+                                accent = false,
+                                onClick = { creatingPersona = false },
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(visible = showPersonaEditor && !creatingPersona) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        DesktopCompactTextField(
+                            value = nameDraft,
+                            onValueChange = { nameDraft = it },
+                            placeholder = "助手名称",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        DesktopCompactTextField(
+                            value = subtitleDraft,
+                            onValueChange = { subtitleDraft = it },
+                            placeholder = "助手简介",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (matchedCustomPersona != null) {
+                            DesktopCompactTextField(
+                                value = customPersonaTitleDraft.ifEmpty { matchedCustomPersona.title },
+                                onValueChange = { customPersonaTitleDraft = it.take(32) },
+                                placeholder = "自定义人设标签名",
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        DesktopCompactTextField(
+                            value = promptDraft,
+                            onValueChange = { promptDraft = it },
+                            placeholder = "系统提示词（决定助手性格、回复风格与规则）",
+                            singleLine = false,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("创意温度 (0~2)", fontSize = 10.sp, color = liuli.onGlassSecondary)
+                                DesktopCompactTextField(
+                                    value = tempDraft,
+                                    onValueChange = { raw ->
+                                        tempDraft = raw.filter { it.isDigit() || it == '.' }.take(4)
+                                    },
+                                    placeholder = "0.6",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1.3f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("上下文上限 (Tokens)", fontSize = 10.sp, color = liuli.onGlassSecondary)
+                                DesktopCompactTextField(
+                                    value = contextTokensDraft,
+                                    onValueChange = { raw ->
+                                        contextTokensDraft = raw.filter { it.isDigit() }.take(6)
+                                    },
+                                    placeholder = "16000",
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AiSmallActionPill(
+                                text = "保存修改",
+                                accent = true,
+                                onClick = {
+                                    val parsedTemp = tempDraft.trim().toDoubleOrNull()
+                                    if (parsedTemp == null || parsedTemp !in 0.0..2.0) {
+                                        store.emitLocalToast("创意温度请输入 0.0 ~ 2.0 之间的数字")
+                                        return@AiSmallActionPill
+                                    }
+                                    val parsedTokens = contextTokensDraft.trim().toIntOrNull()
+                                    if (parsedTokens == null || parsedTokens !in MIN_AI_CONTEXT_TOKENS..MAX_AI_CONTEXT_TOKENS) {
+                                        store.emitLocalToast("上下文 Tokens 请输入 $MIN_AI_CONTEXT_TOKENS ~ $MAX_AI_CONTEXT_TOKENS 之间的整数")
+                                        return@AiSmallActionPill
+                                    }
+                                    val cleanPrompt = promptDraft.trim()
+                                    val editTarget = matchedCustomPersona
+                                    store.updateAiAssistantProfile { current ->
+                                        val nextCustom = if (editTarget != null) {
+                                            current.customPersonas.map { p ->
+                                                if (p.id == editTarget.id) {
+                                                    p.copy(
+                                                        title = customPersonaTitleDraft.trim().ifBlank { p.title },
+                                                        systemPrompt = cleanPrompt,
+                                                        temperature = parsedTemp,
+                                                        maxContextTokens = parsedTokens,
+                                                    ).sanitized()
+                                                } else {
+                                                    p
+                                                }
+                                            }
+                                        } else {
+                                            current.customPersonas
+                                        }
+                                        current.copy(
+                                            name = nameDraft.trim().ifBlank { "Hikaria 助手" },
+                                            subtitle = subtitleDraft.trim(),
+                                            systemPrompt = cleanPrompt,
+                                            temperature = parsedTemp,
+                                            maxContextTokens = parsedTokens,
+                                            customPersonas = nextCustom,
+                                        )
+                                    }
+                                    store.emitLocalToast("已保存并同步 AI 助手人设")
+                                },
+                            )
+                            if (matchedCustomPersona != null) {
+                                AiSmallActionPill(
+                                    text = "删除此人设",
+                                    accent = false,
+                                    onClick = {
+                                        val targetId = matchedCustomPersona.id
+                                        val targetTitle = matchedCustomPersona.title
+                                        selectedCustomPersonaId = null
+                                        customPersonaTitleDraft = ""
+                                        store.updateAiAssistantProfile { current ->
+                                            current.copy(
+                                                customPersonas = current.customPersonas.filterNot { it.id == targetId },
+                                            )
+                                        }
+                                        store.emitLocalToast("已删除自定义人设「$targetTitle」")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. 工具权限与隐私黑名单
+            AiSideCard(title = "工具权限与隐私") {
+                AiPermissionRow("查看会话列表", profile.allowListChatsTool) { v ->
+                    store.updateAiAssistantProfile { it.copy(allowListChatsTool = v) }
+                }
+                AiPermissionRow("读取聊天记录原文", profile.allowReadMessagesTool) { v ->
+                    store.updateAiAssistantProfile { it.copy(allowReadMessagesTool = v) }
+                }
+                AiPermissionRow("调用消息总结引擎", profile.allowSummarizeTool) { v ->
+                    store.updateAiAssistantProfile { it.copy(allowSummarizeTool = v) }
+                }
+                AiPermissionRow("调用 AI 模糊检索", profile.allowSearchHistoryTool) { v ->
+                    store.updateAiAssistantProfile { it.copy(allowSearchHistoryTool = v) }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AiPanelChipShape)
+                        .background(liuli.surfaceCardSubtle)
+                        .clickable { showPrivacyList = !showPrivacyList }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "隐私排除会话（已排除 ${profile.excludedRoomIds.size} 个）",
+                        fontSize = 11.sp,
+                        color = liuli.onGlass,
+                    )
+                    Text(
+                        text = if (showPrivacyList) "收起" else "管理",
+                        fontSize = 10.5.sp,
+                        color = liuli.brand,
+                    )
+                }
+                AnimatedVisibility(visible = showPrivacyList) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        DesktopCompactTextField(
+                            value = privacyFilter,
+                            onValueChange = { privacyFilter = it },
+                            placeholder = "筛选要对 AI 隐藏的聊天…",
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        val excludedSet = profile.excludedRoomIds.toSet()
+                        val list = remember(realRooms, privacyFilter) {
+                            val q = privacyFilter.trim().lowercase(Locale.ROOT)
+                            realRooms.filter { q.isEmpty() || it.roomName.lowercase(Locale.ROOT).contains(q) }.take(20)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 140.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            list.forEach { r ->
+                                val isExcluded = r.roomId in excludedSet
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(AiPanelChipShape)
+                                        .background(if (isExcluded) Color(0x22EF4444) else Color.Transparent)
+                                        .clickable { store.toggleAiAssistantExcludedRoom(r.roomId) }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        text = r.roomName,
+                                        fontSize = 11.sp,
+                                        color = liuli.onGlass,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        text = if (isExcluded) "已隐藏" else "允许",
+                                        fontSize = 10.sp,
+                                        color = if (isExcluded) Color(0xFFEF4444) else liuli.onGlassSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. 定时早报 / 晚报 / 自定义简报中心
+            val briefingTasks = store.aiBriefingTasks
+            AiSideCard(
+                title = "定时早报 / 晚报",
+                trailing = "+ 新建",
+                onHeaderClick = { showCreateBriefingDialog = true },
+            ) {
+                if (briefingTasks.isEmpty()) {
+                    Text(
+                        text = "可自由设定任意时间与周期（如 08:30 早报、22:00 晚报），定时跨群汇总并附原消息跳转链接。",
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AiSmallActionPill("+ AI 早报 (08:30)", accent = true) {
+                            store.createPresetAiBriefingTask("morning")
+                        }
+                        AiSmallActionPill("+ AI 晚报 (22:00)", accent = false) {
+                            store.createPresetAiBriefingTask("evening")
+                        }
+                        AiSmallActionPill("自定义时间", accent = false) {
+                            showCreateBriefingDialog = true
+                        }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        briefingTasks.forEach { task ->
+                            val isRunning = task.id in store.aiBriefingRunningTaskIds
+                            val progress = store.aiBriefingProgressByTaskId[task.id].orEmpty()
+                            val nextLabel = AiBriefingSchedulePolicy.nextScheduledTimeLabel(task)
+                            val daysLabel = AiBriefingSchedulePolicy.formatDaysSummary(task.daysOfWeek)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(AiPanelChipShape)
+                                    .background(liuli.surfaceCardSubtle)
+                                    .border(1.dp, liuli.hairline, AiPanelChipShape)
+                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${task.title} · ${task.formattedTime}",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = liuli.onGlass,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "$daysLabel · 下次：$nextLabel",
+                                            fontSize = 10.sp,
+                                            color = liuli.onGlassSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = task.enabled,
+                                        onCheckedChange = { enabled ->
+                                            store.toggleAiBriefingTaskEnabled(task.id, enabled)
+                                        },
+                                    )
+                                }
+                                if (isRunning && progress.isNotBlank()) {
+                                    Text(
+                                        text = "✦ $progress",
+                                        fontSize = 10.5.sp,
+                                        color = liuli.brand,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                } else if (task.lastStatus == "error" && task.lastError.isNotBlank()) {
+                                    Text(
+                                        text = "上次失败：${task.lastError}",
+                                        fontSize = 10.sp,
+                                        color = Color(0xFFEF4444),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AiChoiceTag(
+                                        text = if (isRunning) "生成中…" else "立即生成",
+                                        selected = isRunning,
+                                        onClick = { if (!isRunning) store.triggerAiBriefingNow(task.id) },
+                                    )
+                                    AiChoiceTag(
+                                        text = "编辑时间/范围",
+                                        selected = false,
+                                        onClick = { editingBriefingTask = task },
+                                    )
+                                }
+                            }
+                        }
+                        AiSmallActionPill("+ 新建自定义简报", accent = false) {
+                            showCreateBriefingDialog = true
+                        }
+                    }
+                }
+            }
+
+            // 7. 会话选项与清空历史
+            AiSideCard(title = "会话管理") {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AiChoiceTag(if (profile.pinned) "已置顶" else "置顶会话", profile.pinned) {
+                        store.updateAiAssistantProfile { it.copy(pinned = !it.pinned) }
+                    }
+                    AiChoiceTag(if (profile.muted) "已免打扰" else "免打扰", profile.muted) {
+                        store.updateAiAssistantProfile { it.copy(muted = !it.muted) }
+                    }
+                    AiSmallActionPill(
+                        text = if (confirmClearHistory) "确认清空全部记录？" else "清空聊天记录",
+                        accent = confirmClearHistory,
+                        onClick = {
+                            if (confirmClearHistory) {
+                                confirmClearHistory = false
+                                store.clearAiAssistantHistory()
+                            } else {
+                                confirmClearHistory = true
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCreateBriefingDialog || editingBriefingTask != null) {
+        DesktopAiBriefingEditorDialog(
+            store = store,
+            initialTask = editingBriefingTask,
+            onDismiss = {
+                showCreateBriefingDialog = false
+                editingBriefingTask = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun AiSideCard(
+    title: String,
+    trailing: String = "",
+    onHeaderClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(AiPanelCardShape)
+            .background(liuli.surfaceCard)
+            .border(1.dp, liuli.hairline, AiPanelCardShape)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (onHeaderClick != null) Modifier.clickable(onClick = onHeaderClick) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = liuli.onGlass,
+            )
+            if (trailing.isNotBlank()) {
+                Text(
+                    text = trailing,
+                    fontSize = 10.5.sp,
+                    color = liuli.brand,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        content()
+    }
+}
+
+@Composable
+private fun AiPermissionRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = label,
+            fontSize = 11.5.sp,
+            color = liuli.onGlass,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+        )
+    }
+}
+
+@Composable
+private fun AiChoiceTag(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    Box(
+        modifier = Modifier
+            .clip(AiPanelChipShape)
+            .background(if (selected) liuli.selectedContainer else liuli.surfaceCardSubtle)
+            .border(1.dp, if (selected) liuli.brand.copy(alpha = 0.45f) else liuli.hairline, AiPanelChipShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) liuli.onSelectedContainer else liuli.onGlassSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun AiSmallActionPill(
+    text: String,
+    accent: Boolean,
+    onClick: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val bgBrush = if (accent) {
+        Brush.horizontalGradient(listOf(Color(0xFF38BDF8), Color(0xFF818CF8), Color(0xFFC084FC)))
+    } else {
+        null
+    }
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .then(
+                if (bgBrush != null) {
+                    Modifier.background(bgBrush)
+                } else {
+                    Modifier
+                        .background(liuli.surfaceCardSubtle)
+                        .border(1.dp, liuli.hairline, CircleShape)
+                },
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (accent) Color.White else liuli.onGlass,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

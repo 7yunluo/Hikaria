@@ -301,7 +301,13 @@ import im.yunluo7.hikaria.ui.components.BackButton
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.ChatWallpaperBackground
+import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.ui.components.AiAssistantBubbleFooter
+import im.yunluo7.hikaria.ui.components.AiAssistantEmptyWelcomeCard
+import im.yunluo7.hikaria.ui.components.AiAssistantGeneratingBar
+import im.yunluo7.hikaria.ui.components.AiAssistantMessageBridge
 import im.yunluo7.hikaria.ui.components.CompactChatTopBar
+import im.yunluo7.hikaria.ui.components.LocalAiAssistantMessageBridge
 import im.yunluo7.hikaria.ui.components.ComposerAttachAction
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionGrid
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionKind
@@ -2158,6 +2164,7 @@ fun ChatScreen(
     }
 
     fun handleMessageActionUrl(msg: Message, rawUrl: String) {
+        if (store.handleAiJumpUrl(rawUrl)) return
         val inlineCmd = MessageFormatter.parseInlineCommandUrl(rawUrl)
         when {
             inlineCmd != null -> {
@@ -3092,6 +3099,32 @@ fun ChatScreen(
                         windowState.hasMoreNewer ||
                         wasDetachedWindow ||
                         listState.isScrollInProgress
+                    val isAiAssistantRoom = AiAssistantIds.isAiAssistantRoom(room.roomId)
+                    val isDarkTheme = LocalChatColors.current.isDark
+                    val aiMessageBridge = if (isAiAssistantRoom) {
+                        val statusHint = store.aiAssistantStatusHint
+                        remember(store, statusHint, isDarkTheme, clipboard, context) {
+                            AiAssistantMessageBridge(
+                                messageById = store::aiAssistantMessageById,
+                                statusHint = statusHint,
+                                isDark = isDarkTheme,
+                                onJumpToRef = { targetRoomId, targetMsgId ->
+                                    store.openRoomAndJumpToMessage(targetRoomId, targetMsgId)
+                                },
+                                onRegenerate = { msgId -> store.regenerateAiAssistantReply(msgId) },
+                                onCopyMarkdown = { md ->
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("ai_reply", md))
+                                    Toast.makeText(context, "已复制 AI 回复", Toast.LENGTH_SHORT).show()
+                                },
+                                onDeleteMessage = { msgId -> store.deleteAiAssistantMessage(msgId) },
+                            )
+                        }
+                    } else {
+                        null
+                    }
+                    CompositionLocalProvider(
+                        LocalAiAssistantMessageBridge provides aiMessageBridge,
+                    ) {
                     LazyColumn(
                         state = listState,
                         reverseLayout = true,
@@ -3110,6 +3143,26 @@ fun ChatScreen(
                     ) {
                         item(key = "bottom_anchor", contentType = "bottom_anchor") {
                             Spacer(modifier = Modifier.height(0.dp))
+                        }
+                        if (isAiAssistantRoom && store.aiAssistantMessages.isEmpty()) {
+                            item(key = "ai_welcome", contentType = "ai_welcome") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AiAssistantEmptyWelcomeCard(
+                                        assistantName = store.aiAssistantProfile.name,
+                                        subtitle = store.aiAssistantProfile.subtitle,
+                                        isConfigured = store.prefsState.aiConfig.isConfigured,
+                                        isDark = isDarkTheme,
+                                        onOpenAiSettings = onOpenAiSettings,
+                                        onPickStarter = { prompt -> store.sendAiAssistantMessage(prompt) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
                         }
                         if (hasLoadNewerRow) {
                             item(key = "load_newer", contentType = "loader_newer") {
@@ -3403,6 +3456,7 @@ fun ChatScreen(
                                 }
                             }
                         } else if (!isSearchActive &&
+                            !isAiAssistantRoom &&
                             displayedMessages.isEmpty() &&
                             !windowState.isInitialLoading &&
                             !hasLoadOlderRow
@@ -3439,6 +3493,7 @@ fun ChatScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -3896,6 +3951,41 @@ fun ChatScreen(
                             if (showVoicePlayerBar) 48.dp else 0.dp,
                     ),
             )
+
+            val isAiRoomForGenBar = AiAssistantIds.isAiAssistantRoom(room.roomId)
+            val showAiGenBar = isAiRoomForGenBar && (
+                store.aiAssistantGenerating ||
+                    store.aiAssistantQueuedMessages.isNotEmpty() ||
+                    store.aiAssistantPendingSteerMessages.isNotEmpty()
+                )
+            AnimatedVisibility(
+                visible = showAiGenBar,
+                enter = fadeIn() + slideInVertically { -it / 2 },
+                exit = fadeOut() + slideOutVertically { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .zIndex(3f)
+                    .padding(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = if (showTopBar) topBarInsetPadding + 64.dp else externalTopPadding + 8.dp,
+                    ),
+            ) {
+                AiAssistantGeneratingBar(
+                    statusHint = store.aiAssistantStatusHint,
+                    isDark = LocalChatColors.current.isDark,
+                    onStop = { store.stopAiAssistantGeneration() },
+                    isGenerating = store.aiAssistantGenerating,
+                    followUpMode = store.aiAssistantProfile.followUpMode,
+                    onFollowUpModeChange = { store.setAiAssistantFollowUpMode(it) },
+                    queuedMessages = store.aiAssistantQueuedMessages,
+                    pendingSteerMessages = store.aiAssistantPendingSteerMessages,
+                    onPromoteQueuedToSteer = { store.promoteQueuedAiAssistantMessageToSteer(it) },
+                    onRemoveQueued = { store.removeQueuedAiAssistantMessage(it) },
+                    onSendNextQueued = { store.sendNextQueuedAiAssistantMessageNow() },
+                    onClearQueued = { store.clearQueuedAiAssistantMessages() },
+                )
+            }
 
             val aiSummaryState by remember(store, room.roomId) {
                 derivedStateOf { store.aiSummaryStateFor(room.roomId) }
@@ -5560,6 +5650,16 @@ fun ChatScreen(
             )
         }
         if (showRoomInfo) {
+            if (AiAssistantIds.isAiAssistantRoom(room.roomId)) {
+                AndroidAiAssistantInfoDialog(
+                    store = store,
+                    onDismiss = { showRoomInfo = false },
+                    onOpenAiSettings = {
+                        showRoomInfo = false
+                        onOpenAiSettings()
+                    },
+                )
+            } else {
             val effectiveMemberCount = maxOf(room.memberCount, groupMembers.size)
             val customRoomWallpaper = store.prefsState.roomChatWallpapers[room.roomId]
             val wallpaperSummary = if (customRoomWallpaper != null) {
@@ -5691,6 +5791,7 @@ fun ChatScreen(
                     showRoomInfo = false
                 },
             )
+            }
         }
 
         if (showGroupMembersDialog) {
@@ -7390,12 +7491,12 @@ internal fun MessageRow(
                                     }
                                 },
                                 onDoubleClick = {
-                                    if (incomingAvatarId > 0L) {
+                                    if (incomingAvatarId > 0L && !AiAssistantIds.isAiAssistantRoom(incomingAvatarId)) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onPokeSender(incomingAvatarId)
                                     }
                                 },
-                                onLongClick = if (!multiSelectMode && incomingAvatarId > 0L && message.title != "匿名") {
+                                onLongClick = if (!multiSelectMode && incomingAvatarId > 0L && !AiAssistantIds.isAiAssistantRoom(incomingAvatarId) && message.title != "匿名") {
                                     {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         val bounds = incomingAvatarPressTracker.coords
@@ -7424,11 +7525,23 @@ internal fun MessageRow(
                                 },
                             ),
                     ) {
+                        val aiBridgeAvatar = LocalAiAssistantMessageBridge.current
+                        val aiMsgAvatar = aiBridgeAvatar?.messageById?.invoke(message.id)
+                        val avatarBottomPad = if (aiMsgAvatar != null &&
+                            !aiMsgAvatar.isStreaming &&
+                            aiMsgAvatar.role != im.yunluo7.hikaria.ai.AiAssistantMessageRole.USER &&
+                            aiMsgAvatar.role != im.yunluo7.hikaria.ai.AiAssistantMessageRole.DIVIDER
+                        ) {
+                            if (aiMsgAvatar.jumpRefs.isNotEmpty()) 60.dp else 32.dp
+                        } else {
+                            0.dp
+                        }
                         ChatAvatar(
                             id = incomingAvatarId,
                             name = resolvedSenderName,
                             isGroup = false,
                             size = 34.dp,
+                            modifier = Modifier.padding(bottom = avatarBottomPad),
                         )
                     }
                 } else {
@@ -7636,6 +7749,20 @@ internal fun MessageRow(
 
             val belowBubbleStart = if (message.isSelf) 0.dp else CHAT_BUBBLE_TAIL_WIDTH_DP.dp
             val belowBubbleEnd = if (message.isSelf) CHAT_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
+
+            val aiBridgeBelow = LocalAiAssistantMessageBridge.current
+            val aiMsgBelow = aiBridgeBelow?.messageById?.invoke(message.id)
+            if (aiBridgeBelow != null && aiMsgBelow != null && !multiSelectMode) {
+                AiAssistantBubbleFooter(
+                    aiMsg = aiMsgBelow,
+                    isDark = aiBridgeBelow.isDark,
+                    onJumpToRef = aiBridgeBelow.onJumpToRef,
+                    onRegenerate = aiBridgeBelow.onRegenerate,
+                    onCopyMarkdown = aiBridgeBelow.onCopyMarkdown,
+                    onDeleteMessage = aiBridgeBelow.onDeleteMessage,
+                    modifier = Modifier.padding(start = belowBubbleStart, end = belowBubbleEnd, top = 5.dp),
+                )
+            }
 
             if (showAsRecalledBubble) {
                 val chatColors = LocalChatColors.current

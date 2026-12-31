@@ -3,6 +3,30 @@
 
 package im.yunluo7.hikaria.protocol
 
+import im.yunluo7.hikaria.ai.AiAssistantCodec
+import im.yunluo7.hikaria.ai.AiAssistantMessage
+import im.yunluo7.hikaria.ai.AiAssistantProfile
+import im.yunluo7.hikaria.ai.AiAssistantRuntimeNotification
+import im.yunluo7.hikaria.ai.AiAssistantRuntimeStateSnapshot
+import im.yunluo7.hikaria.ai.AiAssistantSyncEvent
+import im.yunluo7.hikaria.ai.AiAssistantSyncSnapshot
+import im.yunluo7.hikaria.ai.AiBriefingClaimResult
+import im.yunluo7.hikaria.ai.AiBriefingTask
+import im.yunluo7.hikaria.ai.AiChatImageAttachment
+import im.yunluo7.hikaria.ai.AiChatSearchPhase
+import im.yunluo7.hikaria.ai.AiConfig
+import im.yunluo7.hikaria.ai.AiConfigCodec
+import im.yunluo7.hikaria.ai.AiConnectionTestResult
+import im.yunluo7.hikaria.ai.AiModelConfig
+import im.yunluo7.hikaria.ai.AiPendingFollowUp
+import im.yunluo7.hikaria.ai.AiSearchMatchItem
+import im.yunluo7.hikaria.ai.AiSearchRelevance
+import im.yunluo7.hikaria.ai.AiServerSearchProgress
+import im.yunluo7.hikaria.ai.AiSummaryDetailLevel
+import im.yunluo7.hikaria.ai.AiSummaryMessageRef
+import im.yunluo7.hikaria.ai.AiSummaryRange
+import im.yunluo7.hikaria.ai.AiSummaryRoomState
+import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
 import im.yunluo7.hikaria.ai.AiMultiSearchBatchResult
 import im.yunluo7.hikaria.ai.AiSearchClusterCandidate
 import im.yunluo7.hikaria.data.BridgeHealthClient
@@ -189,6 +213,14 @@ interface BridgeCallbacks {
     fun onDraftSyncUpdated(event: DraftSyncUpdateEvent) = Unit
     fun onScheduledMessagesCapabilityChanged(supported: Boolean) = Unit
     fun onScheduledMessagesUpdated(event: ScheduledMessagesUpdateEvent) = Unit
+    fun onAiAssistantSyncCapabilityChanged(supported: Boolean) = Unit
+    fun onAiAssistantSyncUpdated(event: AiAssistantSyncEvent) = Unit
+    fun onAiRuntimeCapabilityChanged(supported: Boolean) = Unit
+    fun onAiConfigUpdated(config: AiConfig) = Unit
+    fun onAiAssistantRuntimeStateUpdated(state: AiAssistantRuntimeStateSnapshot) = Unit
+    fun onAiAssistantNotificationReceived(notification: AiAssistantRuntimeNotification) = Unit
+    fun onAiSummaryStateUpdated(state: AiSummaryRoomState) = Unit
+    fun onAiSearchProgressUpdated(progress: AiServerSearchProgress) = Unit
     fun onVoiceCallCapabilityChanged(supported: Boolean) = Unit
     fun onVoiceStatusUpdated(status: VoiceSidecarStatus) = Unit
     fun onVoiceIncomingCall(incoming: VoiceIncomingCall) = Unit
@@ -327,6 +359,12 @@ class BridgeClient(
     private var scheduledMessages: Boolean = false
 
     @Volatile
+    private var aiAssistantSync: Boolean = false
+
+    @Volatile
+    private var aiRuntime: Boolean = false
+
+    @Volatile
     private var supportsNotifyMode: Boolean = false
 
     @Volatile
@@ -368,6 +406,8 @@ class BridgeClient(
     val supportsStickerSync: Boolean get() = stickerSync && isConnected
     val supportsDraftSync: Boolean get() = draftSync && isConnected
     val supportsScheduledMessages: Boolean get() = scheduledMessages && isConnected
+    val supportsAiAssistantSync: Boolean get() = aiAssistantSync && isConnected
+    val supportsAiRuntime: Boolean get() = aiRuntime && isConnected
     val supportsHistorySyncProgressCapability: Boolean get() = supportsHistorySyncProgress && isConnected
     val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
     val supportsMessageReactionUsersCapability: Boolean get() = supportsMessageReactionUsers && isConnected
@@ -553,6 +593,8 @@ class BridgeClient(
         stickerSync = false
         draftSync = false
         scheduledMessages = false
+        aiAssistantSync = false
+        aiRuntime = false
         supportsNotifyMode = false
         supportsNotificationSync = false
         supportsHistorySyncProgress = false
@@ -634,6 +676,8 @@ class BridgeClient(
             val nextStickerSync = cap?.optBoolean("stickerSync", false) == true
             val nextDraftSync = cap?.optBoolean("draftSync", false) == true
             val nextScheduledMessages = cap?.optBoolean("scheduledMessages", false) == true
+            val nextAiAssistantSync = cap?.optBoolean("aiAssistantSync", false) == true
+            val nextAiRuntime = cap?.optBoolean("aiRuntime", false) == true
             val nextNotifyMode = cap?.optBoolean("notifyMode", false) == true
             val nextNotificationSync = cap?.optBoolean("syncNotificationSettings", false) == true
             val nextHistorySyncProgress = cap?.optBoolean("historySyncProgress", false) == true
@@ -663,6 +707,8 @@ class BridgeClient(
             stickerSync = nextStickerSync
             draftSync = nextDraftSync
             scheduledMessages = nextScheduledMessages
+            aiAssistantSync = nextAiAssistantSync
+            aiRuntime = nextAiRuntime
             supportsNotifyMode = nextNotifyMode
             supportsNotificationSync = nextNotificationSync
             supportsHistorySyncProgress = nextHistorySyncProgress
@@ -677,6 +723,8 @@ class BridgeClient(
                 callbacks.onStickerSyncCapabilityChanged(nextStickerSync)
                 callbacks.onDraftSyncCapabilityChanged(nextDraftSync)
                 callbacks.onScheduledMessagesCapabilityChanged(nextScheduledMessages)
+                callbacks.onAiAssistantSyncCapabilityChanged(nextAiAssistantSync)
+                callbacks.onAiRuntimeCapabilityChanged(nextAiRuntime)
                 callbacks.onNotificationCapabilitiesChanged(nextNotifyMode, nextNotificationSync)
                 callbacks.onHistorySyncCapabilityChanged(nextHistorySyncProgress)
                 callbacks.onVoiceCallCapabilityChanged(nextVoiceCall)
@@ -996,6 +1044,70 @@ class BridgeClient(
             dispatchInbound(s, gen) {
                 ScheduledMessageCodec.parseUpdateEvent(obj)?.let { event ->
                     callbacks.onScheduledMessagesUpdated(event)
+                }
+            }
+        }
+
+        s.on("aiAssistantUpdated") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                AiAssistantCodec.decodeSyncEvent(obj)?.let { event ->
+                    callbacks.onAiAssistantSyncUpdated(event)
+                }
+            }
+        }
+
+        s.on("aiConfigUpdated") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                callbacks.onAiConfigUpdated(AiConfigCodec.decode(obj))
+            }
+        }
+
+        s.on("aiAssistantRuntimeState") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                callbacks.onAiAssistantRuntimeStateUpdated(parseAiRuntimeState(obj))
+            }
+        }
+
+        s.on("aiAssistantNotification") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                callbacks.onAiAssistantNotificationReceived(
+                    AiAssistantRuntimeNotification(
+                        assistantId = obj.optString("assistantId", "primary"),
+                        roomId = obj.optLong("roomId", 900_000_000_000_001L),
+                        messageId = obj.optString("messageId", ""),
+                        title = obj.optString("title", "Hikaria 助手"),
+                        preview = obj.optString("preview", ""),
+                        briefingTaskId = obj.optString("briefingTaskId", ""),
+                        createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                    ),
+                )
+            }
+        }
+
+        s.on("aiSummaryUpdated") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                parseAiServerSummaryState(obj)?.let { st ->
+                    callbacks.onAiSummaryStateUpdated(st)
+                }
+            }
+        }
+
+        s.on("aiSearchProgress") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                parseAiServerSearchProgress(obj)?.let { prog ->
+                    callbacks.onAiSearchProgressUpdated(prog)
                 }
             }
         }
@@ -3795,6 +3907,728 @@ class BridgeClient(
             return Result.failure(IllegalStateException(err))
         }
         return Result.success(obj.optLong("updatedAt", System.currentTimeMillis()))
+    }
+
+    suspend fun fetchAiAssistantSnapshot(): Result<AiAssistantSyncSnapshot> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiAssistantSync) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 助手同步"))
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantGetSnapshot",
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取 AI 助手同步数据超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "拉取 AI 助手同步数据失败")))
+        }
+        return Result.success(AiAssistantCodec.decodeSnapshot(obj))
+    }
+
+    suspend fun upsertAiAssistantProfile(profile: AiAssistantProfile): Result<AiAssistantProfile> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiAssistantSync) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 助手同步"))
+        val payload = AiAssistantCodec.encodeProfile(profile)
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantUpsertProfile",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("同步 AI 助手人设超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "同步 AI 助手人设失败")))
+        }
+        val returned = AiAssistantCodec.decodeProfile(obj.optJSONObject("profile")) ?: profile
+        return Result.success(returned)
+    }
+
+    suspend fun upsertAiAssistantMessage(message: AiAssistantMessage): Result<AiAssistantMessage> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiAssistantSync) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 助手同步"))
+        val payload = AiAssistantCodec.encodeMessage(message)
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantUpsertMessage",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("同步 AI 助手消息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "同步 AI 助手消息失败")))
+        }
+        val returned = AiAssistantCodec.decodeMessage(obj.optJSONObject("message")) ?: message
+        return Result.success(returned)
+    }
+
+    suspend fun deleteAiAssistantMessages(
+        assistantId: String,
+        messageIds: List<String> = emptyList(),
+        clearAll: Boolean = false,
+    ): Result<Int> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiAssistantSync) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 助手同步"))
+        val payload = JSONObject().apply {
+            put("assistantId", assistantId)
+            put("clearAll", clearAll)
+            put("messageIds", JSONArray().apply { messageIds.forEach { put(it) } })
+        }
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantDeleteMessages",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("删除云端 AI 助手消息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "删除云端 AI 助手消息失败")))
+        }
+        return Result.success(obj.optInt("deletedCount", 0))
+    }
+
+    suspend fun upsertAiBriefingTask(task: AiBriefingTask): Result<AiBriefingTask> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiAssistantSync) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 助手同步"))
+        val payload = AiAssistantCodec.encodeBriefingTask(task)
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantUpsertBriefingTask",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("同步定时简报配置超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "同步定时简报配置失败")))
+        }
+        return Result.success(AiAssistantCodec.decodeBriefingTask(obj.optJSONObject("task")) ?: task)
+    }
+
+    suspend fun deleteAiBriefingTask(taskId: String): Result<Boolean> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiAssistantSync) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 助手同步"))
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantDeleteBriefingTask",
+                    taskId,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("删除定时简报超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "删除定时简报失败")))
+        }
+        return Result.success(obj.optBoolean("removed", false))
+    }
+
+    suspend fun claimAiBriefingRun(
+        taskId: String,
+        slotKey: String,
+        deviceId: String,
+        leaseMs: Long = 10 * 60_000L,
+    ): Result<AiBriefingClaimResult> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiAssistantSync) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 助手同步"))
+        val payload = JSONObject().apply {
+            put("taskId", taskId)
+            put("slotKey", slotKey)
+            put("deviceId", deviceId)
+            put("leaseMs", leaseMs)
+        }
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantClaimBriefingRun",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("申请简报执行锁超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "申请简报执行锁失败")))
+        }
+        return Result.success(
+            AiBriefingClaimResult(
+                granted = obj.optBoolean("granted", false),
+                ownerDeviceId = obj.optString("ownerDeviceId", ""),
+                completed = obj.optBoolean("completed", false),
+            ),
+        )
+    }
+
+    suspend fun finishAiBriefingRun(
+        taskId: String,
+        slotKey: String,
+        deviceId: String,
+        status: String,
+        coveredUntilMs: Long = 0L,
+        error: String = "",
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiAssistantSync) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持 AI 助手同步"))
+        val payload = JSONObject().apply {
+            put("taskId", taskId)
+            put("slotKey", slotKey)
+            put("deviceId", deviceId)
+            put("status", status)
+            put("coveredUntilMs", coveredUntilMs)
+            put("error", error)
+        }
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantFinishBriefingRun",
+                    payload,
+                    Ack { ackArgs ->
+                        if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                    },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("上报简报执行状态超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "上报简报执行状态失败")))
+        }
+        return Result.success(Unit)
+    }
+
+    // =========================================================================
+    // Bifröst 服务端 AI 运行时 RPC（BYOK 配置 / 助手 Agent / 简报 / 房间总结 / 模糊检索）
+    // =========================================================================
+
+    suspend fun fetchBridgeAiConfig(): Result<AiConfig> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val obj = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiConfigGet",
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取服务端 AI 配置超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "拉取服务端 AI 配置失败")))
+        }
+        return Result.success(AiConfigCodec.decode(obj.optJSONObject("config")))
+    }
+
+    suspend fun saveBridgeAiConfig(config: AiConfig): Result<AiConfig> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val payload = AiConfigCodec.encode(config)
+        val obj = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiConfigSave",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("保存服务端 AI 配置超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "保存服务端 AI 配置失败")))
+        }
+        return Result.success(AiConfigCodec.decode(obj.optJSONObject("config")))
+    }
+
+    suspend fun testBridgeAiModelConfig(modelConfig: AiModelConfig): AiConnectionTestResult {
+        val s = socket?.takeIf { it.connected() }
+            ?: return AiConnectionTestResult(ok = false, latencyMs = 0L, message = "Bifröst 未连接")
+        if (!aiRuntime) {
+            return AiConnectionTestResult(ok = false, latencyMs = 0L, message = "当前 Bifröst 暂不支持服务端 AI 运行时")
+        }
+        val payload = AiConfigCodec.encodeModelConfig(modelConfig)
+        val obj = withTimeoutOrNull(35_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiConfigTest",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return AiConnectionTestResult(ok = false, latencyMs = 0L, message = "Bifröst 连通性测试超时")
+        return AiConnectionTestResult(
+            ok = obj.optBoolean("ok", false),
+            latencyMs = obj.optLong("latencyMs", 0L),
+            message = obj.optString("message", if (obj.optBoolean("ok", false)) "连接正常" else "连接失败"),
+            replyPreview = obj.optString("replyPreview", ""),
+        )
+    }
+
+    suspend fun fetchBridgeAiModels(modelConfig: AiModelConfig): Result<List<String>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val payload = AiConfigCodec.encodeModelConfig(modelConfig)
+        val obj = withTimeoutOrNull(30_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiConfigFetchModels",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取模型列表超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "获取模型列表失败")))
+        }
+        val arr = obj.optJSONArray("models")
+        val list = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val m = arr.optString(i, "").trim()
+                    if (m.isNotEmpty()) add(m)
+                }
+            }
+        }
+        return Result.success(list)
+    }
+
+    suspend fun fetchAiAssistantRuntimeState(): Result<AiAssistantRuntimeStateSnapshot> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantRuntimeGetState",
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("获取 AI 运行状态超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "获取 AI 运行状态失败")))
+        }
+        return Result.success(parseAiRuntimeState(obj.optJSONObject("state") ?: JSONObject()))
+    }
+
+    suspend fun sendAiAssistantRuntimeMessage(
+        text: String,
+        images: List<AiChatImageAttachment> = emptyList(),
+    ): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val payload = JSONObject().apply {
+            put("text", text)
+            if (images.isNotEmpty()) {
+                put(
+                    "images",
+                    JSONArray().apply {
+                        images.take(4).forEach { img ->
+                            put(
+                                JSONObject().apply {
+                                    put("label", img.label)
+                                    put("mimeType", img.mimeType)
+                                    put("base64Data", img.base64Data)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+        val obj = withTimeoutOrNull(15_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantSend",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("发送 AI 消息超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "发送 AI 消息失败")))
+        }
+        return Result.success(obj.optString("id", ""))
+    }
+
+    suspend fun regenerateAiAssistantRuntimeReply(messageId: String): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantRegenerate",
+                    JSONObject().put("messageId", messageId),
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("请求重新生成超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "重新生成失败")))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun stopAiAssistantRuntimeGeneration(): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val obj = withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantStop",
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("停止生成超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "停止生成失败")))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun performAiAssistantQueueAction(action: String, id: String = ""): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val payload = JSONObject().put("action", action).apply {
+            if (id.isNotBlank()) put("id", id)
+        }
+        val obj = withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantQueueAction",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("操作待发送队列超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "操作队列失败")))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun triggerAiBriefingOnBridge(taskId: String, replaceMessageId: String? = null): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val payload = JSONObject().put("taskId", taskId).apply {
+            if (!replaceMessageId.isNullOrBlank()) put("replaceMessageId", replaceMessageId)
+        }
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiAssistantTriggerBriefing",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("触发服务端简报超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "触发简报失败")))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun fetchBridgeAiSummaryStates(): Result<List<AiSummaryRoomState>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiSummaryGetStates",
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取服务端总结状态超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "拉取总结状态失败")))
+        }
+        val arr = obj.optJSONArray("states")
+        val list = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    parseAiServerSummaryState(arr.optJSONObject(i))?.let(::add)
+                }
+            }
+        }
+        return Result.success(list)
+    }
+
+    suspend fun startAiSummaryOnBridge(
+        roomId: Long,
+        roomName: String,
+        range: AiSummaryRange,
+        detailLevel: AiSummaryDetailLevel,
+        includeImages: Boolean,
+        focusHint: String,
+        customStartMs: Long?,
+        customEndMs: Long?,
+        customStartText: String,
+        customEndText: String,
+    ): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val payload = JSONObject().apply {
+            put("roomId", roomId)
+            put("roomName", roomName)
+            put("range", range.name)
+            put("detailLevel", if (detailLevel == AiSummaryDetailLevel.DETAILED) "detailed" else "concise")
+            put("includeImages", includeImages)
+            put("focusHint", focusHint)
+            if (customStartMs != null) put("customStartMs", customStartMs)
+            if (customEndMs != null) put("customEndMs", customEndMs)
+            put("customStartText", customStartText)
+            put("customEndText", customEndText)
+        }
+        val obj = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiSummaryStart",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("启动服务端消息总结超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "启动消息总结失败")))
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun stopAiSummaryOnBridge(roomId: Long): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiSummaryStop",
+                    roomId,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    suspend fun runAiSearchOnBridge(
+        searchId: String,
+        query: String,
+        targetRoomIds: List<Long>,
+    ): Result<AiServerSearchProgress> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val payload = JSONObject().apply {
+            put("searchId", searchId)
+            put("query", query)
+            put("targetRoomIds", JSONArray().apply { targetRoomIds.forEach { put(it) } })
+        }
+        val obj = withTimeoutOrNull(90_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiSearchRun",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("Bifröst AI 检索超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "AI 检索失败")))
+        }
+        val resObj = obj.optJSONObject("result") ?: JSONObject()
+        resObj.put("searchId", searchId)
+        resObj.put("query", query)
+        resObj.put("phase", "COMPLETED")
+        return Result.success(
+            parseAiServerSearchProgress(resObj)
+                ?: AiServerSearchProgress(searchId = searchId, query = query, phase = AiChatSearchPhase.COMPLETED),
+        )
+    }
+
+    fun stopAiSearchOnBridge(searchId: String) {
+        val s = socket?.takeIf { it.connected() } ?: return
+        if (!aiRuntime) return
+        s.emit("aiSearchStop", searchId)
+    }
+
+    private fun parseAiRuntimeState(obj: JSONObject): AiAssistantRuntimeStateSnapshot {
+        fun parseFollowUps(arr: JSONArray?): List<AiPendingFollowUp> {
+            if (arr == null || arr.length() == 0) return emptyList()
+            return buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val id = item.optString("id", "").trim()
+                    if (id.isEmpty()) continue
+                    val text = item.optString("text", "")
+                    val imgCount = item.optInt("imageCount", 0)
+                    val display = text.ifBlank { if (imgCount > 0) "[$imgCount 张图片]" else "" }
+                    add(
+                        AiPendingFollowUp(
+                            id = id,
+                            text = display,
+                            createdAt = item.optLong("createdAt", System.currentTimeMillis()),
+                        ),
+                    )
+                }
+            }
+        }
+        val runningIds = LinkedHashSet<String>()
+        obj.optJSONArray("runningBriefingTaskIds")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i, "").trim()
+                if (id.isNotEmpty()) runningIds.add(id)
+            }
+        }
+        val progressMap = LinkedHashMap<String, String>()
+        obj.optJSONObject("briefingProgressByTaskId")?.let { pObj ->
+            val keys = pObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                progressMap[k] = pObj.optString(k, "")
+            }
+        }
+        val rawStreamId = if (obj.isNull("streamingMessageId")) "" else obj.optString("streamingMessageId", "").trim()
+        return AiAssistantRuntimeStateSnapshot(
+            assistantId = obj.optString("assistantId", "primary"),
+            generating = obj.optBoolean("generating", false),
+            streamingMessageId = rawStreamId.ifEmpty { null },
+            streamingContent = obj.optString("streamingContent", ""),
+            streamingModelLabel = obj.optString("streamingModelLabel", ""),
+            streamingCreatedAt = obj.optLong("streamingCreatedAt", 0L),
+            statusHint = obj.optString("statusHint", ""),
+            toolTraces = AiAssistantCodec.decodeToolTraces(obj.optJSONArray("toolTraces")),
+            queuedMessages = parseFollowUps(obj.optJSONArray("queuedMessages")),
+            pendingSteerMessages = parseFollowUps(obj.optJSONArray("pendingSteerMessages")),
+            runningBriefingTaskIds = runningIds,
+            briefingProgressByTaskId = progressMap,
+        )
+    }
+
+    private fun parseAiServerSummaryState(obj: JSONObject?): AiSummaryRoomState? {
+        if (obj == null) return null
+        val roomId = obj.optLong("roomId", 0L)
+        if (roomId == 0L) return null
+        val range = runCatching { AiSummaryRange.valueOf(obj.optString("range", "LAST_24_HOURS")) }
+            .getOrDefault(AiSummaryRange.LAST_24_HOURS)
+        val detail = if (obj.optString("detailLevel", "concise").equals("detailed", ignoreCase = true)) {
+            AiSummaryDetailLevel.DETAILED
+        } else {
+            AiSummaryDetailLevel.CONCISE
+        }
+        val phase = runCatching { AiSummaryTaskPhase.valueOf(obj.optString("phase", "IDLE")) }
+            .getOrDefault(AiSummaryTaskPhase.IDLE)
+        val refMap = LinkedHashMap<Int, AiSummaryMessageRef>()
+        obj.optJSONArray("refs")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                val idx = r.optInt("index", 0)
+                val mid = r.optString("messageId", "").trim()
+                if (idx <= 0 || mid.isEmpty()) continue
+                refMap[idx] = AiSummaryMessageRef(
+                    index = idx,
+                    messageId = mid,
+                    senderName = r.optString("senderName", ""),
+                    timeText = r.optString("timeText", ""),
+                    snippet = r.optString("snippet", ""),
+                    timeMs = r.optLong("timeMs", 0L),
+                )
+            }
+        }
+        val errRaw = if (obj.isNull("errorMessage")) null else obj.optString("errorMessage", "").takeIf { it.isNotBlank() }
+        return AiSummaryRoomState(
+            roomId = roomId,
+            roomName = obj.optString("roomName", ""),
+            range = range,
+            detailLevel = detail,
+            includeImages = obj.optBoolean("includeImages", false),
+            focusHint = obj.optString("focusHint", ""),
+            customStartText = obj.optString("customStartText", ""),
+            customEndText = obj.optString("customEndText", ""),
+            modelName = obj.optString("modelName", ""),
+            phase = phase,
+            statusDetail = obj.optString("statusDetail", ""),
+            rawMarkdown = obj.optString("rawMarkdown", ""),
+            refByIndex = refMap,
+            messageCount = obj.optInt("messageCount", refMap.size),
+            attachedImageCount = obj.optInt("attachedImageCount", 0),
+            timeSpanLabel = obj.optString("timeSpanLabel", ""),
+            errorMessage = errRaw,
+            updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+        )
+    }
+
+    private fun parseAiServerSearchProgress(obj: JSONObject?): AiServerSearchProgress? {
+        if (obj == null) return null
+        val searchId = obj.optString("searchId", "").trim()
+        if (searchId.isEmpty()) return null
+        val phase = runCatching { AiChatSearchPhase.valueOf(obj.optString("phase", "PLANNING")) }
+            .getOrDefault(AiChatSearchPhase.PLANNING)
+        val keywords = buildList {
+            obj.optJSONArray("keywords")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val kw = arr.optString(i, "").trim()
+                    if (kw.isNotEmpty()) add(kw)
+                }
+            }
+        }
+        val matches = buildList {
+            obj.optJSONArray("matches")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val rid = m.optLong("roomId", 0L)
+                    val mid = m.optString("messageId", "").trim()
+                    if (rid == 0L || mid.isEmpty()) continue
+                    val score = m.optInt("relevance", 80)
+                    val rel = when {
+                        score >= 85 -> AiSearchRelevance.HIGH
+                        score >= 60 -> AiSearchRelevance.MEDIUM
+                        else -> AiSearchRelevance.LOW
+                    }
+                    val snippet = m.optString("snippet", "")
+                    val reason = m.optString("reason", "")
+                    add(
+                        AiSearchMatchItem(
+                            roomId = rid,
+                            roomName = m.optString("roomName", ""),
+                            isGroup = m.optBoolean("isGroup", rid < 0L),
+                            messageId = mid,
+                            senderName = m.optString("senderName", ""),
+                            timeMs = m.optLong("timeMs", 0L),
+                            timeText = m.optString("timeText", ""),
+                            title = reason.ifBlank { snippet.take(32) },
+                            reason = reason,
+                            quote = snippet,
+                            relevance = rel,
+                        ),
+                    )
+                }
+            }
+        }
+        val errRaw = if (obj.isNull("errorMessage")) null else obj.optString("errorMessage", "").takeIf { it.isNotBlank() }
+        return AiServerSearchProgress(
+            searchId = searchId,
+            query = obj.optString("query", ""),
+            phase = phase,
+            statusDetail = obj.optString("statusDetail", ""),
+            intent = obj.optString("intent", ""),
+            keywords = keywords,
+            candidateClusterCount = obj.optInt("candidateClusterCount", 0),
+            totalHitCount = obj.optInt("totalHitCount", 0),
+            searchSourceLabel = obj.optString("searchSourceLabel", "Bifröst 全文索引"),
+            summary = obj.optString("summary", ""),
+            matches = matches,
+            errorMessage = errRaw,
+        )
     }
 
     suspend fun fetchScheduledMessages(roomId: Long? = null): Result<ScheduledMessagesSnapshot> {

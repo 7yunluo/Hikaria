@@ -46,6 +46,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,6 +85,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.graphics.graphicsLayer
 import im.yunluo7.hikaria.ui.animation.MessageEnterTransitionController
@@ -182,6 +184,10 @@ import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliFontFamily
+import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.ui.components.AiAssistantBubbleFooter
+import im.yunluo7.hikaria.ui.components.AiAssistantBubbleHeader
+import im.yunluo7.hikaria.ui.components.LocalAiAssistantMessageBridge
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.LocalShowMessageSeconds
 import im.yunluo7.hikaria.ui.theme.OtherBubbleChoice
@@ -1451,16 +1457,26 @@ fun DesktopMessageRow(
             )
         }
 
+        val aiBridgeRow = LocalAiAssistantMessageBridge.current
+        val aiMsgRow = aiBridgeRow?.messageById?.invoke(message.id)
+        var aiFooterHeightPx by remember(message.id) { mutableIntStateOf(0) }
+        val aiFooterBottomPaddingDp = with(LocalDensity.current) { aiFooterHeightPx.toDp() }
+
         if (!message.isSelf && showLeftAvatarSlot) {
             if (showLeftAvatar) {
                 val incomingAvatarId = message.senderId.takeIf { it > 0L } ?: message.roomId.takeIf { it > 0L } ?: 0L
+                val isAiAvatar = AiAssistantIds.isAiAssistantRoom(incomingAvatarId)
                 ContextMenuArea(
                     items = {
-                        buildAvatarMenuItems(
-                            avatarId = incomingAvatarId,
-                            avatarName = resolvedSenderName,
-                            isSelfAvatar = false,
-                        )
+                        if (isAiAvatar) {
+                            emptyList()
+                        } else {
+                            buildAvatarMenuItems(
+                                avatarId = incomingAvatarId,
+                                avatarName = resolvedSenderName,
+                                isSelfAvatar = false,
+                            )
+                        }
                     },
                 ) {
                     ChatAvatar(
@@ -1471,7 +1487,7 @@ fun DesktopMessageRow(
                         onClick = {
                             if (selectionMode) {
                                 onToggleSelect()
-                            } else if (incomingAvatarId > 0L && message.title != "匿名") {
+                            } else if (!isAiAvatar && incomingAvatarId > 0L && message.title != "匿名") {
                                 onOpenUserProfile(
                                     UserProfileTarget(
                                         userId = incomingAvatarId,
@@ -1483,7 +1499,7 @@ fun DesktopMessageRow(
                                 )
                             }
                         },
-                        onDoubleClick = if (selectionMode) {
+                        onDoubleClick = if (selectionMode || isAiAvatar) {
                             null
                         } else {
                             {
@@ -1492,7 +1508,9 @@ fun DesktopMessageRow(
                                 }
                             }
                         },
-                        modifier = Modifier.onPlaced { coordsHolder.avatarCoords = it },
+                        modifier = Modifier
+                            .padding(bottom = aiFooterBottomPaddingDp)
+                            .onPlaced { coordsHolder.avatarCoords = it },
                     )
                 }
             } else {
@@ -1712,6 +1730,24 @@ fun DesktopMessageRow(
                         }
                     }
                 }
+            }
+
+            if (aiBridgeRow != null && aiMsgRow != null && !selectionMode) {
+                AiAssistantBubbleFooter(
+                    aiMsg = aiMsgRow,
+                    isDark = aiBridgeRow.isDark,
+                    onJumpToRef = aiBridgeRow.onJumpToRef,
+                    onRegenerate = aiBridgeRow.onRegenerate,
+                    onCopyMarkdown = aiBridgeRow.onCopyMarkdown,
+                    onDeleteMessage = aiBridgeRow.onDeleteMessage,
+                    modifier = Modifier
+                        .onSizeChanged { sz ->
+                            if (sz.height != aiFooterHeightPx) aiFooterHeightPx = sz.height
+                        }
+                        .padding(start = belowBubbleStart, end = belowBubbleEnd, top = 5.dp),
+                )
+            } else if (aiFooterHeightPx != 0) {
+                aiFooterHeightPx = 0
             }
 
             if (message.reactions.isNotEmpty()) {
@@ -2899,9 +2935,19 @@ private fun DesktopMessageVisualContent(
                         },
                     )
                 } else {
-                    val hasBodyContent = attachmentsSlot != null || showTextBody
+                    val aiBridge = LocalAiAssistantMessageBridge.current
+                    val aiMsg = aiBridge?.messageById?.invoke(message.id)
+                    val hasBodyContent = attachmentsSlot != null || showTextBody || aiMsg != null
                     val bodySlot: (@Composable () -> Unit)? = if (hasBodyContent) {
                         {
+                            if (aiBridge != null && aiMsg != null) {
+                                AiAssistantBubbleHeader(
+                                    aiMsg = aiMsg,
+                                    statusHint = aiBridge.statusHint,
+                                    isDark = aiBridge.isDark,
+                                )
+                            }
+
                             attachmentsSlot?.invoke()
 
                             if (showTextBody) {

@@ -8,6 +8,9 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import im.yunluo7.hikaria.ai.AiAssistantCodec
+import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.ai.AiAssistantSyncSnapshot
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.LastMessage
@@ -935,7 +938,7 @@ class LocalCacheStore(
     }.getOrDefault(CachedSnapshot())
 
     fun saveRooms(rooms: List<Room>) {
-        saveKv(KEY_ROOMS, LocalCacheCodec.encodeRooms(rooms))
+        saveKv(KEY_ROOMS, LocalCacheCodec.encodeRooms(rooms.filterNot { AiAssistantIds.isAiAssistantRoom(it.roomId) }))
     }
 
     fun saveChatGroups(groups: List<ChatGroup>) {
@@ -1931,7 +1934,7 @@ class LocalCacheStore(
         runCatching {
             val kvEntries = LinkedHashMap<String, String>(3)
             if (!rooms.isNullOrEmpty()) {
-                kvEntries[KEY_ROOMS] = LocalCacheCodec.encodeRooms(rooms)
+                kvEntries[KEY_ROOMS] = LocalCacheCodec.encodeRooms(rooms.filterNot { AiAssistantIds.isAiAssistantRoom(it.roomId) })
             }
             if (draftRecords != null) {
                 kvEntries[KEY_DRAFT_RECORDS] = ChatDraftCodec.encodeLocalRecords(draftRecords)
@@ -1977,6 +1980,24 @@ class LocalCacheStore(
         }
     }
 
+    fun loadAiAssistantSnapshot(): AiAssistantSyncSnapshot? = runCatching {
+        readableDatabase.rawQuery(
+            "SELECT v FROM kv_cache WHERE k = ? LIMIT 1",
+            arrayOf(KEY_AI_ASSISTANT_SNAPSHOT),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                val raw = cursor.getString(0)
+                if (!raw.isNullOrBlank()) AiAssistantCodec.decodeSnapshot(JSONObject(raw)) else null
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+
+    fun saveAiAssistantSnapshot(snapshot: AiAssistantSyncSnapshot) {
+        saveKv(KEY_AI_ASSISTANT_SNAPSHOT, AiAssistantCodec.encodeSnapshot(snapshot).toString())
+    }
+
     private fun saveKv(key: String, value: String) {
         runCatching {
             val values = ContentValues(3).apply {
@@ -1999,6 +2020,7 @@ class LocalCacheStore(
         private const val KEY_DRAFTS = "drafts"
         private const val KEY_DRAFT_RECORDS = "draft_records"
         private const val KEY_ROAMING_STAMPS = "roaming_stamps"
+        private const val KEY_AI_ASSISTANT_SNAPSHOT = "ai_assistant_snapshot"
         private const val INITIAL_HYDRATE_ROOMS = 20
         private const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 40
     }
