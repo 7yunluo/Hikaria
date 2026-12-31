@@ -279,7 +279,7 @@ fun AiMessageSummaryDialog(
                     color = MiuixTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = "Hikaria 不内置任何 AI 服务。请先前往「设置 → 更多功能 → AI 配置」填写自有 API 地址与模型名称（支持 OpenAI 兼容、Anthropic、Gemini 及本地 Ollama）。",
+                    text = "Hikaria 不内置任何 AI 服务。请先前往「设置 → AI」填写自有 API 地址与模型名称（支持 OpenAI 兼容、Anthropic、Gemini 及本地 Ollama）。",
                     fontSize = 13.sp,
                     lineHeight = 19.sp,
                     color = MiuixTheme.colorScheme.onBackgroundVariant,

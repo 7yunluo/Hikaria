@@ -370,7 +370,7 @@ fun MainScreen(store: AppStore) {
         }
     }
     val onOpenAiSettings = remember(onOpenSettingsDestination) {
-        { onOpenSettingsDestination(SettingsDestination.Features) }
+        { onOpenSettingsDestination(SettingsDestination.Ai) }
     }
     val onOpenAiAssistant = remember(store, clearInputFocus, settingsBackStack) {
         {
@@ -1281,6 +1281,11 @@ fun MainScreen(store: AppStore) {
                             onBack = popSettingsPage,
                         )
                         SettingsDestination.Features -> FeatureSettingsScreen(
+                            store = store,
+                            insets = stableSystemInsets,
+                            onBack = popSettingsPage,
+                        )
+                        SettingsDestination.Ai -> AiSettingsScreen(
                             store = store,
                             insets = stableSystemInsets,
                             onBack = popSettingsPage,

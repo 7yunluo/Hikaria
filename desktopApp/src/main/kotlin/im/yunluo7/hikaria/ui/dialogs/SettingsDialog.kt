@@ -64,9 +64,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.ai.AiApiFormat
+import im.yunluo7.hikaria.ai.AiAssistantDisplayStyle
 import im.yunluo7.hikaria.ai.AiConfig
 import im.yunluo7.hikaria.ai.AiConnectionTestResult
 import im.yunluo7.hikaria.ai.AiEndpointPolicy
+import im.yunluo7.hikaria.ai.AiFollowUpMode
 import im.yunluo7.hikaria.ai.AiModelConfig
 import im.yunluo7.hikaria.ai.AiModelProfile
 import im.yunluo7.hikaria.ai.AiModelSlot
@@ -124,6 +126,7 @@ import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
 import im.yunluo7.hikaria.protocol.Ed25519Auth
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
+import im.yunluo7.hikaria.ui.components.AiSparkleIcon
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
@@ -207,6 +210,7 @@ import kotlin.math.roundToInt
 
 const val SETTINGS_TAB_ACCOUNTS = 1
 const val SETTINGS_TAB_FEATURES = 5
+const val SETTINGS_TAB_AI = 6
 
 private enum class SettingsCategory(
     val title: String,
@@ -219,6 +223,7 @@ private enum class SettingsCategory(
     APPEARANCE("外观与显示", MiuixIcons.Theme, Color(0xFF8E5AF7)),
     NOTIFICATIONS("通知与声音", MiuixIcons.Tune, Color(0xFFE53935)),
     FEATURES("更多功能", MiuixIcons.Undo, Color(0xFF34A853)),
+    AI("AI", MiuixIcons.Info, Color(0xFF7C3AED)),
     STORAGE("数据与存储", MiuixIcons.File, Color(0xFFFB8C00)),
     ABOUT("关于", MiuixIcons.Info, Color(0xFF607D8B)),
 }
@@ -363,10 +368,14 @@ fun SettingsDialog(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            SettingsCategoryBadge(
-                                icon = category.icon,
-                                color = category.badgeColor,
-                            )
+                            if (category == SettingsCategory.AI) {
+                                SettingsAiCategoryBadge()
+                            } else {
+                                SettingsCategoryBadge(
+                                    icon = category.icon,
+                                    color = category.badgeColor,
+                                )
+                            }
                             Text(
                                 text = category.title,
                                 fontSize = 13.sp,
@@ -425,7 +434,8 @@ fun SettingsDialog(
                         onRestartApplication = onRestartApplication,
                     )
                     SettingsCategory.NOTIFICATIONS -> NotificationSettingsTab(store)
-                    SettingsCategory.FEATURES -> FeatureSettingsTab(
+                    SettingsCategory.FEATURES -> FeatureSettingsTab(store = store)
+                    SettingsCategory.AI -> AiSettingsTab(
                         store = store,
                         onOpenAiAssistant = {
                             onDismiss()
@@ -459,6 +469,30 @@ private fun SettingsCategoryBadge(
             contentDescription = null,
             tint = Color.White,
             modifier = Modifier.size(15.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsAiCategoryBadge() {
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF38BDF8),
+                        Color(0xFF6366F1),
+                        Color(0xFF9333EA),
+                    ),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        AiSparkleIcon(
+            modifier = Modifier.size(15.dp),
+            tint = Color.White,
         )
     }
 }
@@ -3093,15 +3127,9 @@ private fun NotificationSettingsTab(store: AppStore) {
 @Composable
 private fun FeatureSettingsTab(
     store: AppStore,
-    onOpenAiAssistant: () -> Unit = {},
 ) {
     val prefs = store.prefsState
     val liuli = LocalLiuliPalette.current
-
-    AiConfigSettingsSection(
-        store = store,
-        onOpenAiAssistant = onOpenAiAssistant,
-    )
 
     SettingsSectionGroup("消息增强") {
         SettingsSwitchRow(
@@ -3210,16 +3238,168 @@ private fun FeatureSettingsTab(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AiConfigSettingsSection(
+private fun AiSettingsTab(
     store: AppStore,
     onOpenAiAssistant: () -> Unit = {},
+) {
+    val liuli = LocalLiuliPalette.current
+    val assistantProfile = store.aiAssistantProfile
+    val bridgeSyncHint = if (store.isBridgeConnected && store.supportsBridgeAiAssistantSync) {
+        "已通过 Bifröst 与所有设备实时同步"
+    } else {
+        "连接支持同步的 Bifröst 后自动跨端同步"
+    }
+
+    SettingsSectionGroup(
+        title = "内置 AI 助手",
+        hint = if (assistantProfile.enabled) assistantProfile.name else "已关闭",
+    ) {
+        SettingsSwitchRow(
+            title = "启用内置 AI 助手（${assistantProfile.name}）",
+            summary = "全局开关 · 关闭后隐藏左侧快捷入口与助手会话并暂停定时简报（$bridgeSyncHint）",
+            icon = MiuixIcons.Info,
+            checked = assistantProfile.enabled,
+            onCheckedChange = { enabled ->
+                store.setAiAssistantEnabled(enabled)
+            },
+        )
+        if (assistantProfile.enabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "可随时从左侧导航栏的 ✦ 按钮或会话列表直达 AI 助手",
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                SettingsActionBtn("打开 AI 助手") {
+                    onOpenAiAssistant()
+                }
+            }
+            SettingsGroupDivider()
+            SettingsLabelRow("消息显示模式")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AiAssistantDisplayStyle.entries.forEach { style ->
+                    ChoiceChip(style.label, assistantProfile.displayStyle == style) {
+                        store.setAiAssistantDisplayStyle(style)
+                    }
+                }
+            }
+            Text(
+                text = if (assistantProfile.displayStyle == AiAssistantDisplayStyle.FULLSCREEN) {
+                    "全屏显示：无边框通栏 Markdown 排版，适合长文、表格与代码阅读（跨端同步）"
+                } else {
+                    "气泡模式：宽幅扩展聊天气泡并保留右侧头像边界（跨端同步）"
+                },
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+            SettingsGroupDivider()
+            SettingsLabelRow("生成中发送消息")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AiFollowUpMode.entries.forEach { mode ->
+                    ChoiceChip(mode.label, assistantProfile.followUpMode == mode) {
+                        store.setAiAssistantFollowUpMode(mode)
+                    }
+                }
+            }
+            Text(
+                text = if (assistantProfile.followUpMode == AiFollowUpMode.QUEUE) {
+                    "当前回复或工具完成后按序发送，不打断进行中的任务"
+                } else {
+                    "工具执行中自动注入引导；输出正文时立即插话改向"
+                },
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+        }
+    }
+
+    AiConfigSettingsSection(store = store)
+
+    if (assistantProfile.enabled) {
+        SettingsSectionGroup(
+            title = "助手工具权限",
+            hint = "跨端同步",
+        ) {
+            SettingsSwitchRow(
+                title = "查看会话列表",
+                summary = "允许 AI 助手检索你的好友与群聊名称以定位目标会话",
+                icon = MiuixIcons.Messages,
+                checked = assistantProfile.allowListChatsTool,
+                onCheckedChange = { checked ->
+                    store.updateAiAssistantProfile { it.copy(allowListChatsTool = checked) }
+                },
+            )
+            SettingsGroupDivider()
+            SettingsSwitchRow(
+                title = "读取聊天记录原文",
+                summary = "允许 AI 助手在回答问题时读取指定会话的近期消息上下文",
+                icon = MiuixIcons.File,
+                checked = assistantProfile.allowReadMessagesTool,
+                onCheckedChange = { checked ->
+                    store.updateAiAssistantProfile { it.copy(allowReadMessagesTool = checked) }
+                },
+            )
+            SettingsGroupDivider()
+            SettingsSwitchRow(
+                title = "调用消息总结引擎",
+                summary = "允许 AI 助手直接总结指定群聊/私聊或生成定时早晚报",
+                icon = MiuixIcons.Tune,
+                checked = assistantProfile.allowSummarizeTool,
+                onCheckedChange = { checked ->
+                    store.updateAiAssistantProfile { it.copy(allowSummarizeTool = checked) }
+                },
+            )
+            SettingsGroupDivider()
+            SettingsSwitchRow(
+                title = "调用 AI 模糊检索",
+                summary = "允许 AI 助手跨会话检索历史聊天记录并返回消息跳转链接",
+                icon = MiuixIcons.Info,
+                checked = assistantProfile.allowSearchHistoryTool,
+                onCheckedChange = { checked ->
+                    store.updateAiAssistantProfile { it.copy(allowSearchHistoryTool = checked) }
+                },
+            )
+            SettingsGroupDivider()
+            SettingsSwitchRow(
+                title = "工作区文件读写",
+                summary = "允许 AI 助手在隔离云端沙箱工作区内读取、整理、修改与打包文件",
+                icon = MiuixIcons.CloudFill,
+                checked = assistantProfile.allowWorkspaceFilesTool,
+                onCheckedChange = { checked ->
+                    store.updateAiAssistantProfile { it.copy(allowWorkspaceFilesTool = checked) }
+                },
+            )
+            Text(
+                text = "更多个性化设置（头像、人设提示词、定时早晚报与隐私排除会话）可在 AI 助手窗口右侧面板中配置。",
+                fontSize = 11.sp,
+                color = liuli.onGlassSecondary,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiConfigSettingsSection(
+    store: AppStore,
 ) {
     val liuli = LocalLiuliPalette.current
     val scope = rememberCoroutineScope()
     val savedAiConfig = store.prefsState.aiConfig.sanitized()
     val savedProviders = savedAiConfig.effectiveProviders
     val savedProfiles = savedAiConfig.effectiveProfiles
-    val assistantProfile = store.aiAssistantProfile
 
     var selectedProviderId by remember {
         mutableStateOf(
@@ -3426,40 +3606,6 @@ private fun AiConfigSettingsSection(
             fontSize = 11.sp,
             color = liuli.onGlassSecondary,
         )
-
-        // 内置 AI 助手全局开关（跨端同步 Bifröst）
-        val bridgeSyncHint = if (store.isBridgeConnected && store.supportsBridgeAiAssistantSync) {
-            "已通过 Bifröst 与所有设备实时同步"
-        } else {
-            "连接支持同步的 Bifröst 后自动跨端同步"
-        }
-        SettingsSwitchRow(
-            title = "启用内置 AI 助手（${assistantProfile.name}）",
-            summary = "全局开关 · 关闭后隐藏左侧快捷入口与助手会话并暂停定时简报（$bridgeSyncHint）",
-            icon = MiuixIcons.Info,
-            checked = assistantProfile.enabled,
-            onCheckedChange = { enabled ->
-                store.setAiAssistantEnabled(enabled)
-            },
-        )
-        if (assistantProfile.enabled) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "可随时从左侧导航栏的 ✦ 按钮或会话列表直达 AI 助手",
-                    fontSize = 11.sp,
-                    color = liuli.onGlassSecondary,
-                    modifier = Modifier.weight(1f),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                SettingsActionBtn("打开 AI 助手") {
-                    onOpenAiAssistant()
-                }
-            }
-        }
 
         // 1. 服务提供商选择栏
         SettingsLabelRow("1. 服务提供商（API 地址与密钥）")

@@ -114,7 +114,7 @@ internal fun DesktopAiChatSearchPanel(
                             color = liuli.onGlass,
                         )
                         Text(
-                            text = "AI 模糊检索使用你自己的 API 模型来拆解线索并筛选聊天上下文，请先前往「设置 → 更多功能 → AI 配置」完成配置。",
+                            text = "AI 模糊检索使用你自己的 API 模型来拆解线索并筛选聊天上下文，请先前往「设置 → AI」完成配置。",
                             fontSize = 11.5.sp,
                             lineHeight = 17.sp,
                             color = liuli.onGlassSecondary,

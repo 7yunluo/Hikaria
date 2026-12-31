@@ -198,7 +198,7 @@ import im.yunluo7.hikaria.ui.dialogs.GroupProfileDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupMemberCustomMuteDialog
 import im.yunluo7.hikaria.ui.dialogs.GroupMemberManageDialog
 import im.yunluo7.hikaria.ui.dialogs.SETTINGS_TAB_ACCOUNTS
-import im.yunluo7.hikaria.ui.dialogs.SETTINGS_TAB_FEATURES
+import im.yunluo7.hikaria.ui.dialogs.SETTINGS_TAB_AI
 import im.yunluo7.hikaria.ui.dialogs.SettingsDialog
 import im.yunluo7.hikaria.ui.dialogs.UserProfileDialog
 import androidx.compose.ui.graphics.toArgb
@@ -1994,7 +1994,7 @@ fun main() {
                                 onCloseGroupAssistant = { showGroupAssistant = false },
                                 onOpenSelfProfile = openSelfProfile,
                                 onOpenBridgeConfig = { showSettingsTab = 0 },
-                                onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_FEATURES },
+                                onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_AI },
                                 onOpenGroupManager = { showGroupManager = true },
                                 onSwitchAccount = { switchAccount(it) },
                                 onOpenAddAccount = { showAddAccountDialog = true },
@@ -2069,7 +2069,7 @@ fun main() {
                                         profileTarget = tgt
                                     }
                                 },
-                                onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_FEATURES },
+                                onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_AI },
                                 stickerPanelContent = { onInsertFace, onBackspace, onClose, maxHeightDp, maxWidthDp ->
                                     val stickerRoom = selectedRoom
                                     if (stickerRoom != null) {
@@ -2141,7 +2141,7 @@ fun main() {
                                         mentionSeq += 1
                                         externalMentionRequest = mentionSeq.toLong() to member
                                     },
-                                    onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_FEATURES },
+                                    onOpenAiSettings = { showSettingsTab = SETTINGS_TAB_AI },
                                     isUndecorated = isUndecorated || safeInsets.isFusedTitleBar,
                                     onToggleWindowMaximize = { toggleWindowMaximize() },
                                     onRestoreBeforeDrag = { restoreWindowBeforeDrag() },

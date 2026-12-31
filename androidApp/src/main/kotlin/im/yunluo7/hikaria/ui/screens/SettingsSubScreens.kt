@@ -69,9 +69,11 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.ai.AiApiFormat
+import im.yunluo7.hikaria.ai.AiAssistantDisplayStyle
 import im.yunluo7.hikaria.ai.AiConfig
 import im.yunluo7.hikaria.ai.AiConnectionTestResult
 import im.yunluo7.hikaria.ai.AiEndpointPolicy
+import im.yunluo7.hikaria.ai.AiFollowUpMode
 import im.yunluo7.hikaria.ai.AiModelConfig
 import im.yunluo7.hikaria.ai.AiModelProfile
 import im.yunluo7.hikaria.ai.AiModelSlot
@@ -159,6 +161,7 @@ import top.yukonga.miuix.kmp.icon.extended.Close
 import top.yukonga.miuix.kmp.icon.extended.CloudFill
 import top.yukonga.miuix.kmp.icon.extended.Delete
 import top.yukonga.miuix.kmp.icon.extended.Edit
+import top.yukonga.miuix.kmp.icon.extended.File
 import top.yukonga.miuix.kmp.icon.extended.Image
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Messages
@@ -180,6 +183,7 @@ sealed interface SettingsDestination {
     data object Appearance : SettingsDestination
     data object Notifications : SettingsDestination
     data object Features : SettingsDestination
+    data object Ai : SettingsDestination
     data object Storage : SettingsDestination
     data object KeepAlive : SettingsDestination
     data class ChatWallpaper(val roomId: Long? = null) : SettingsDestination
@@ -2297,7 +2301,6 @@ fun FeatureSettingsScreen(
     store: AppStore,
     insets: WindowInsets,
     onBack: () -> Unit,
-    onOpenAiAssistant: () -> Unit = {},
 ) {
     val prefs = store.prefsState
     var showIgnoredChatsDialog by remember { mutableStateOf(false) }
@@ -2307,13 +2310,6 @@ fun FeatureSettingsScreen(
         insets = insets,
         onBack = onBack,
     ) {
-        item(key = "feature_ai_config") {
-            AndroidAiConfigSection(
-                store = store,
-                onOpenAiAssistant = onOpenAiAssistant,
-            )
-        }
-
         item(key = "feature_enhancements") {
             SectionGroup(title = "消息增强") {
                 GlassSwitchPreference(
@@ -2431,16 +2427,222 @@ fun FeatureSettingsScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+fun AiSettingsScreen(
+    store: AppStore,
+    insets: WindowInsets,
+    onBack: () -> Unit,
+    onOpenAiAssistant: () -> Unit = {},
+) {
+    val assistantProfile = store.aiAssistantProfile
+    val bridgeSyncHint = if (store.isBridgeConnected && store.supportsBridgeAiAssistantSync) {
+        "已通过 Bifröst 实时同步"
+    } else {
+        "连接 Bifröst 后自动跨端同步"
+    }
+
+    SettingsSubPageScaffold(
+        title = "AI",
+        insets = insets,
+        onBack = onBack,
+    ) {
+        item(key = "ai_assistant_section") {
+            SectionGroup(
+                title = "内置 AI 助手",
+                hint = if (assistantProfile.enabled) assistantProfile.name else "已关闭",
+            ) {
+                GlassSwitchPreference(
+                    title = "启用内置 AI 助手（${assistantProfile.name}）",
+                    summary = "全局开关 · 关闭后隐藏快捷入口与助手会话并暂停定时简报（$bridgeSyncHint）",
+                    startAction = { SettingIcon(MiuixIcons.Info) },
+                    checked = assistantProfile.enabled,
+                    onCheckedChange = { enabled ->
+                        store.setAiAssistantEnabled(enabled)
+                    },
+                )
+                if (assistantProfile.enabled) {
+                    GroupDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "开启后会在消息列表显示助手会话，也可以直接从这里打开",
+                                fontSize = 12.sp,
+                                color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            TextButton(
+                                text = "打开助手",
+                                onClick = onOpenAiAssistant,
+                            )
+                        }
+                    }
+                    GroupDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "消息显示模式",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AiAssistantDisplayStyle.entries.forEach { style ->
+                                AndroidAiChip(
+                                    label = style.label,
+                                    selected = assistantProfile.displayStyle == style,
+                                ) {
+                                    store.setAiAssistantDisplayStyle(style)
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (assistantProfile.displayStyle == AiAssistantDisplayStyle.FULLSCREEN) {
+                                "全屏显示：无边框通栏 Markdown 排版，适合长文、表格与代码阅读（跨端同步）"
+                            } else {
+                                "气泡模式：宽幅扩展聊天气泡并保留右侧头像边界（跨端同步）"
+                            },
+                            fontSize = 11.5.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+                    GroupDivider()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "生成中发送消息",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MiuixTheme.colorScheme.onSurface,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            AiFollowUpMode.entries.forEach { mode ->
+                                AndroidAiChip(
+                                    label = mode.label,
+                                    selected = assistantProfile.followUpMode == mode,
+                                ) {
+                                    store.setAiAssistantFollowUpMode(mode)
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (assistantProfile.followUpMode == AiFollowUpMode.QUEUE) {
+                                "当前回复或工具完成后按序发送，不打断进行中的任务"
+                            } else {
+                                "工具执行中自动注入引导；输出正文时立即插话改向"
+                            },
+                            fontSize = 11.5.sp,
+                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        item(key = "ai_provider_config") {
+            AndroidAiConfigSection(store = store)
+        }
+
+        if (assistantProfile.enabled) {
+            item(key = "ai_tool_permissions") {
+                SectionGroup(
+                    title = "助手工具权限",
+                    hint = "跨端同步",
+                ) {
+                    GlassSwitchPreference(
+                        title = "查看会话列表",
+                        summary = "允许 AI 助手检索你的好友与群聊名称以定位目标会话",
+                        startAction = { SettingIcon(MiuixIcons.Messages) },
+                        checked = assistantProfile.allowListChatsTool,
+                        onCheckedChange = { checked ->
+                            store.updateAiAssistantProfile { it.copy(allowListChatsTool = checked) }
+                        },
+                    )
+                    GroupDivider()
+                    GlassSwitchPreference(
+                        title = "读取聊天记录原文",
+                        summary = "允许 AI 助手在回答问题时读取指定会话的近期消息上下文",
+                        startAction = { SettingIcon(MiuixIcons.File) },
+                        checked = assistantProfile.allowReadMessagesTool,
+                        onCheckedChange = { checked ->
+                            store.updateAiAssistantProfile { it.copy(allowReadMessagesTool = checked) }
+                        },
+                    )
+                    GroupDivider()
+                    GlassSwitchPreference(
+                        title = "调用消息总结引擎",
+                        summary = "允许 AI 助手直接总结指定群聊/私聊或生成定时早晚报",
+                        startAction = { SettingIcon(MiuixIcons.Tune) },
+                        checked = assistantProfile.allowSummarizeTool,
+                        onCheckedChange = { checked ->
+                            store.updateAiAssistantProfile { it.copy(allowSummarizeTool = checked) }
+                        },
+                    )
+                    GroupDivider()
+                    GlassSwitchPreference(
+                        title = "调用 AI 模糊检索",
+                        summary = "允许 AI 助手跨会话检索历史聊天记录并返回消息跳转链接",
+                        startAction = { SettingIcon(MiuixIcons.Info) },
+                        checked = assistantProfile.allowSearchHistoryTool,
+                        onCheckedChange = { checked ->
+                            store.updateAiAssistantProfile { it.copy(allowSearchHistoryTool = checked) }
+                        },
+                    )
+                    GroupDivider()
+                    GlassSwitchPreference(
+                        title = "工作区文件读写",
+                        summary = "允许 AI 助手在隔离云端沙箱工作区内读取、整理、修改与打包文件",
+                        startAction = { SettingIcon(MiuixIcons.CloudFill) },
+                        checked = assistantProfile.allowWorkspaceFilesTool,
+                        onCheckedChange = { checked ->
+                            store.updateAiAssistantProfile { it.copy(allowWorkspaceFilesTool = checked) }
+                        },
+                    )
+                    GroupDivider()
+                    Text(
+                        text = "更多个性化设置（头像、人设提示词、定时早晚报与隐私排除会话）可在 AI 助手会话详情中配置。",
+                        fontSize = 11.5.sp,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AndroidAiConfigSection(
     store: AppStore,
-    onOpenAiAssistant: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val savedAiConfig = store.prefsState.aiConfig.sanitized()
     val savedProviders = savedAiConfig.effectiveProviders
     val savedProfiles = savedAiConfig.effectiveProfiles
-    val assistantProfile = store.aiAssistantProfile
 
     var selectedProviderId by remember {
         mutableStateOf(
@@ -2657,56 +2859,6 @@ private fun AndroidAiConfigSection(
                 fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onBackgroundVariant,
             )
-
-            val bridgeSyncHint = if (store.isBridgeConnected && store.supportsBridgeAiAssistantSync) {
-                "已通过 Bifröst 实时同步"
-            } else {
-                "连接 Bifröst 后自动跨端同步"
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "启用内置 AI 助手（${assistantProfile.name}）",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MiuixTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "全局开关 · 关闭后隐藏快捷入口与助手会话并暂停定时简报（$bridgeSyncHint）",
-                        fontSize = 11.5.sp,
-                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                    )
-                }
-                GlassSwitch(
-                    checked = assistantProfile.enabled,
-                    onCheckedChange = { enabled ->
-                        store.setAiAssistantEnabled(enabled)
-                    },
-                )
-            }
-            if (assistantProfile.enabled) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "开启后会在消息列表显示助手会话，也可以直接从这里打开",
-                        fontSize = 11.5.sp,
-                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    TextButton(
-                        text = "打开助手",
-                        onClick = onOpenAiAssistant,
-                    )
-                }
-            }
 
             // 1. 服务提供商选择
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

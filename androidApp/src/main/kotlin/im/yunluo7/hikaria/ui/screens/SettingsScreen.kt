@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -70,6 +71,8 @@ import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.QqOnlineStatus
 import im.yunluo7.hikaria.service.BridgeForegroundService
+import im.yunluo7.hikaria.ai.AiModelSlot
+import im.yunluo7.hikaria.ui.components.AiSparkleIcon
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.GlassSwitchPreference
@@ -220,6 +223,17 @@ fun SettingsScreen(
         if (store.ignoredChats.isNotEmpty()) {
             append(" · ${store.ignoredChats.size} 个忽略会话")
         }
+    }
+    val aiConfigSanitized = prefs.aiConfig.sanitized()
+    val aiConfiguredModels = aiConfigSanitized.effectiveProfiles.count { it.isConfigured }
+    val aiAssistantProfile = store.aiAssistantProfile
+    val aiSummary = buildString {
+        when {
+            aiConfiguredModels > 1 -> append("${aiConfigSanitized.effectiveProviders.size} 个提供商 · $aiConfiguredModels 个模型")
+            aiConfigSanitized.isConfigured -> append(aiConfigSanitized.resolveProfile(AiModelSlot.CHAT)?.displayName ?: "已配置模型")
+            else -> append("未配置接口")
+        }
+        append(if (aiAssistantProfile.enabled) " · 助手已开启" else " · 助手已关闭")
     }
     val keepAliveSummary = if (!prefs.backgroundKeepAlive) {
         "已关闭"
@@ -453,6 +467,13 @@ fun SettingsScreen(
                         )
                     },
                     onClick = { onOpenDestination(SettingsDestination.Features) },
+                )
+                GroupDivider()
+                ArrowPreference(
+                    title = "AI",
+                    summary = aiSummary,
+                    startAction = { SettingsAiCategoryBadge() },
+                    onClick = { onOpenDestination(SettingsDestination.Ai) },
                 )
                 GroupDivider()
                 ArrowPreference(
@@ -719,6 +740,30 @@ private fun SettingsCategoryBadge(
             contentDescription = null,
             tint = Color.White,
             modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsAiCategoryBadge() {
+    Box(
+        modifier = Modifier
+            .size(32.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color(0xFF38BDF8),
+                        Color(0xFF6366F1),
+                        Color(0xFF9333EA),
+                    ),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        AiSparkleIcon(
+            modifier = Modifier.size(18.dp),
+            tint = Color.White,
         )
     }
 }

@@ -14732,7 +14732,7 @@ class AppStore(
         val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.CHAT, profile.preferredModelId)
         val modelConfig = resolvedProfile?.config?.sanitized()
         if (modelConfig == null || !modelConfig.isConfigured) {
-            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+            emitToast("请先前往「设置 → AI」填写 API 信息")
             return null
         }
 
@@ -14824,7 +14824,7 @@ class AppStore(
         val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.CHAT, profile.preferredModelId)
         val modelConfig = resolvedProfile?.config?.sanitized()
         if (modelConfig == null || !modelConfig.isConfigured) {
-            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+            emitToast("请先前往「设置 → AI」填写 API 信息")
             return null
         }
 
@@ -14917,7 +14917,7 @@ class AppStore(
             }
             val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.BRIEFING)
             if (resolvedProfile == null || !resolvedProfile.isConfigured) {
-                emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+                emitToast("请先前往「设置 → AI」填写 API 信息")
                 return
             }
             emitToast("正在重新生成「${task.title}」…")
@@ -14939,7 +14939,7 @@ class AppStore(
         val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.CHAT, profile.preferredModelId)
         val modelConfig = resolvedProfile?.config?.sanitized()
         if (modelConfig == null || !modelConfig.isConfigured) {
-            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+            emitToast("请先前往「设置 → AI」填写 API 信息")
             return
         }
         val historyBeforeUser = currentList.subList(0, userIdx).filter { !it.deleted && !it.isStreaming }
@@ -15141,7 +15141,7 @@ class AppStore(
         }
         val resolvedProfile = prefsState.aiConfig.resolveProfile(AiModelSlot.BRIEFING)
         if (resolvedProfile == null || !resolvedProfile.isConfigured) {
-            emitToast("请先在「设置 → 更多功能 → AI 配置」填写 API 信息")
+            emitToast("请先在「设置 → AI」填写 API 信息")
             return
         }
         if (openAssistant) openAiAssistantRoom()
@@ -15981,7 +15981,7 @@ class AppStore(
                 aiChatSearchState = AiChatSearchState(
                     query = q,
                     phase = AiChatSearchPhase.FAILED,
-                    errorMessage = "尚未配置 AI 接口，请先前往「设置 → 更多功能 → AI 配置」填写 API 信息",
+                    errorMessage = "尚未配置 AI 接口，请先前往「设置 → AI」填写 API 信息",
                 )
             }
             return
@@ -16415,7 +16415,7 @@ class AppStore(
 
         val modelConfig = prefsState.aiConfig.resolveModel(AiModelSlot.SUMMARY).sanitized()
         if (!modelConfig.isConfigured) {
-            emitToast("请先前往「设置 → 更多功能 → AI 配置」填写 API 信息")
+            emitToast("请先前往「设置 → AI」填写 API 信息")
             return
         }
 
