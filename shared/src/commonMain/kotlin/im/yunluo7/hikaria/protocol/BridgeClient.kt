@@ -4784,6 +4784,8 @@ class BridgeClient(
         customEndMs: Long?,
         customStartText: String,
         customEndText: String,
+        unreadCount: Int? = null,
+        unreadAnchorMessageId: String? = null,
     ): Result<Unit> {
         val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
         if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
@@ -4798,6 +4800,8 @@ class BridgeClient(
             if (customEndMs != null) put("customEndMs", customEndMs)
             put("customStartText", customStartText)
             put("customEndText", customEndText)
+            if (unreadCount != null && unreadCount > 0) put("unreadCount", unreadCount)
+            if (!unreadAnchorMessageId.isNullOrBlank()) put("unreadAnchorMessageId", unreadAnchorMessageId.trim())
         }
         val obj = withTimeoutOrNull(12_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->

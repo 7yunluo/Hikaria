@@ -15441,6 +15441,7 @@ class AppStore(
         val cleanCustomEnd = customEndText.trim()
 
         if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            val unreadCtx = if (range == AiSummaryRange.FROM_UNREAD) aiSummaryUnreadContextFor(roomId) else null
             ioScope.launch {
                 bridgeClient.startAiSummaryOnBridge(
                     roomId = roomId,
@@ -15453,6 +15454,8 @@ class AppStore(
                     customEndMs = customWindow?.endEpochMs,
                     customStartText = cleanCustomStart,
                     customEndText = cleanCustomEnd,
+                    unreadCount = unreadCtx?.unreadCount,
+                    unreadAnchorMessageId = unreadCtx?.anchorMessageId,
                 ).onFailure { err ->
                     onMain { emitLocalToast(err.message ?: "启动服务端消息总结失败") }
                 }
