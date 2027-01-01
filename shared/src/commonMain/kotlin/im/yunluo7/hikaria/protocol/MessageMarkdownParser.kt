@@ -11,6 +11,22 @@ import java.net.URI
 import java.net.URLDecoder
 
 @Immutable
+enum class MarkdownAlertKind(val displayLabel: String) {
+    NOTE("Note"),
+    TIP("Tip"),
+    IMPORTANT("Important"),
+    WARNING("Warning"),
+    CAUTION("Caution"),
+}
+
+@Immutable
+data class MarkdownFootnoteItem(
+    val label: String,
+    val displayIndex: Int,
+    val blocks: List<MarkdownBlock>,
+)
+
+@Immutable
 sealed interface MarkdownBlock {
     @Immutable
     data class Heading(
@@ -26,6 +42,19 @@ sealed interface MarkdownBlock {
     @Immutable
     data class BlockQuote(
         val blocks: List<MarkdownBlock>,
+    ) : MarkdownBlock
+
+    @Immutable
+    data class Alert(
+        val kind: MarkdownAlertKind,
+        val blocks: List<MarkdownBlock>,
+    ) : MarkdownBlock
+
+    @Immutable
+    data class Details(
+        val summary: List<MarkdownInline>,
+        val blocks: List<MarkdownBlock>,
+        val initiallyOpen: Boolean = false,
     ) : MarkdownBlock
 
     @Immutable
@@ -58,6 +87,11 @@ sealed interface MarkdownBlock {
         val headers: List<List<MarkdownInline>>,
         val rows: List<List<List<MarkdownInline>>>,
         val alignments: List<MarkdownTableAlignment> = emptyList(),
+    ) : MarkdownBlock
+
+    @Immutable
+    data class FootnoteSection(
+        val items: List<MarkdownFootnoteItem>,
     ) : MarkdownBlock
 }
 
@@ -99,6 +133,33 @@ sealed interface MarkdownInline {
     data class Strikethrough(val children: List<MarkdownInline>) : MarkdownInline
 
     @Immutable
+    data class Underline(val children: List<MarkdownInline>) : MarkdownInline
+
+    @Immutable
+    data class Highlight(val children: List<MarkdownInline>) : MarkdownInline
+
+    @Immutable
+    data class Spoiler(val children: List<MarkdownInline>) : MarkdownInline
+
+    @Immutable
+    data class Subscript(val children: List<MarkdownInline>) : MarkdownInline
+
+    @Immutable
+    data class Superscript(val children: List<MarkdownInline>) : MarkdownInline
+
+    @Immutable
+    data class KeyboardKey(val text: String) : MarkdownInline
+
+    @Immutable
+    data class FootnoteRef(
+        val label: String,
+        val displayIndex: Int,
+    ) : MarkdownInline
+
+    @Immutable
+    data object LineBreak : MarkdownInline
+
+    @Immutable
     data class Link(
         val label: List<MarkdownInline>,
         val url: String,
@@ -132,6 +193,42 @@ sealed interface MarkdownInline {
 }
 
 @Immutable
+enum class MarkdownTexFontStyle {
+    DEFAULT,
+    UPRIGHT,
+    SANS,
+    MONOSPACE,
+}
+
+@Immutable
+enum class MarkdownTexAccent {
+    HAT,
+    WIDEHAT,
+    BAR,
+    OVERLINE,
+    UNDERLINE,
+    VEC,
+    OVER_RIGHT_ARROW,
+    OVER_LEFT_ARROW,
+    TILDE,
+    WIDETILDE,
+    DOT,
+    DDOT,
+    OVERBRACE,
+    UNDERBRACE,
+    OVERSET,
+    UNDERSET,
+    CANCEL,
+}
+
+@Immutable
+enum class MarkdownTexMatrixAlignment {
+    CENTER,
+    LEFT,
+    ALIGNED,
+}
+
+@Immutable
 sealed interface MarkdownTexNode {
     @Immutable
     data class Text(val text: String) : MarkdownTexNode
@@ -144,7 +241,53 @@ sealed interface MarkdownTexNode {
         val italic: Boolean = false,
         val underline: Boolean = false,
         val sizeScale: Float? = null,
+        val fontStyle: MarkdownTexFontStyle = MarkdownTexFontStyle.DEFAULT,
         val children: List<MarkdownTexNode>,
+    ) : MarkdownTexNode
+
+    @Immutable
+    data class Fraction(
+        val numerator: List<MarkdownTexNode>,
+        val denominator: List<MarkdownTexNode>,
+        val showBar: Boolean = true,
+        val openDelimiter: String = "",
+        val closeDelimiter: String = "",
+    ) : MarkdownTexNode
+
+    @Immutable
+    data class Radical(
+        val index: List<MarkdownTexNode>? = null,
+        val radicand: List<MarkdownTexNode>,
+    ) : MarkdownTexNode
+
+    @Immutable
+    data class Script(
+        val base: List<MarkdownTexNode>,
+        val superscript: List<MarkdownTexNode>? = null,
+        val subscript: List<MarkdownTexNode>? = null,
+        val limitsStyle: Boolean = false,
+    ) : MarkdownTexNode
+
+    @Immutable
+    data class Accent(
+        val accent: MarkdownTexAccent,
+        val body: List<MarkdownTexNode>,
+        val annotation: List<MarkdownTexNode>? = null,
+    ) : MarkdownTexNode
+
+    @Immutable
+    data class Delimited(
+        val open: String,
+        val close: String,
+        val children: List<MarkdownTexNode>,
+    ) : MarkdownTexNode
+
+    @Immutable
+    data class Matrix(
+        val rows: List<List<List<MarkdownTexNode>>>,
+        val openDelimiter: String = "",
+        val closeDelimiter: String = "",
+        val alignment: MarkdownTexMatrixAlignment = MarkdownTexMatrixAlignment.CENTER,
     ) : MarkdownTexNode
 }
 
@@ -165,18 +308,32 @@ object MessageMarkdownParser {
     private val plainTextCache = BoundedLruCache<String, String>(512)
     private val markdownDetectCache = BoundedLruCache<String, Boolean>(1024)
 
-    private val ALLOWED_LINK_SCHEMES = hashSetOf("http", "https", "mqqapi", "qqapi", "icalingua", "hikaria")
+    private val ALLOWED_LINK_SCHEMES = hashSetOf("http", "https", "mailto", "mqqapi", "qqapi", "icalingua", "hikaria")
     private val ALLOWED_IMAGE_SCHEMES = hashSetOf("http", "https")
     private val HEADING_REGEX = Regex("""^\s{0,3}(#{1,6})\s+(.+?)\s*$""")
+    private val SETEXT_H1_REGEX = Regex("""^\s{0,3}={3,}\s*$""")
     private val HORIZONTAL_RULE_REGEX = Regex("""^\s{0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$""")
     private val LIST_LINE_REGEX = Regex("""^(\s*)([-+*]|\d+\.)\s+(.+)$""")
     private val TASK_LIST_PREFIX_REGEX = Regex("""^\[([ xX])]\s+(.+)$""")
+    private val GITHUB_ALERT_HEADER_REGEX = Regex("""^\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*(.*)$""", RegexOption.IGNORE_CASE)
+    private val DETAILS_OPEN_REGEX = Regex("""^\s{0,3}<details(?:\s+(open)(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?)?\s*>\s*(.*)$""", RegexOption.IGNORE_CASE)
+    private val DETAILS_CLOSE_REGEX = Regex("""</details\s*>""", RegexOption.IGNORE_CASE)
+    private val SUMMARY_PAIR_REGEX = Regex("""<summary\s*>([\s\S]*?)</summary\s*>""", RegexOption.IGNORE_CASE)
+    private val FOOTNOTE_DEF_REGEX = Regex("""^\s{0,3}\[\^([^\s\]]+)]:\s*(.*)$""")
+    private val FOOTNOTE_REF_REGEX = Regex("""\[\^([^\s\]]+)]""")
+    private val REF_LINK_DEF_REGEX = Regex("""^\s{0,3}\[([^\^\]]+)]:\s*<?(\S+?)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$""")
+    private val EMAIL_AUTOLINK_REGEX = Regex("""^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$""")
+    private val BR_TAG_REGEX = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+    private val INLINE_HTML_OPEN_REGEX = Regex("""<(kbd|mark|sub|sup|u|ins|del|s|b|strong|i|em|code)\b\s*>""", RegexOption.IGNORE_CASE)
     private val TABLE_DELIMITER_REGEX = Regex("""^\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*(?::?-{1,}:?\s*\|?)?\s*$""")
     private val TABLE_DELIMITER_CELL_REGEX = Regex("""^:?-{1,}:?$""")
     private val IMAGE_DIMENSIONS_REGEX = Regex("""\s*#(\d+)px(?:\s+#(\d+)px)?\s*$""", RegexOption.IGNORE_CASE)
     private val TEX_COLOR_CMD_REGEX = Regex("""\\(colorbox|textcolor)\b\s*""")
     private val TEX_COMMAND_REGEX = Regex("""\\([a-zA-Z]+|[^a-zA-Z\s])""")
-    private val TEX_BEGIN_END_REGEX = Regex("""\\(begin|end)\s*\{([^}]*)\}""")
+    private val TEX_BEGIN_ENV_REGEX = Regex("""\\begin\s*\{([^}]+)\}""")
+    private val TEX_END_ENV_REGEX = Regex("""\\end\s*\{([^}]+)\}""")
+    private val TEX_ROW_SPACING_REGEX = Regex("""\s*\[[^\]]*]""")
+    private val TEX_FUNCTION_CALL_REGEX = Regex("""^[A-Za-z]\([^()\s]+\)$""")
     private val ICA_AT_REGEX = Regex("""<IcaAt\s+qq=["']?(\d+|all)["']?>([^<]*)</IcaAt>""", RegexOption.IGNORE_CASE)
     private val LEGACY_AT_REGEX = Regex("""<IcalinguaAt\s+qq=["']?(\d+|all)["']?>([\s\S]*?)</IcalinguaAt>""", RegexOption.IGNORE_CASE)
     private val FACE_REGEX = Regex("""\[Face:\s*(\d+)]""")
@@ -184,68 +341,217 @@ object MessageMarkdownParser {
     private val BARE_URL_REGEX = Regex("""https?://[^\s<>"'\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+""", RegexOption.IGNORE_CASE)
     private val ASCII_DUNDER_IDENTIFIER_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9]*$""")
     private const val EMOTICON_ADJACENT_CHARS = "=^<>~"
+    private const val MAX_TEX_RECURSION_DEPTH = 24
 
     private val INLINE_FORMATS = listOf(
         FormatDelimiter("***") { children -> MarkdownInline.BoldItalic(children) },
         FormatDelimiter("**") { children -> MarkdownInline.Bold(children) },
         FormatDelimiter("__") { children -> MarkdownInline.BoldUnderline(children) },
         FormatDelimiter("~~") { children -> MarkdownInline.Strikethrough(children) },
+        FormatDelimiter("==") { children -> MarkdownInline.Highlight(children) },
+        FormatDelimiter("||") { children -> MarkdownInline.Spoiler(children) },
         FormatDelimiter("*") { children -> MarkdownInline.Italic(children) },
         FormatDelimiter("_") { children -> MarkdownInline.Italic(children) },
     )
 
     private val TEX_SYMBOLS = mapOf(
+        // Binary operators & arithmetic
         "pm" to "±",
         "mp" to "∓",
         "times" to "×",
         "cdot" to "·",
+        "cdots" to "⋯",
         "div" to "÷",
+        "ast" to "∗",
+        "star" to "⋆",
+        "circ" to "∘",
+        "bullet" to "•",
+        "oplus" to "⊕",
+        "ominus" to "⊖",
+        "otimes" to "⊗",
+        "oslash" to "⊘",
+        "odot" to "⊙",
+        "wedge" to "∧",
+        "land" to "∧",
+        "vee" to "∨",
+        "lor" to "∨",
+        "lnot" to "¬",
+        "neg" to "¬",
+        "setminus" to "∖",
+        "wr" to "≀",
+        "dagger" to "†",
+        "ddagger" to "‡",
+        "amalg" to "⨿",
+        // Relations
         "le" to "≤",
         "leq" to "≤",
+        "leqslant" to "⩽",
         "ge" to "≥",
         "geq" to "≥",
+        "geqslant" to "⩾",
         "ne" to "≠",
         "neq" to "≠",
         "approx" to "≈",
         "equiv" to "≡",
-        "infty" to "∞",
+        "sim" to "∼",
+        "simeq" to "≃",
+        "cong" to "≅",
+        "propto" to "∝",
+        "doteq" to "≐",
+        "asymp" to "≍",
+        "ll" to "≪",
+        "gg" to "≫",
+        "prec" to "≺",
+        "succ" to "≻",
+        "preceq" to "⪯",
+        "succeq" to "⪰",
+        "mid" to "∣",
+        "nmid" to "∤",
+        "vdash" to "⊢",
+        "dashv" to "⊣",
+        "models" to "⊨",
+        "vDash" to "⊨",
+        "perp" to "⊥",
+        "parallel" to "∥",
+        // Set & logic
+        "forall" to "∀",
+        "exists" to "∃",
+        "nexists" to "∄",
+        "in" to "∈",
+        "notin" to "∉",
+        "ni" to "∋",
+        "subset" to "⊂",
+        "subseteq" to "⊆",
+        "subsetneq" to "⊊",
+        "supset" to "⊃",
+        "supseteq" to "⊇",
+        "supsetneq" to "⊋",
+        "sqsubseteq" to "⊑",
+        "sqsupseteq" to "⊒",
+        "cup" to "∪",
+        "cap" to "∩",
+        "sqcup" to "⊔",
+        "sqcap" to "⊓",
+        "emptyset" to "∅",
+        "varnothing" to "∅",
+        "top" to "⊤",
+        "bot" to "⊥",
+        "therefore" to "∴",
+        "because" to "∵",
+        // Arrows
         "to" to "→",
         "rightarrow" to "→",
         "leftarrow" to "←",
+        "gets" to "←",
         "leftrightarrow" to "↔",
         "Rightarrow" to "⇒",
+        "implies" to "⇒",
         "Leftarrow" to "⇐",
+        "impliedby" to "⇐",
         "Leftrightarrow" to "⇔",
+        "iff" to "⇔",
+        "mapsto" to "↦",
+        "longmapsto" to "⟼",
+        "longrightarrow" to "⟶",
+        "longleftarrow" to "⟵",
+        "longleftrightarrow" to "⟷",
+        "Longrightarrow" to "⟹",
+        "Longleftarrow" to "⟸",
+        "Longleftrightarrow" to "⟺",
+        "uparrow" to "↑",
+        "downarrow" to "↓",
+        "updownarrow" to "↕",
+        "Uparrow" to "⇑",
+        "Downarrow" to "⇓",
+        "Updownarrow" to "⇕",
+        "nearrow" to "↗",
+        "searrow" to "↘",
+        "swarrow" to "↙",
+        "nwarrow" to "↖",
+        "hookrightarrow" to "↪",
+        "hookleftarrow" to "↩",
+        "rightharpoonup" to "⇀",
+        "rightharpoondown" to "⇁",
+        "rightleftharpoons" to "⇌",
+        // Big operators & calculus
         "sum" to "∑",
         "prod" to "∏",
+        "coprod" to "∐",
         "int" to "∫",
+        "iint" to "∬",
+        "iiint" to "∭",
+        "oint" to "∮",
+        "bigcup" to "⋃",
+        "bigcap" to "⋂",
+        "bigsqcup" to "⨆",
+        "bigvee" to "⋁",
+        "bigwedge" to "⋀",
+        "bigoplus" to "⨁",
+        "bigotimes" to "⨂",
+        "bigodot" to "⨀",
         "partial" to "∂",
         "nabla" to "∇",
-        "forall" to "∀",
-        "exists" to "∃",
-        "in" to "∈",
-        "notin" to "∉",
-        "subset" to "⊂",
-        "subseteq" to "⊆",
-        "cup" to "∪",
-        "cap" to "∩",
-        "emptyset" to "∅",
+        "infty" to "∞",
+        // Misc math & geometry
         "deg" to "°",
         "angle" to "∠",
-        "perp" to "⊥",
-        "parallel" to "∥",
+        "measuredangle" to "∡",
+        "triangle" to "△",
+        "triangledown" to "▽",
+        "triangleleft" to "◁",
+        "triangleright" to "▷",
+        "square" to "□",
+        "blacksquare" to "■",
+        "qed" to "∎",
+        "diamond" to "◇",
+        "lozenge" to "◊",
         "dots" to "…",
-        "cdots" to "⋯",
         "ldots" to "…",
+        "vdots" to "⋮",
+        "ddots" to "⋱",
+        "aleph" to "ℵ",
+        "hbar" to "ℏ",
+        "ell" to "ℓ",
+        "wp" to "℘",
+        "Re" to "ℜ",
+        "Im" to "ℑ",
+        "imath" to "ı",
+        "jmath" to "ȷ",
+        "prime" to "′",
+        "backprime" to "‵",
+        "checkmark" to "✓",
+        "S" to "§",
+        "P" to "¶",
+        "copyright" to "©",
+        "pounds" to "£",
+        "yen" to "¥",
+        "euro" to "€",
+        // Delimiters
+        "langle" to "⟨",
+        "rangle" to "⟩",
+        "lfloor" to "⌊",
+        "rfloor" to "⌋",
+        "lceil" to "⌈",
+        "rceil" to "⌉",
+        "lvert" to "|",
+        "rvert" to "|",
+        "vert" to "|",
+        "lVert" to "‖",
+        "rVert" to "‖",
+        "Vert" to "‖",
+        "backslash" to "\\",
+        "colon" to ":",
+        // Greek lowercase
         "alpha" to "α",
         "beta" to "β",
         "gamma" to "γ",
         "delta" to "δ",
-        "epsilon" to "ε",
+        "epsilon" to "ϵ",
         "varepsilon" to "ε",
         "zeta" to "ζ",
         "eta" to "η",
         "theta" to "θ",
+        "vartheta" to "ϑ",
         "iota" to "ι",
         "kappa" to "κ",
         "lambda" to "λ",
@@ -253,15 +559,19 @@ object MessageMarkdownParser {
         "nu" to "ν",
         "xi" to "ξ",
         "pi" to "π",
+        "varpi" to "ϖ",
         "rho" to "ρ",
+        "varrho" to "ϱ",
         "sigma" to "σ",
+        "varsigma" to "ς",
         "tau" to "τ",
         "upsilon" to "υ",
-        "phi" to "φ",
+        "phi" to "ϕ",
         "varphi" to "φ",
         "chi" to "χ",
         "psi" to "ψ",
         "omega" to "ω",
+        // Greek uppercase
         "Gamma" to "Γ",
         "Delta" to "Δ",
         "Theta" to "Θ",
@@ -269,14 +579,18 @@ object MessageMarkdownParser {
         "Xi" to "Ξ",
         "Pi" to "Π",
         "Sigma" to "Σ",
+        "Upsilon" to "Υ",
         "Phi" to "Φ",
         "Psi" to "Ψ",
         "Omega" to "Ω",
-        "," to " ",
+        // Spacing & escaped punctuation
+        "," to "\u2009",
         ";" to " ",
         ":" to " ",
         "!" to "",
         " " to " ",
+        "enspace" to " ",
+        "thinspace" to "\u2009",
         "quad" to "  ",
         "qquad" to "    ",
         "{" to "{",
@@ -287,6 +601,37 @@ object MessageMarkdownParser {
         "_" to "_",
         "#" to "#",
         "\\" to "\n",
+    )
+
+    private val TEX_UPRIGHT_OPERATORS = hashSetOf(
+        "sin", "cos", "tan", "cot", "sec", "csc",
+        "arcsin", "arccos", "arctan",
+        "sinh", "cosh", "tanh", "coth",
+        "log", "ln", "lg", "exp",
+        "det", "dim", "ker", "gcd", "lcm", "hom", "arg", "Pr",
+        "lim", "limsup", "liminf", "max", "min", "sup", "inf",
+        "mod", "bmod",
+    )
+
+    private val TEX_LIMIT_OPERATOR_SYMBOLS = hashSetOf(
+        "∑", "∏", "∐", "⋃", "⋂", "⨆", "⋁", "⋀", "⨁", "⨂", "⨀",
+        "lim", "limsup", "liminf", "max", "min", "sup", "inf", "Pr", "det",
+    )
+
+    private val TEX_BIG_INTEGRAL_SYMBOLS = hashSetOf(
+        "∫", "∬", "∭", "∮",
+    )
+
+    private val TEX_DELIM_SIZE_MODIFIERS = hashSetOf(
+        "big", "Big", "bigg", "Bigg",
+        "bigl", "Bigl", "biggl", "Biggl",
+        "bigr", "Bigr", "biggr", "Biggr",
+        "bigm", "Bigm", "biggm", "Biggm",
+    )
+
+    private val TEX_IGNORED_COMMANDS = hashSetOf(
+        "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
+        "notag", "nonumber", "allowbreak", "mathstrut",
     )
 
     private fun mapSuperscriptChar(c: Char): Char = when (c) {
@@ -341,6 +686,17 @@ object MessageMarkdownParser {
         val expression: String,
         val end: Int,
     )
+
+    private class ParseContext(
+        val refLinks: Map<String, String> = emptyMap(),
+        val footnoteDefs: LinkedHashMap<String, List<String>> = LinkedHashMap(),
+        val footnoteIndices: LinkedHashMap<String, Int> = LinkedHashMap(),
+    ) {
+        fun registerFootnoteRef(label: String): Int? {
+            if (!footnoteDefs.containsKey(label)) return null
+            return footnoteIndices.getOrPut(label) { footnoteIndices.size + 1 }
+        }
+    }
 
     fun parse(source: String): List<MarkdownBlock> {
         if (source.isEmpty()) return emptyList()
@@ -490,6 +846,20 @@ object MessageMarkdownParser {
                     val quoted = blocksToFallbackText(block.blocks)
                     if (quoted.isNotEmpty()) parts.add(quoted)
                 }
+                is MarkdownBlock.Alert -> {
+                    val body = blocksToFallbackText(block.blocks)
+                    if (body.isNotEmpty()) {
+                        parts.add("[${block.kind.displayLabel}]\n$body")
+                    } else {
+                        parts.add("[${block.kind.displayLabel}]")
+                    }
+                }
+                is MarkdownBlock.Details -> {
+                    val summary = inlinesToFallbackText(block.summary).trim()
+                    val body = blocksToFallbackText(block.blocks)
+                    val combined = listOf(summary, body).filter { it.isNotEmpty() }.joinToString("\n")
+                    if (combined.isNotEmpty()) parts.add(combined)
+                }
                 is MarkdownBlock.BulletList -> {
                     val itemsText = listToFallbackText(block)
                     if (itemsText.isNotEmpty()) parts.add(itemsText)
@@ -513,6 +883,13 @@ object MessageMarkdownParser {
                     }
                     val tableText = rows.filter { it.isNotBlank() }.joinToString("\n")
                     if (tableText.isNotEmpty()) parts.add(tableText)
+                }
+                is MarkdownBlock.FootnoteSection -> {
+                    val fnLines = block.items.mapNotNull { item ->
+                        val body = blocksToFallbackText(item.blocks).trim()
+                        if (body.isNotEmpty()) "[${item.displayIndex}] $body" else null
+                    }
+                    if (fnLines.isNotEmpty()) parts.add(fnLines.joinToString("\n"))
                 }
             }
         }
@@ -548,6 +925,20 @@ object MessageMarkdownParser {
                 is MarkdownInline.Italic -> append(inlinesToFallbackText(inline.children))
                 is MarkdownInline.BoldItalic -> append(inlinesToFallbackText(inline.children))
                 is MarkdownInline.Strikethrough -> append(inlinesToFallbackText(inline.children))
+                is MarkdownInline.Underline -> append(inlinesToFallbackText(inline.children))
+                is MarkdownInline.Highlight -> append(inlinesToFallbackText(inline.children))
+                is MarkdownInline.Spoiler -> append(inlinesToFallbackText(inline.children))
+                is MarkdownInline.Subscript -> {
+                    val plain = inlinesToFallbackText(inline.children)
+                    append(mapSubscripts(plain) ?: plain)
+                }
+                is MarkdownInline.Superscript -> {
+                    val plain = inlinesToFallbackText(inline.children)
+                    append(mapSuperscripts(plain) ?: plain)
+                }
+                is MarkdownInline.KeyboardKey -> append("[${inline.text}]")
+                is MarkdownInline.FootnoteRef -> append("[${inline.displayIndex}]")
+                MarkdownInline.LineBreak -> append('\n')
                 is MarkdownInline.Link -> {
                     val labelPlain = inlinesToFallbackText(inline.label).trim()
                     val isHttp = inline.url.startsWith("http://", ignoreCase = true) ||
@@ -577,7 +968,7 @@ object MessageMarkdownParser {
     private fun hasPotentialMarkdownTrigger(source: String): Boolean {
         for (i in 0 until source.length) {
             when (source[i]) {
-                '#', '`', '*', '_', '~', '[', '>', '|', '$', '\\', '-', '+', '.', '<' -> return true
+                '#', '`', '*', '_', '~', '[', '>', '|', '$', '\\', '-', '+', '.', '<', '=' -> return true
             }
         }
         return false
@@ -585,7 +976,9 @@ object MessageMarkdownParser {
 
     private fun hasMarkdownSyntaxUncached(source: String): Boolean {
         val normalized = normalizeSource(source)
-        val lines = normalized.split('\n')
+        val rawLines = normalized.split('\n')
+        val (lines, refLinks, footnoteDefs) = extractDocumentDefinitions(rawLines)
+        val context = ParseContext(refLinks = refLinks, footnoteDefs = footnoteDefs)
 
         var sawContentBeforeHr = false
         var sawHrAfterContent = false
@@ -608,6 +1001,13 @@ object MessageMarkdownParser {
                 continue
             }
 
+            if (firstChar == '<' && firstNonWs <= 3) {
+                val detailsBlock = tryReadDetailsBlock(lines, i)
+                if (detailsBlock != null) {
+                    return true
+                }
+            }
+
             if (firstChar == '$' || firstChar == '\\') {
                 val displayMath = readDisplayMathBlock(lines, i)
                 if (displayMath != null && displayMath.first.isNotBlank()) {
@@ -620,6 +1020,10 @@ object MessageMarkdownParser {
                 if (heading != null && heading.groupValues[2].trim().isNotEmpty()) {
                     return true
                 }
+            }
+
+            if (i + 1 < lines.size && SETEXT_H1_REGEX.matches(lines[i + 1]) && trimmed.any { it.isLetterOrDigit() }) {
+                return true
             }
 
             if ((firstChar == '`' || firstChar == '~') && firstNonWs <= 3) {
@@ -664,7 +1068,7 @@ object MessageMarkdownParser {
             sawContentBeforeHr = true
 
             if (i + 1 < lines.size && '|' in line) {
-                val table = tryParseTable(lines, i)
+                val table = tryParseTable(lines, i, context)
                 if (table != null) {
                     val delimLine = lines[i + 1]
                     if (table.first.headers.size >= 2 || ("---" in delimLine && '|' in delimLine)) {
@@ -710,7 +1114,7 @@ object MessageMarkdownParser {
                     consecutiveListCount = 0
                     lastListOrdered = null
                 }
-                if (hasInlineMarkdownSyntax(listMatch.content)) {
+                if (hasInlineMarkdownSyntax(listMatch.content, context)) {
                     return true
                 }
                 i++
@@ -720,7 +1124,7 @@ object MessageMarkdownParser {
             consecutiveListCount = 0
             lastListOrdered = null
 
-            if (hasInlineMarkdownSyntax(trimmed)) {
+            if (hasInlineMarkdownSyntax(trimmed, context)) {
                 return true
             }
             i++
@@ -736,7 +1140,7 @@ object MessageMarkdownParser {
         return quoteBody.any { it.isLetterOrDigit() }
     }
 
-    private fun hasInlineMarkdownSyntax(line: String): Boolean {
+    private fun hasInlineMarkdownSyntax(line: String, context: ParseContext = ParseContext()): Boolean {
         var index = 0
         val len = line.length
         while (index < len) {
@@ -757,10 +1161,14 @@ object MessageMarkdownParser {
                         index = mention.second
                         continue
                     }
+                    if (BR_TAG_REGEX.matchAt(line, index) != null) return true
+                    val htmlInline = readInlineHtmlTag(line, index)
+                    if (htmlInline != null && htmlInline.inner.isNotBlank()) return true
                     val end = line.indexOf('>', index + 1)
                     if (end > index + 1) {
                         val dest = line.substring(index + 1, end)
                         if (sanitizeUrl(dest, imageOnly = false) != null) return true
+                        if (EMAIL_AUTOLINK_REGEX.matches(dest)) return true
                     }
                 }
                 'h', 'H' -> {
@@ -785,6 +1193,12 @@ object MessageMarkdownParser {
                         index = face.second
                         continue
                     }
+                    if (context.footnoteDefs.isNotEmpty() && index + 1 < len && line[index + 1] == '^') {
+                        val fnRef = FOOTNOTE_REF_REGEX.matchAt(line, index)
+                        if (fnRef != null && context.footnoteDefs.containsKey(fnRef.groupValues[1])) {
+                            return true
+                        }
+                    }
                     val link = readMarkdownLink(line, index, isImage = false)
                     if (link != null) {
                         if (link.label.isNotBlank() && sanitizeUrl(link.destination, imageOnly = false) != null) {
@@ -792,6 +1206,10 @@ object MessageMarkdownParser {
                         }
                         index = link.end
                         continue
+                    }
+                    if (context.refLinks.isNotEmpty()) {
+                        val refLink = readReferenceLink(line, index, context.refLinks)
+                        if (refLink != null) return true
                     }
                 }
                 '!' -> {
@@ -827,7 +1245,7 @@ object MessageMarkdownParser {
                         continue
                     }
                 }
-                '*', '_', '~' -> {
+                '*', '_', '~', '=', '|' -> {
                     val matched = matchFormattingRaw(line, index)
                     if (matched != null) {
                         if (isStrongFormattingDetectionMatch(matched.delimiter, matched.inner)) {
@@ -847,6 +1265,7 @@ object MessageMarkdownParser {
         val trimmed = expression.trim()
         if (trimmed.isEmpty()) return false
         if ('\\' in trimmed) return true
+        if (TEX_FUNCTION_CALL_REGEX.matches(trimmed)) return true
         var hasMathOperator = false
         var hasCjk = false
         for (ch in trimmed) {
@@ -873,9 +1292,186 @@ object MessageMarkdownParser {
         }
     }
 
+    private data class DocumentDefinitions(
+        val bodyLines: List<String>,
+        val refLinks: Map<String, String>,
+        val footnoteDefs: LinkedHashMap<String, List<String>>,
+    )
+
+    private data class DetailsBlockMatch(
+        val summary: List<MarkdownInline>,
+        val bodyLines: List<String>,
+        val initiallyOpen: Boolean,
+        val nextIndex: Int,
+    )
+
+    private data class InlineHtmlMatch(
+        val tag: String,
+        val inner: String,
+        val end: Int,
+    )
+
+    private data class ReferenceLinkMatch(
+        val label: String,
+        val url: String,
+        val end: Int,
+    )
+
+    private fun extractDocumentDefinitions(lines: List<String>): DocumentDefinitions {
+        var hasPotentialDef = false
+        for (line in lines) {
+            if ("]:" in line) {
+                hasPotentialDef = true
+                break
+            }
+        }
+        if (!hasPotentialDef) {
+            return DocumentDefinitions(lines, emptyMap(), LinkedHashMap())
+        }
+        val bodyLines = ArrayList<String>(lines.size)
+        val refLinks = LinkedHashMap<String, String>()
+        val footnoteDefs = LinkedHashMap<String, List<String>>()
+        var openFence: CodeFence? = null
+        var openMathClose: String? = null
+        var i = 0
+
+        while (i < lines.size) {
+            val line = lines[i]
+            if (openFence != null) {
+                bodyLines.add(line)
+                if (isClosingCodeFence(line, openFence)) {
+                    openFence = null
+                }
+                i++
+                continue
+            }
+            if (openMathClose != null) {
+                bodyLines.add(line)
+                val endIdx = findLatexDelimiter(line, 0, openMathClose)
+                if (endIdx >= 0 && line.substring(endIdx + openMathClose.length).isBlank()) {
+                    openMathClose = null
+                }
+                i++
+                continue
+            }
+            val firstNonWs = firstNonWhitespaceIndex(line)
+            if (firstNonWs in 0..3) {
+                val ch = line[firstNonWs]
+                if (ch == '`' || ch == '~') {
+                    val fence = matchCodeFence(line)
+                    if (fence != null) {
+                        openFence = fence
+                        bodyLines.add(line)
+                        i++
+                        continue
+                    }
+                } else if (ch == '$' || ch == '\\') {
+                    val trimmed = line.trim()
+                    val openPair = when {
+                        trimmed.startsWith("$$") -> "$$" to "$$"
+                        trimmed.startsWith("\\[") -> "\\[" to "\\]"
+                        else -> null
+                    }
+                    if (openPair != null) {
+                        val afterOpen = trimmed.substring(openPair.first.length)
+                        val sameLineEnd = findLatexDelimiter(afterOpen, 0, openPair.second)
+                        if (sameLineEnd < 0) {
+                            openMathClose = openPair.second
+                        }
+                        bodyLines.add(line)
+                        i++
+                        continue
+                    }
+                } else if (ch == '[') {
+                    val fnMatch = FOOTNOTE_DEF_REGEX.matchEntire(line)
+                    if (fnMatch != null) {
+                        val label = fnMatch.groupValues[1]
+                        val defLines = mutableListOf<String>()
+                        val firstBody = fnMatch.groupValues[2].trimEnd()
+                        if (firstBody.isNotEmpty()) defLines.add(firstBody)
+                        i++
+                        while (i < lines.size) {
+                            val nextLine = lines[i]
+                            if (nextLine.isBlank()) {
+                                // Only consume blank line if followed by an indented continuation line
+                                val peek = lines.getOrNull(i + 1)
+                                if (peek != null && peek.isNotBlank() && leadingIndent(peek) >= 2) {
+                                    defLines.add("")
+                                    i++
+                                    continue
+                                }
+                                break
+                            }
+                            if (leadingIndent(nextLine) >= 2) {
+                                defLines.add(stripUpToIndent(nextLine, 4))
+                                i++
+                            } else {
+                                break
+                            }
+                        }
+                        if (defLines.isNotEmpty()) {
+                            footnoteDefs[label] = defLines
+                        }
+                        continue
+                    }
+                    val refMatch = REF_LINK_DEF_REGEX.matchEntire(line)
+                    if (refMatch != null) {
+                        val refKey = refMatch.groupValues[1].trim().lowercase()
+                        val rawDest = refMatch.groupValues[2].trim()
+                        val safeDest = sanitizeUrl(rawDest, imageOnly = false)
+                        if (refKey.isNotEmpty() && safeDest != null) {
+                            refLinks.putIfAbsent(refKey, safeDest)
+                            i++
+                            continue
+                        }
+                    }
+                }
+            }
+            bodyLines.add(line)
+            i++
+        }
+
+        return DocumentDefinitions(bodyLines, refLinks, footnoteDefs)
+    }
+
+    private fun stripUpToIndent(line: String, maxSpaces: Int): String {
+        var idx = 0
+        var removed = 0
+        while (idx < line.length && removed < maxSpaces) {
+            val ch = line[idx]
+            if (ch == ' ') {
+                removed += 1
+                idx++
+            } else if (ch == '\t') {
+                removed += 4
+                idx++
+            } else {
+                break
+            }
+        }
+        return line.substring(idx)
+    }
+
     private fun parseUncached(source: String): List<MarkdownBlock> {
         val normalized = normalizeSource(source)
-        val rawBlocks = parseBlocks(normalized.split('\n'))
+        val rawLines = normalized.split('\n')
+        val defs = extractDocumentDefinitions(rawLines)
+        val context = ParseContext(refLinks = defs.refLinks, footnoteDefs = defs.footnoteDefs)
+        val rawBlocks = parseBlocks(defs.bodyLines, context).toMutableList()
+        if (defs.footnoteDefs.isNotEmpty()) {
+            val orderedLabels = LinkedHashSet<String>()
+            orderedLabels.addAll(context.footnoteIndices.keys)
+            orderedLabels.addAll(defs.footnoteDefs.keys)
+            val footnoteItems = orderedLabels.mapNotNull { label ->
+                val fnLines = defs.footnoteDefs[label] ?: return@mapNotNull null
+                val displayIndex = context.footnoteIndices.getOrPut(label) { context.footnoteIndices.size + 1 }
+                val fnBlocks = normalizeSpacers(parseBlocks(fnLines, context))
+                if (fnBlocks.isEmpty()) null else MarkdownFootnoteItem(label, displayIndex, fnBlocks)
+            }.sortedBy { it.displayIndex }
+            if (footnoteItems.isNotEmpty()) {
+                rawBlocks.add(MarkdownBlock.FootnoteSection(footnoteItems))
+            }
+        }
         return normalizeSpacers(rawBlocks)
     }
 
@@ -921,9 +1517,33 @@ object MessageMarkdownParser {
         return true
     }
 
-    fun parseTexNodes(expression: String): List<MarkdownTexNode> {
+    fun parseTexNodes(expression: String, displayMode: Boolean = false): List<MarkdownTexNode> {
         if (expression.isEmpty()) return emptyList()
-        return parseTexSlice(expression.trim())
+        return parseTexSlice(expression.trim(), displayMode = displayMode, depth = 0)
+    }
+
+    fun hasStructuralTexNodes(nodes: List<MarkdownTexNode>): Boolean {
+        for (node in nodes) {
+            when (node) {
+                is MarkdownTexNode.Fraction,
+                is MarkdownTexNode.Radical,
+                is MarkdownTexNode.Matrix,
+                is MarkdownTexNode.Delimited,
+                is MarkdownTexNode.Accent,
+                -> return true
+                is MarkdownTexNode.Script -> {
+                    if (node.limitsStyle) return true
+                    if (hasStructuralTexNodes(node.base)) return true
+                    if (node.superscript != null && hasStructuralTexNodes(node.superscript)) return true
+                    if (node.subscript != null && hasStructuralTexNodes(node.subscript)) return true
+                }
+                is MarkdownTexNode.Styled -> {
+                    if (hasStructuralTexNodes(node.children)) return true
+                }
+                is MarkdownTexNode.Text -> Unit
+            }
+        }
+        return false
     }
 
     fun texNodesToPlainText(nodes: List<MarkdownTexNode>): String = buildString {
@@ -931,6 +1551,115 @@ object MessageMarkdownParser {
             when (node) {
                 is MarkdownTexNode.Text -> append(node.text)
                 is MarkdownTexNode.Styled -> append(texNodesToPlainText(node.children))
+                is MarkdownTexNode.Fraction -> {
+                    val numText = texNodesToPlainText(node.numerator).trim()
+                    val denText = texNodesToPlainText(node.denominator).trim()
+                    if (!node.showBar) {
+                        append(node.openDelimiter.ifEmpty { "(" })
+                        append(numText)
+                        append(", ")
+                        append(denText)
+                        append(node.closeDelimiter.ifEmpty { ")" })
+                    } else {
+                        val wrapNum = numText.contains(' ') || numText.contains('+') || numText.contains('-')
+                        val wrapDen = denText.contains(' ') || denText.contains('+') || denText.contains('-')
+                        append(if (wrapNum) "($numText)" else numText)
+                        append('/')
+                        append(if (wrapDen) "($denText)" else denText)
+                    }
+                }
+                is MarkdownTexNode.Radical -> {
+                    val idxText = node.index?.let { texNodesToPlainText(it).trim() }.orEmpty()
+                    val inner = texNodesToPlainText(node.radicand).trim()
+                    val prefix = if (idxText.isNotEmpty()) {
+                        "${mapSuperscripts(idxText) ?: idxText}√"
+                    } else {
+                        "√"
+                    }
+                    append("$prefix($inner)")
+                }
+                is MarkdownTexNode.Script -> {
+                    append(texNodesToPlainText(node.base))
+                    node.subscript?.let { sub ->
+                        val subPlain = texNodesToPlainText(sub).trim()
+                        val mapped = mapSubscripts(subPlain)
+                        if (mapped != null) {
+                            append(mapped)
+                        } else if (subPlain.isNotEmpty()) {
+                            append(if (subPlain.length > 1) "_($subPlain)" else "_$subPlain")
+                        }
+                    }
+                    node.superscript?.let { sup ->
+                        val supPlain = texNodesToPlainText(sup).trim()
+                        val mapped = mapSuperscripts(supPlain)
+                        if (mapped != null) {
+                            append(mapped)
+                        } else if (supPlain.isNotEmpty()) {
+                            append(if (supPlain.length > 1) "^($supPlain)" else "^$supPlain")
+                        }
+                    }
+                }
+                is MarkdownTexNode.Accent -> {
+                    val bodyPlain = texNodesToPlainText(node.body)
+                    val notePlain = node.annotation?.let { texNodesToPlainText(it).trim() }.orEmpty()
+                    when (node.accent) {
+                        MarkdownTexAccent.HAT, MarkdownTexAccent.WIDEHAT -> {
+                            append(bodyPlain)
+                            if (bodyPlain.length == 1) append('\u0302')
+                        }
+                        MarkdownTexAccent.BAR, MarkdownTexAccent.OVERLINE -> {
+                            append(bodyPlain)
+                            if (bodyPlain.length == 1) append('\u0304')
+                        }
+                        MarkdownTexAccent.VEC, MarkdownTexAccent.OVER_RIGHT_ARROW -> {
+                            append(bodyPlain)
+                            if (bodyPlain.length == 1) append('\u20D7')
+                        }
+                        MarkdownTexAccent.TILDE, MarkdownTexAccent.WIDETILDE -> {
+                            append(bodyPlain)
+                            if (bodyPlain.length == 1) append('\u0303')
+                        }
+                        MarkdownTexAccent.DOT -> {
+                            append(bodyPlain)
+                            if (bodyPlain.length == 1) append('\u0307')
+                        }
+                        MarkdownTexAccent.DDOT -> {
+                            append(bodyPlain)
+                            if (bodyPlain.length == 1) append('\u0308')
+                        }
+                        MarkdownTexAccent.OVERSET -> {
+                            append(bodyPlain)
+                            if (notePlain.isNotEmpty()) append("($notePlain)")
+                        }
+                        MarkdownTexAccent.UNDERSET -> {
+                            append(bodyPlain)
+                            if (notePlain.isNotEmpty()) append("_($notePlain)")
+                        }
+                        MarkdownTexAccent.OVERBRACE, MarkdownTexAccent.UNDERBRACE -> {
+                            append(bodyPlain)
+                            if (notePlain.isNotEmpty()) append(" ($notePlain)")
+                        }
+                        MarkdownTexAccent.UNDERLINE, MarkdownTexAccent.OVER_LEFT_ARROW, MarkdownTexAccent.CANCEL -> {
+                            append(bodyPlain)
+                        }
+                    }
+                }
+                is MarkdownTexNode.Delimited -> {
+                    append(node.open)
+                    append(texNodesToPlainText(node.children))
+                    append(node.close)
+                }
+                is MarkdownTexNode.Matrix -> {
+                    if (node.openDelimiter.isNotEmpty()) append(node.openDelimiter)
+                    node.rows.forEachIndexed { rIdx, row ->
+                        if (rIdx > 0) append('\n')
+                        row.forEachIndexed { cIdx, cell ->
+                            if (cIdx > 0) append(if (node.alignment == MarkdownTexMatrixAlignment.ALIGNED) " " else ", ")
+                            append(texNodesToPlainText(cell).trim())
+                        }
+                    }
+                    if (node.closeDelimiter.isNotEmpty()) append(node.closeDelimiter)
+                }
             }
         }
     }
@@ -961,6 +1690,20 @@ object MessageMarkdownParser {
                     val quoted = blocksToPlainText(block.blocks)
                     if (quoted.isNotEmpty()) parts.add(quoted)
                 }
+                is MarkdownBlock.Alert -> {
+                    val body = blocksToPlainText(block.blocks)
+                    if (body.isNotEmpty()) {
+                        parts.add("[${block.kind.displayLabel}] $body")
+                    } else {
+                        parts.add("[${block.kind.displayLabel}]")
+                    }
+                }
+                is MarkdownBlock.Details -> {
+                    val summary = inlinesToPlainText(block.summary).trim()
+                    val body = blocksToPlainText(block.blocks)
+                    val combined = listOf(summary, body).filter { it.isNotEmpty() }.joinToString("\n")
+                    if (combined.isNotEmpty()) parts.add(combined)
+                }
                 is MarkdownBlock.BulletList -> {
                     val itemsText = listToPlainText(block)
                     if (itemsText.isNotEmpty()) parts.add(itemsText)
@@ -984,6 +1727,13 @@ object MessageMarkdownParser {
                     }
                     val tableText = rows.filter { it.isNotBlank() }.joinToString("\n")
                     if (tableText.isNotEmpty()) parts.add(tableText)
+                }
+                is MarkdownBlock.FootnoteSection -> {
+                    val fnLines = block.items.mapNotNull { item ->
+                        val body = blocksToPlainText(item.blocks).trim()
+                        if (body.isNotEmpty()) "[${item.displayIndex}] $body" else null
+                    }
+                    if (fnLines.isNotEmpty()) parts.add(fnLines.joinToString("\n"))
                 }
             }
         }
@@ -1019,6 +1769,20 @@ object MessageMarkdownParser {
                 is MarkdownInline.Italic -> append(inlinesToPlainText(inline.children))
                 is MarkdownInline.BoldItalic -> append(inlinesToPlainText(inline.children))
                 is MarkdownInline.Strikethrough -> append(inlinesToPlainText(inline.children))
+                is MarkdownInline.Underline -> append(inlinesToPlainText(inline.children))
+                is MarkdownInline.Highlight -> append(inlinesToPlainText(inline.children))
+                is MarkdownInline.Spoiler -> append(inlinesToPlainText(inline.children))
+                is MarkdownInline.Subscript -> {
+                    val plain = inlinesToPlainText(inline.children)
+                    append(mapSubscripts(plain) ?: plain)
+                }
+                is MarkdownInline.Superscript -> {
+                    val plain = inlinesToPlainText(inline.children)
+                    append(mapSuperscripts(plain) ?: plain)
+                }
+                is MarkdownInline.KeyboardKey -> append("[${inline.text}]")
+                is MarkdownInline.FootnoteRef -> append("[${inline.displayIndex}]")
+                MarkdownInline.LineBreak -> append('\n')
                 is MarkdownInline.Link -> append(inlinesToPlainText(inline.label))
                 is MarkdownInline.Image -> {
                     val alt = inline.alt.trim()
@@ -1064,7 +1828,7 @@ object MessageMarkdownParser {
         return out
     }
 
-    private fun parseBlocks(lines: List<String>): List<MarkdownBlock> {
+    private fun parseBlocks(lines: List<String>, context: ParseContext = ParseContext()): List<MarkdownBlock> {
         val result = mutableListOf<MarkdownBlock>()
         var index = 0
 
@@ -1084,12 +1848,27 @@ object MessageMarkdownParser {
                 continue
             }
 
+            if (firstChar == '<' && firstNonWsIdx <= 3) {
+                val details = tryReadDetailsBlock(lines, index, context)
+                if (details != null) {
+                    result.add(
+                        MarkdownBlock.Details(
+                            summary = details.summary,
+                            blocks = normalizeSpacers(parseBlocks(details.bodyLines, context)),
+                            initiallyOpen = details.initiallyOpen,
+                        ),
+                    )
+                    index = details.nextIndex
+                    continue
+                }
+            }
+
             if (firstChar == '$' || firstChar == '\\') {
                 val displayMath = readDisplayMathBlock(lines, index)
                 if (displayMath != null) {
                     result.add(
                         MarkdownBlock.DisplayMath(
-                            nodes = parseTexNodes(displayMath.first),
+                            nodes = parseTexNodes(displayMath.first, displayMode = true),
                             rawExpression = displayMath.first,
                         ),
                     )
@@ -1102,7 +1881,12 @@ object MessageMarkdownParser {
                 val headingMatch = HEADING_REGEX.matchEntire(line)
                 if (headingMatch != null) {
                     val level = headingMatch.groupValues[1].length
-                    result.add(MarkdownBlock.Heading(level = level, inlines = parseInlines(headingMatch.groupValues[2])))
+                    result.add(
+                        MarkdownBlock.Heading(
+                            level = level,
+                            inlines = parseInlines(headingMatch.groupValues[2], context),
+                        ),
+                    )
                     index++
                     continue
                 }
@@ -1137,21 +1921,21 @@ object MessageMarkdownParser {
                     quoteLines.add(stripBlockQuotePrefix(lines[index]))
                     index++
                 }
-                result.add(MarkdownBlock.BlockQuote(normalizeSpacers(parseBlocks(quoteLines))))
+                result.add(parseBlockQuoteOrAlert(quoteLines, context))
                 continue
             }
 
             if ((firstChar == '-' || firstChar == '+' || firstChar == '*' || firstChar in '0'..'9') &&
                 matchListLine(line) != null
             ) {
-                val (listBlock, nextIndex) = parseList(lines, index)
+                val (listBlock, nextIndex) = parseList(lines, index, context)
                 result.add(listBlock)
                 index = nextIndex
                 continue
             }
 
             if (index + 1 < lines.size && '|' in line) {
-                val tableMatch = tryParseTable(lines, index)
+                val tableMatch = tryParseTable(lines, index, context)
                 if (tableMatch != null) {
                     result.add(tableMatch.first)
                     index = tableMatch.second
@@ -1159,25 +1943,160 @@ object MessageMarkdownParser {
                 }
             }
 
+            if (index + 1 < lines.size && SETEXT_H1_REGEX.matches(lines[index + 1]) && trimmed.any { it.isLetterOrDigit() }) {
+                result.add(MarkdownBlock.Heading(level = 1, inlines = parseInlines(trimmed, context)))
+                index += 2
+                continue
+            }
+
             val paragraphLines = mutableListOf<String>()
             while (index < lines.size && firstNonWhitespaceIndex(lines[index]) >= 0 && !isBlockStart(lines, index)) {
+                if (paragraphLines.isNotEmpty() && index + 1 < lines.size && SETEXT_H1_REGEX.matches(lines[index + 1])) {
+                    break
+                }
                 val curTrimmed = lines[index].trim()
                 if (curTrimmed[0] != '[' || !isMetadataLine(curTrimmed)) {
                     paragraphLines.add(curTrimmed)
                 }
                 index++
+                if (index < lines.size && SETEXT_H1_REGEX.matches(lines[index])) {
+                    break
+                }
+            }
+            if (paragraphLines.size == 1 && index < lines.size && SETEXT_H1_REGEX.matches(lines[index])) {
+                result.add(MarkdownBlock.Heading(level = 1, inlines = parseInlines(paragraphLines[0], context)))
+                index++
+                continue
             }
             if (paragraphLines.isEmpty()) {
                 paragraphLines.add(trimmed)
                 index++
             }
-            result.add(MarkdownBlock.Paragraph(lines = paragraphLines.map { parseInlines(it) }))
+            result.add(MarkdownBlock.Paragraph(lines = paragraphLines.map { parseInlines(it, context) }))
         }
 
         return result
     }
 
-    private fun parseList(lines: List<String>, start: Int): Pair<MarkdownBlock.BulletList, Int> {
+    private fun parseBlockQuoteOrAlert(quoteLines: List<String>, context: ParseContext): MarkdownBlock {
+        val firstNonBlankIdx = quoteLines.indexOfFirst { it.isNotBlank() }
+        if (firstNonBlankIdx >= 0) {
+            val alertMatch = GITHUB_ALERT_HEADER_REGEX.matchEntire(quoteLines[firstNonBlankIdx])
+            if (alertMatch != null) {
+                val kind = when (alertMatch.groupValues[1].uppercase()) {
+                    "NOTE" -> MarkdownAlertKind.NOTE
+                    "TIP" -> MarkdownAlertKind.TIP
+                    "IMPORTANT" -> MarkdownAlertKind.IMPORTANT
+                    "WARNING" -> MarkdownAlertKind.WARNING
+                    "CAUTION" -> MarkdownAlertKind.CAUTION
+                    else -> null
+                }
+                if (kind != null) {
+                    val bodyLines = mutableListOf<String>()
+                    val trailingOnHeader = alertMatch.groupValues[2].trim()
+                    if (trailingOnHeader.isNotEmpty()) {
+                        bodyLines.add(trailingOnHeader)
+                    }
+                    for (j in (firstNonBlankIdx + 1) until quoteLines.size) {
+                        bodyLines.add(quoteLines[j])
+                    }
+                    return MarkdownBlock.Alert(
+                        kind = kind,
+                        blocks = normalizeSpacers(parseBlocks(bodyLines, context)),
+                    )
+                }
+            }
+        }
+        return MarkdownBlock.BlockQuote(normalizeSpacers(parseBlocks(quoteLines, context)))
+    }
+
+    private fun tryReadDetailsBlock(
+        lines: List<String>,
+        start: Int,
+        context: ParseContext = ParseContext(),
+    ): DetailsBlockMatch? {
+        val openMatch = DETAILS_OPEN_REGEX.matchEntire(lines[start]) ?: return null
+        val initiallyOpen = openMatch.groupValues[1].isNotEmpty()
+        val collected = mutableListOf<String>()
+        val firstRemainder = openMatch.groupValues[2]
+
+        // Single-line <details><summary>...</summary>...</details>
+        val firstClose = DETAILS_CLOSE_REGEX.find(firstRemainder)
+        if (firstClose != null) {
+            collected.add(firstRemainder.substring(0, firstClose.range.first))
+            return buildDetailsBlockMatch(collected, initiallyOpen, start + 1, context)
+        }
+        if (firstRemainder.isNotBlank()) {
+            collected.add(firstRemainder)
+        }
+
+        var depth = 1
+        var i = start + 1
+        var closed = false
+        while (i < lines.size) {
+            val cur = lines[i]
+            if (DETAILS_OPEN_REGEX.matches(cur)) {
+                depth++
+                collected.add(cur)
+                i++
+                continue
+            }
+            val closeMatch = DETAILS_CLOSE_REGEX.find(cur)
+            if (closeMatch != null) {
+                depth--
+                if (depth == 0) {
+                    val beforeClose = cur.substring(0, closeMatch.range.first)
+                    if (beforeClose.isNotBlank()) {
+                        collected.add(beforeClose)
+                    }
+                    closed = true
+                    i++
+                    break
+                }
+            }
+            collected.add(cur)
+            i++
+        }
+        if (!closed) return null
+        return buildDetailsBlockMatch(collected, initiallyOpen, i, context)
+    }
+
+    private fun buildDetailsBlockMatch(
+        innerLines: List<String>,
+        initiallyOpen: Boolean,
+        nextIndex: Int,
+        context: ParseContext,
+    ): DetailsBlockMatch {
+        val joined = innerLines.joinToString("\n")
+        val summaryMatch = SUMMARY_PAIR_REGEX.find(joined)
+        val summaryInlines: List<MarkdownInline>
+        val bodySource: String
+        if (summaryMatch != null) {
+            val rawSummary = summaryMatch.groupValues[1].trim()
+            summaryInlines = if (rawSummary.isNotEmpty()) {
+                parseInlines(rawSummary, context)
+            } else {
+                listOf(MarkdownInline.Text("详情"))
+            }
+            bodySource = (joined.substring(0, summaryMatch.range.first) + "\n" + joined.substring(summaryMatch.range.last + 1)).trim()
+        } else {
+            summaryInlines = listOf(MarkdownInline.Text("详情"))
+            bodySource = joined.trim()
+        }
+        val bodyLines = if (bodySource.isEmpty()) emptyList() else bodySource.split('\n')
+        return DetailsBlockMatch(
+            summary = summaryInlines,
+            bodyLines = bodyLines,
+            initiallyOpen = initiallyOpen,
+            nextIndex = nextIndex,
+        )
+    }
+
+    private fun parseList(
+        lines: List<String>,
+        start: Int,
+        context: ParseContext = ParseContext(),
+    ): Pair<MarkdownBlock.BulletList, Int> {
         val first = matchListLine(lines[start])!!
         val items = mutableListOf<MarkdownListItem>()
         var index = start
@@ -1189,14 +2108,14 @@ object MessageMarkdownParser {
             val taskMatch = if (!first.ordered) TASK_LIST_PREFIX_REGEX.matchEntire(current.content) else null
             val checked = taskMatch?.groupValues?.get(1)?.let { it.equals("x", ignoreCase = true) }
             val firstLineContent = taskMatch?.groupValues?.get(2) ?: current.content
-            val itemLines = mutableListOf(parseInlines(firstLineContent))
+            val itemLines = mutableListOf(parseInlines(firstLineContent, context))
             val nestedLists = mutableListOf<MarkdownBlock.BulletList>()
             index++
 
             while (index < lines.size) {
                 val nested = matchListLine(lines[index])
                 if (nested != null && nested.indent > first.indent) {
-                    val (nestedList, nextIdx) = parseList(lines, index)
+                    val (nestedList, nextIdx) = parseList(lines, index, context)
                     nestedLists.add(nestedList)
                     index = nextIdx
                     continue
@@ -1206,7 +2125,7 @@ object MessageMarkdownParser {
                 }
                 val contTrimmed = lines[index].trim()
                 if (!isMetadataLine(contTrimmed)) {
-                    itemLines.add(parseInlines(contTrimmed))
+                    itemLines.add(parseInlines(contTrimmed, context))
                 }
                 index++
             }
@@ -1221,7 +2140,11 @@ object MessageMarkdownParser {
         ) to index
     }
 
-    private fun tryParseTable(lines: List<String>, start: Int): Pair<MarkdownBlock.Table, Int>? {
+    private fun tryParseTable(
+        lines: List<String>,
+        start: Int,
+        context: ParseContext = ParseContext(),
+    ): Pair<MarkdownBlock.Table, Int>? {
         if (start + 1 >= lines.size) return null
         val headerLine = lines[start]
         val delimLine = lines[start + 1]
@@ -1234,7 +2157,7 @@ object MessageMarkdownParser {
         if (delimCells.isEmpty() || delimCells.any { !TABLE_DELIMITER_CELL_REGEX.matches(it) }) return null
 
         val columnCount = headerCells.size
-        val headers = headerCells.map { parseInlines(it) }
+        val headers = headerCells.map { parseInlines(it, context) }
         val alignments = List(columnCount) { col ->
             val raw = delimCells.getOrNull(col)?.trim().orEmpty()
             val leftColon = raw.startsWith(':')
@@ -1255,7 +2178,7 @@ object MessageMarkdownParser {
             val rawCells = splitTableRow(rowLine)
             val normalizedRow = List(columnCount) { col ->
                 val raw = rawCells.getOrNull(col).orEmpty()
-                parseInlines(raw)
+                parseInlines(raw, context)
             }
             rows.add(normalizedRow)
             index++
@@ -1309,7 +2232,7 @@ object MessageMarkdownParser {
     private fun hasInlineTrigger(source: String): Boolean {
         for (i in 0 until source.length) {
             when (source[i]) {
-                '$', '\\', '`', '!', '[', '<', '*', '_', '~' -> return true
+                '$', '\\', '`', '!', '[', '<', '*', '_', '~', '=', '|' -> return true
                 ':' -> {
                     if (i >= 4 && source.regionMatches(i - 4, "http://", 0, 7, ignoreCase = true)) return true
                     if (i >= 5 && source.regionMatches(i - 5, "https://", 0, 8, ignoreCase = true)) return true
@@ -1319,7 +2242,9 @@ object MessageMarkdownParser {
         return false
     }
 
-    fun parseInlines(source: String): List<MarkdownInline> {
+    fun parseInlines(source: String): List<MarkdownInline> = parseInlines(source, ParseContext())
+
+    private fun parseInlines(source: String, context: ParseContext): List<MarkdownInline> {
         if (source.isEmpty()) return emptyList()
         if (!hasInlineTrigger(source)) return listOf(MarkdownInline.Text(source))
         val result = ArrayList<MarkdownInline>(4)
@@ -1349,7 +2274,7 @@ object MessageMarkdownParser {
                         flushText()
                         result.add(
                             MarkdownInline.InlineMath(
-                                nodes = parseTexNodes(inlineMath.expression),
+                                nodes = parseTexNodes(inlineMath.expression, displayMode = false),
                                 rawExpression = inlineMath.expression,
                             ),
                         )
@@ -1371,7 +2296,7 @@ object MessageMarkdownParser {
                                 flushText()
                                 result.add(
                                     MarkdownInline.InlineMath(
-                                        nodes = parseTexNodes(inlineMath.expression),
+                                        nodes = parseTexNodes(inlineMath.expression, displayMode = false),
                                         rawExpression = inlineMath.expression,
                                     ),
                                 )
@@ -1432,10 +2357,23 @@ object MessageMarkdownParser {
                         index = face.second
                         continue
                     }
+                    if (context.footnoteDefs.isNotEmpty() && index + 1 < len && source[index + 1] == '^') {
+                        val fnRef = FOOTNOTE_REF_REGEX.matchAt(source, index)
+                        if (fnRef != null) {
+                            val label = fnRef.groupValues[1]
+                            val displayIndex = context.registerFootnoteRef(label)
+                            if (displayIndex != null) {
+                                flushText()
+                                result.add(MarkdownInline.FootnoteRef(label = label, displayIndex = displayIndex))
+                                index = fnRef.range.last + 1
+                                continue
+                            }
+                        }
+                    }
                     val link = readMarkdownLink(source, index, isImage = false)
                     if (link != null) {
                         flushText()
-                        val labelInlines = parseInlines(link.label)
+                        val labelInlines = parseInlines(link.label, context)
                         val safeUrl = sanitizeUrl(link.destination, imageOnly = false)
                         if (safeUrl != null) {
                             result.add(MarkdownInline.Link(label = labelInlines, url = safeUrl))
@@ -1445,6 +2383,20 @@ object MessageMarkdownParser {
                         index = link.end
                         continue
                     }
+                    if (context.refLinks.isNotEmpty()) {
+                        val refLink = readReferenceLink(source, index, context.refLinks)
+                        if (refLink != null) {
+                            flushText()
+                            result.add(
+                                MarkdownInline.Link(
+                                    label = parseInlines(refLink.label, context),
+                                    url = refLink.url,
+                                ),
+                            )
+                            index = refLink.end
+                            continue
+                        }
+                    }
                 }
                 '<' -> {
                     val mention = readMention(source, index)
@@ -1452,6 +2404,32 @@ object MessageMarkdownParser {
                         flushText()
                         result.add(mention.first)
                         index = mention.second
+                        continue
+                    }
+                    val brMatch = BR_TAG_REGEX.matchAt(source, index)
+                    if (brMatch != null) {
+                        flushText()
+                        result.add(MarkdownInline.LineBreak)
+                        index = brMatch.range.last + 1
+                        continue
+                    }
+                    val htmlInline = readInlineHtmlTag(source, index)
+                    if (htmlInline != null) {
+                        flushText()
+                        when (htmlInline.tag) {
+                            "kbd" -> if (htmlInline.inner.isNotBlank()) {
+                                result.add(MarkdownInline.KeyboardKey(htmlInline.inner.trim()))
+                            }
+                            "code" -> result.add(MarkdownInline.Code(htmlInline.inner))
+                            "mark" -> result.add(MarkdownInline.Highlight(parseInlines(htmlInline.inner, context)))
+                            "sub" -> result.add(MarkdownInline.Subscript(parseInlines(htmlInline.inner, context)))
+                            "sup" -> result.add(MarkdownInline.Superscript(parseInlines(htmlInline.inner, context)))
+                            "u", "ins" -> result.add(MarkdownInline.Underline(parseInlines(htmlInline.inner, context)))
+                            "del", "s" -> result.add(MarkdownInline.Strikethrough(parseInlines(htmlInline.inner, context)))
+                            "b", "strong" -> result.add(MarkdownInline.Bold(parseInlines(htmlInline.inner, context)))
+                            "i", "em" -> result.add(MarkdownInline.Italic(parseInlines(htmlInline.inner, context)))
+                        }
+                        index = htmlInline.end
                         continue
                     }
                     val end = source.indexOf('>', index + 1)
@@ -1464,6 +2442,17 @@ object MessageMarkdownParser {
                                 MarkdownInline.Link(
                                     label = listOf(MarkdownInline.Text(dest)),
                                     url = safeDest,
+                                ),
+                            )
+                            index = end + 1
+                            continue
+                        }
+                        if (EMAIL_AUTOLINK_REGEX.matches(dest)) {
+                            flushText()
+                            result.add(
+                                MarkdownInline.Link(
+                                    label = listOf(MarkdownInline.Text(dest)),
+                                    url = "mailto:$dest",
                                 ),
                             )
                             index = end + 1
@@ -1485,8 +2474,8 @@ object MessageMarkdownParser {
                         continue
                     }
                 }
-                '*', '_', '~' -> {
-                    val formatted = matchFormatting(source, index)
+                '*', '_', '~', '=', '|' -> {
+                    val formatted = matchFormatting(source, index, context)
                     if (formatted != null) {
                         flushText()
                         result.add(formatted.first)
@@ -1502,6 +2491,80 @@ object MessageMarkdownParser {
 
         flushText()
         return result
+    }
+
+    private fun readInlineHtmlTag(source: String, start: Int): InlineHtmlMatch? {
+        val openMatch = INLINE_HTML_OPEN_REGEX.matchAt(source, start) ?: return null
+        val tag = openMatch.groupValues[1].lowercase()
+        val contentStart = openMatch.range.last + 1
+        val closeToken = "</$tag>"
+        // Support nested same-tag pairs (e.g. <sup>a<sup>b</sup></sup>) while scanning case-insensitively.
+        var depth = 1
+        var cursor = contentStart
+        while (cursor < source.length) {
+            if (source[cursor] == '<') {
+                if (source.regionMatches(cursor, closeToken, 0, closeToken.length, ignoreCase = true)) {
+                    depth--
+                    if (depth == 0) {
+                        return InlineHtmlMatch(
+                            tag = tag,
+                            inner = source.substring(contentStart, cursor),
+                            end = cursor + closeToken.length,
+                        )
+                    }
+                    cursor += closeToken.length
+                    continue
+                }
+                val nestedOpen = INLINE_HTML_OPEN_REGEX.matchAt(source, cursor)
+                if (nestedOpen != null && nestedOpen.groupValues[1].equals(tag, ignoreCase = true)) {
+                    depth++
+                    cursor = nestedOpen.range.last + 1
+                    continue
+                }
+            }
+            cursor++
+        }
+        return null
+    }
+
+    private fun readReferenceLink(
+        source: String,
+        start: Int,
+        refLinks: Map<String, String>,
+    ): ReferenceLinkMatch? {
+        if (start >= source.length || source[start] != '[') return null
+        var bracketDepth = 1
+        var labelEnd = -1
+        var scan = start + 1
+        while (scan < source.length) {
+            val ch = source[scan]
+            if (ch == '\\') {
+                scan += 2
+                continue
+            }
+            if (ch == '[') {
+                bracketDepth++
+            } else if (ch == ']') {
+                bracketDepth--
+                if (bracketDepth == 0) {
+                    labelEnd = scan
+                    break
+                }
+            }
+            scan++
+        }
+        if (labelEnd <= start + 1) return null
+        val label = source.substring(start + 1, labelEnd)
+        if (labelEnd + 1 < source.length && source[labelEnd + 1] == '[') {
+            val refClose = source.indexOf(']', labelEnd + 2)
+            if (refClose > labelEnd + 1) {
+                val rawRef = source.substring(labelEnd + 2, refClose).trim()
+                val key = (if (rawRef.isEmpty()) label else rawRef).trim().lowercase()
+                val url = refLinks[key] ?: return null
+                return ReferenceLinkMatch(label = label, url = url, end = refClose + 1)
+            }
+        }
+        return null
     }
 
     private fun appendCoalesced(target: MutableList<MarkdownInline>, items: List<MarkdownInline>) {
@@ -1525,9 +2588,13 @@ object MessageMarkdownParser {
     private fun isAsciiAlphaNum(ch: Char): Boolean =
         ch in '0'..'9' || ch in 'a'..'z' || ch in 'A'..'Z'
 
-    private fun matchFormatting(source: String, index: Int): Pair<MarkdownInline, Int>? {
+    private fun matchFormatting(
+        source: String,
+        index: Int,
+        context: ParseContext = ParseContext(),
+    ): Pair<MarkdownInline, Int>? {
         val raw = matchFormattingRaw(source, index) ?: return null
-        return raw.format.wrap(parseInlines(raw.inner)) to raw.end
+        return raw.format.wrap(parseInlines(raw.inner, context)) to raw.end
     }
 
     private fun matchFormattingRaw(source: String, index: Int): RawFormatMatch? {
@@ -1548,6 +2615,20 @@ object MessageMarkdownParser {
             } else if (delimChar == '~') {
                 // Only exact `~~...~~` matches strikethrough; 3+ tildes (`~~~`) remain literal waves.
                 if ((index > 0 && source[index - 1] == '~') || source[contentStart] == '~') continue
+            } else if (delimChar == '=') {
+                // Only exact `==...==` matches highlight; protect `===`, `x==1 && y==2`, `!=`.
+                if ((index > 0 && (source[index - 1] == '=' || isAsciiAlphaNum(source[index - 1]) || source[index - 1] in "_!<>")) ||
+                    source[contentStart] == '='
+                ) {
+                    continue
+                }
+            } else if (delimChar == '|') {
+                // Only exact `||...||` matches spoiler; protect `|||` and `a||b||c`.
+                if ((index > 0 && (source[index - 1] == '|' || isAsciiAlphaNum(source[index - 1]))) ||
+                    source[contentStart] == '|'
+                ) {
+                    continue
+                }
             } else if (delim == "*") {
                 if (source[contentStart] == '*') continue
             }
@@ -1573,6 +2654,20 @@ object MessageMarkdownParser {
                     }
                 } else if (delimChar == '~') {
                     if (source[contentEnd - 1] == '~' || (afterEnd < source.length && source[afterEnd] == '~')) {
+                        searchFrom = afterEnd
+                        continue
+                    }
+                } else if (delimChar == '=') {
+                    if (source[contentEnd - 1] == '=' ||
+                        (afterEnd < source.length && (source[afterEnd] == '=' || isAsciiAlphaNum(source[afterEnd]) || source[afterEnd] == '_'))
+                    ) {
+                        searchFrom = afterEnd
+                        continue
+                    }
+                } else if (delimChar == '|') {
+                    if (source[contentEnd - 1] == '|' ||
+                        (afterEnd < source.length && (source[afterEnd] == '|' || isAsciiAlphaNum(source[afterEnd])))
+                    ) {
                         searchFrom = afterEnd
                         continue
                     }
@@ -1816,10 +2911,40 @@ object MessageMarkdownParser {
         return -1
     }
 
-    private fun parseTexSlice(source: String): List<MarkdownTexNode> {
+    private fun parseTexSlice(
+        source: String,
+        displayMode: Boolean = false,
+        depth: Int = 0,
+    ): List<MarkdownTexNode> {
+        if (source.isEmpty()) return emptyList()
+        if (depth >= MAX_TEX_RECURSION_DEPTH) return listOf(MarkdownTexNode.Text(source))
+
+        // Top-level explicit line breaks `\\` outside environments become a multi-row display stack.
+        if (displayMode) {
+            val topLevelRows = splitTexTopLevelRows(source)
+            if (topLevelRows.size > 1) {
+                val parsedRows = topLevelRows
+                    .filter { it.isNotBlank() }
+                    .map { row ->
+                        val cells = splitTexTopLevelCells(row)
+                        cells.map { cell -> parseTexSlice(cell.trim(), displayMode = true, depth = depth + 1) }
+                    }
+                if (parsedRows.size > 1) {
+                    val hasAlignmentCols = parsedRows.any { it.size > 1 }
+                    return listOf(
+                        MarkdownTexNode.Matrix(
+                            rows = parsedRows,
+                            alignment = if (hasAlignmentCols) MarkdownTexMatrixAlignment.ALIGNED else MarkdownTexMatrixAlignment.CENTER,
+                        ),
+                    )
+                }
+            }
+        }
+
         val nodes = mutableListOf<MarkdownTexNode>()
         val textBuf = StringBuilder()
         var index = 0
+        var pendingLimitsOverride: Boolean? = null
 
         fun flushText() {
             if (textBuf.isNotEmpty()) {
@@ -1834,25 +2959,99 @@ object MessageMarkdownParser {
             }
         }
 
+        fun popPreviousAtomForScript(): List<MarkdownTexNode> {
+            // Trim trailing spaces immediately before ^ / _ while keeping earlier text intact
+            while (textBuf.isNotEmpty() && textBuf[textBuf.length - 1] == ' ') {
+                textBuf.setLength(textBuf.length - 1)
+            }
+            if (textBuf.isNotEmpty()) {
+                val lastChar = textBuf[textBuf.length - 1]
+                val atomStart = if (Character.isLowSurrogate(lastChar) && textBuf.length >= 2) {
+                    textBuf.length - 2
+                } else {
+                    textBuf.length - 1
+                }
+                val atom = textBuf.substring(atomStart)
+                textBuf.setLength(atomStart)
+                flushText()
+                return listOf(MarkdownTexNode.Text(atom))
+            }
+            if (nodes.isNotEmpty()) {
+                val prev = nodes.removeAt(nodes.lastIndex)
+                return listOf(prev)
+            }
+            return emptyList()
+        }
+
+        fun isLimitOperatorBase(base: List<MarkdownTexNode>): Boolean {
+            val single = base.singleOrNull() ?: return false
+            val symbolText = when (single) {
+                is MarkdownTexNode.Text -> single.text.trim()
+                is MarkdownTexNode.Styled -> texNodesToPlainText(single.children).trim()
+                else -> return false
+            }
+            return symbolText in TEX_LIMIT_OPERATOR_SYMBOLS
+        }
+
+        fun isIntegralOperatorBase(base: List<MarkdownTexNode>): Boolean {
+            val single = base.singleOrNull() as? MarkdownTexNode.Text ?: return false
+            return single.text.trim() in TEX_BIG_INTEGRAL_SYMBOLS
+        }
+
         while (index < source.length) {
             val ch = source[index]
+
+            if (ch == '\n' || ch == '\r') {
+                // Newlines inside math act as soft whitespace
+                if (textBuf.isNotEmpty() && textBuf[textBuf.length - 1] != ' ') {
+                    textBuf.append(' ')
+                }
+                index++
+                continue
+            }
 
             if (ch == '{') {
                 val group = readLatexGroup(source, index)
                 if (group != null) {
                     flushText()
-                    nodes.addAll(parseTexSlice(group.content))
+                    val inner = parseTexSlice(group.content, displayMode = displayMode, depth = depth + 1)
+                    if (inner.size == 1) {
+                        nodes.add(inner[0])
+                    } else if (inner.isNotEmpty()) {
+                        // Keep multi-node braced group together if immediately followed by ^ or _
+                        val afterGroup = skipSpaces(source, group.end)
+                        val followedByScript = afterGroup < source.length && (source[afterGroup] == '^' || source[afterGroup] == '_')
+                        if (followedByScript) {
+                            nodes.add(MarkdownTexNode.Styled(children = inner))
+                        } else {
+                            nodes.addAll(inner)
+                        }
+                    }
                     index = group.end
                     continue
                 }
             }
 
             if (ch == '\\') {
-                val beginEnd = TEX_BEGIN_END_REGEX.matchAt(source, index)
-                if (beginEnd != null) {
-                    index += beginEnd.value.length
-                    // Strip trailing whitespace/newline immediately following \begin{...}
-                    while (index < source.length && source[index] == '\n') index++
+                // Environment: \begin{env} ... \end{env}
+                val beginEnv = TEX_BEGIN_ENV_REGEX.matchAt(source, index)
+                if (beginEnv != null) {
+                    val envName = beginEnv.groupValues[1].trim()
+                    val envResult = readTexEnvironment(source, index, envName, beginEnv.value.length)
+                    if (envResult != null) {
+                        flushText()
+                        val envNode = parseTexEnvironment(envName, envResult.first, displayMode, depth + 1)
+                        nodes.addAll(envNode)
+                        index = envResult.second
+                        continue
+                    }
+                    index += beginEnv.value.length
+                    continue
+                }
+
+                val strayEnd = TEX_END_ENV_REGEX.matchAt(source, index)
+                if (strayEnd != null) {
+                    index += strayEnd.value.length
                     continue
                 }
 
@@ -1864,7 +3063,7 @@ object MessageMarkdownParser {
                     if (colorGroup != null && contentGroup != null) {
                         flushText()
                         val color = colorGroup.content.trim()
-                        val children = parseTexSlice(contentGroup.content)
+                        val children = parseTexSlice(contentGroup.content, displayMode = displayMode, depth = depth + 1)
                         if (isSafeTexColor(color)) {
                             val isBg = colorCmd.groupValues[1] == "colorbox"
                             nodes.add(
@@ -1886,48 +3085,193 @@ object MessageMarkdownParser {
                 if (cmdMatch != null) {
                     val cmdName = cmdMatch.groupValues[1]
                     val afterCmd = index + cmdMatch.value.length
+
+                    if (cmdName == "left") {
+                        val delimMatch = readPairedLeftRight(source, afterCmd)
+                        if (delimMatch != null) {
+                            flushText()
+                            nodes.add(
+                                MarkdownTexNode.Delimited(
+                                    open = delimMatch.open,
+                                    close = delimMatch.close,
+                                    children = parseTexSlice(delimMatch.inner.trim(), displayMode = displayMode, depth = depth + 1),
+                                ),
+                            )
+                            index = delimMatch.end
+                            continue
+                        }
+                    }
+
+                    if (cmdName == "right") {
+                        val delim = readTexDelimiterToken(source, skipSpaces(source, afterCmd))
+                        if (delim != null) {
+                            if (delim.first.isNotEmpty()) textBuf.append(delim.first)
+                            index = delim.second
+                            continue
+                        }
+                        index = afterCmd
+                        continue
+                    }
+
+                    if (cmdName in TEX_DELIM_SIZE_MODIFIERS) {
+                        val delim = readTexDelimiterToken(source, skipSpaces(source, afterCmd))
+                        if (delim != null) {
+                            if (delim.first.isNotEmpty()) textBuf.append(delim.first)
+                            index = delim.second
+                            continue
+                        }
+                        index = afterCmd
+                        continue
+                    }
+
+                    if (cmdName == "limits") {
+                        pendingLimitsOverride = true
+                        index = afterCmd
+                        continue
+                    }
+                    if (cmdName == "nolimits") {
+                        pendingLimitsOverride = false
+                        index = afterCmd
+                        continue
+                    }
+                    if (cmdName in TEX_IGNORED_COMMANDS) {
+                        index = afterCmd
+                        continue
+                    }
+
                     when (cmdName) {
-                        "textbf", "mathbf", "boldsymbol" -> {
-                            val group = readLatexGroup(source, skipSpaces(source, afterCmd))
-                            if (group != null) {
+                        "textbf", "mathbf", "boldsymbol", "bm", "symbf" -> {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
                                 flushText()
-                                nodes.add(MarkdownTexNode.Styled(bold = true, children = parseTexSlice(group.content)))
-                                index = group.end
+                                nodes.add(
+                                    MarkdownTexNode.Styled(
+                                        bold = true,
+                                        children = parseTexSlice(arg.content, displayMode = displayMode, depth = depth + 1),
+                                    ),
+                                )
+                                index = arg.end
                                 continue
                             }
                         }
                         "textit", "emph", "mathit" -> {
-                            val group = readLatexGroup(source, skipSpaces(source, afterCmd))
-                            if (group != null) {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
                                 flushText()
-                                nodes.add(MarkdownTexNode.Styled(italic = true, children = parseTexSlice(group.content)))
-                                index = group.end
+                                nodes.add(
+                                    MarkdownTexNode.Styled(
+                                        italic = true,
+                                        children = parseTexSlice(arg.content, displayMode = displayMode, depth = depth + 1),
+                                    ),
+                                )
+                                index = arg.end
                                 continue
                             }
                         }
                         "underline" -> {
-                            val group = readLatexGroup(source, skipSpaces(source, afterCmd))
-                            if (group != null) {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
                                 flushText()
-                                nodes.add(MarkdownTexNode.Styled(underline = true, children = parseTexSlice(group.content)))
-                                index = group.end
+                                nodes.add(
+                                    MarkdownTexNode.Styled(
+                                        underline = true,
+                                        children = parseTexSlice(arg.content, displayMode = displayMode, depth = depth + 1),
+                                    ),
+                                )
+                                index = arg.end
                                 continue
                             }
                         }
-                        "text", "mathrm", "operatorname" -> {
-                            val group = readLatexGroup(source, skipSpaces(source, afterCmd))
-                            if (group != null) {
+                        "text", "textrm", "mathrm", "operatorname" -> {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
                                 flushText()
-                                nodes.addAll(parseTexSlice(group.content))
-                                index = group.end
+                                nodes.add(
+                                    MarkdownTexNode.Styled(
+                                        fontStyle = MarkdownTexFontStyle.UPRIGHT,
+                                        children = parseTexSlice(arg.content, displayMode = false, depth = depth + 1),
+                                    ),
+                                )
+                                index = arg.end
                                 continue
                             }
                         }
-                        "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "huge" -> {
+                        "mathsf", "textsf" -> {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
+                                flushText()
+                                nodes.add(
+                                    MarkdownTexNode.Styled(
+                                        fontStyle = MarkdownTexFontStyle.SANS,
+                                        children = parseTexSlice(arg.content, displayMode = false, depth = depth + 1),
+                                    ),
+                                )
+                                index = arg.end
+                                continue
+                            }
+                        }
+                        "mathtt", "texttt" -> {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
+                                flushText()
+                                nodes.add(
+                                    MarkdownTexNode.Styled(
+                                        fontStyle = MarkdownTexFontStyle.MONOSPACE,
+                                        children = parseTexSlice(arg.content, displayMode = false, depth = depth + 1),
+                                    ),
+                                )
+                                index = arg.end
+                                continue
+                            }
+                        }
+                        "mathbb", "Bbb" -> {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
+                                textBuf.append(mapMathBlackboardBold(arg.content))
+                                index = arg.end
+                                continue
+                            }
+                        }
+                        "mathcal", "mathscr" -> {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
+                                textBuf.append(mapMathCalligraphic(arg.content))
+                                index = arg.end
+                                continue
+                            }
+                        }
+                        "mathfrak" -> {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
+                                textBuf.append(mapMathFraktur(arg.content))
+                                index = arg.end
+                                continue
+                            }
+                        }
+                        "pmod" -> {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
+                                flushText()
+                                nodes.add(MarkdownTexNode.Text(" ("))
+                                nodes.add(
+                                    MarkdownTexNode.Styled(
+                                        fontStyle = MarkdownTexFontStyle.UPRIGHT,
+                                        children = listOf(MarkdownTexNode.Text("mod ")),
+                                    ),
+                                )
+                                nodes.addAll(parseTexSlice(arg.content, displayMode = false, depth = depth + 1))
+                                nodes.add(MarkdownTexNode.Text(")"))
+                                index = arg.end
+                                continue
+                            }
+                        }
+                        "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge" -> {
                             val scale = when (cmdName) {
                                 "tiny", "scriptsize" -> 0.72f
                                 "footnotesize", "small" -> 0.85f
-                                "large", "Large", "huge" -> 1.18f
+                                "large" -> 1.12f
+                                "Large", "LARGE" -> 1.22f
+                                "huge", "Huge" -> 1.35f
                                 else -> 1.0f
                             }
                             val spaced = skipSpaces(source, afterCmd)
@@ -1937,19 +3281,18 @@ object MessageMarkdownParser {
                                 nodes.add(
                                     MarkdownTexNode.Styled(
                                         sizeScale = scale,
-                                        children = parseTexSlice(group.content),
+                                        children = parseTexSlice(group.content, displayMode = displayMode, depth = depth + 1),
                                     ),
                                 )
                                 index = group.end
                                 continue
                             }
-                            // Declaration style: \tiny 后续小字 applies to remainder of current scope.
                             flushText()
                             val remainder = source.substring(spaced)
                             nodes.add(
                                 MarkdownTexNode.Styled(
                                     sizeScale = scale,
-                                    children = parseTexSlice(remainder),
+                                    children = parseTexSlice(remainder, displayMode = displayMode, depth = depth + 1),
                                 ),
                             )
                             return nodes
@@ -1959,54 +3302,203 @@ object MessageMarkdownParser {
                             val labelGroup = urlGroup?.let { readLatexGroup(source, skipSpaces(source, it.end)) }
                             if (labelGroup != null) {
                                 flushText()
-                                nodes.addAll(parseTexSlice(labelGroup.content))
+                                nodes.addAll(parseTexSlice(labelGroup.content, displayMode = displayMode, depth = depth + 1))
                                 index = labelGroup.end
                                 continue
                             }
                         }
-                        "frac", "dfrac", "tfrac" -> {
-                            val numGroup = readLatexGroup(source, skipSpaces(source, afterCmd))
-                            val denGroup = numGroup?.let { readLatexGroup(source, skipSpaces(source, it.end)) }
-                            if (numGroup != null && denGroup != null) {
+                        "tag" -> {
+                            val tagArg = readLatexGroup(source, skipSpaces(source, afterCmd))
+                            if (tagArg != null) {
                                 flushText()
-                                val numText = texNodesToPlainText(parseTexSlice(numGroup.content)).trim()
-                                val denText = texNodesToPlainText(parseTexSlice(denGroup.content)).trim()
-                                textBuf.append(if (numText.contains(' ') || numText.contains('+') || numText.contains('-')) "($numText)" else numText)
-                                textBuf.append('/')
-                                textBuf.append(if (denText.contains(' ') || denText.contains('+') || denText.contains('-')) "($denText)" else denText)
-                                index = denGroup.end
+                                nodes.add(MarkdownTexNode.Text("  (${tagArg.content.trim()})"))
+                                index = tagArg.end
+                                continue
+                            }
+                        }
+                        "phantom", "hphantom", "vphantom" -> {
+                            val arg = readLatexGroup(source, skipSpaces(source, afterCmd))
+                            if (arg != null) {
+                                textBuf.append(' ')
+                                index = arg.end
+                                continue
+                            }
+                        }
+                        "frac", "dfrac", "tfrac", "cfrac" -> {
+                            val numArg = readTexAtomArg(source, afterCmd)
+                            val denArg = numArg?.let { readTexAtomArg(source, it.end) }
+                            if (numArg != null && denArg != null) {
+                                flushText()
+                                val childDisplay = cmdName == "dfrac" || cmdName == "cfrac"
+                                nodes.add(
+                                    MarkdownTexNode.Fraction(
+                                        numerator = parseTexSlice(numArg.content, displayMode = childDisplay, depth = depth + 1),
+                                        denominator = parseTexSlice(denArg.content, displayMode = childDisplay, depth = depth + 1),
+                                        showBar = true,
+                                    ),
+                                )
+                                index = denArg.end
+                                continue
+                            }
+                        }
+                        "binom", "dbinom", "tbinom" -> {
+                            val numArg = readTexAtomArg(source, afterCmd)
+                            val denArg = numArg?.let { readTexAtomArg(source, it.end) }
+                            if (numArg != null && denArg != null) {
+                                flushText()
+                                nodes.add(
+                                    MarkdownTexNode.Fraction(
+                                        numerator = parseTexSlice(numArg.content, displayMode = false, depth = depth + 1),
+                                        denominator = parseTexSlice(denArg.content, displayMode = false, depth = depth + 1),
+                                        showBar = false,
+                                        openDelimiter = "(",
+                                        closeDelimiter = ")",
+                                    ),
+                                )
+                                index = denArg.end
                                 continue
                             }
                         }
                         "sqrt" -> {
                             var cursor = skipSpaces(source, afterCmd)
-                            var rootIndexText = ""
+                            var rootIndexNodes: List<MarkdownTexNode>? = null
                             if (cursor < source.length && source[cursor] == '[') {
                                 val endBracket = source.indexOf(']', cursor + 1)
                                 if (endBracket > cursor) {
-                                    rootIndexText = source.substring(cursor + 1, endBracket).trim()
+                                    val idxRaw = source.substring(cursor + 1, endBracket).trim()
+                                    if (idxRaw.isNotEmpty()) {
+                                        rootIndexNodes = parseTexSlice(idxRaw, displayMode = false, depth = depth + 1)
+                                    }
                                     cursor = skipSpaces(source, endBracket + 1)
                                 }
                             }
-                            val radicand = readLatexGroup(source, cursor)
+                            val radicand = readTexAtomArg(source, cursor)
                             if (radicand != null) {
                                 flushText()
-                                val inner = texNodesToPlainText(parseTexSlice(radicand.content)).trim()
-                                val prefix = if (rootIndexText.isNotEmpty()) {
-                                    "${mapSuperscripts(rootIndexText) ?: rootIndexText}√"
-                                } else {
-                                    "√"
-                                }
-                                textBuf.append("$prefix($inner)")
+                                nodes.add(
+                                    MarkdownTexNode.Radical(
+                                        index = rootIndexNodes,
+                                        radicand = parseTexSlice(radicand.content, displayMode = false, depth = depth + 1),
+                                    ),
+                                )
                                 index = radicand.end
                                 continue
                             }
                         }
+                        "hat", "widehat", "bar", "overline", "vec", "overrightarrow", "overleftarrow",
+                        "tilde", "widetilde", "dot", "ddot", "cancel",
+                        -> {
+                            val arg = readTexAtomArg(source, afterCmd)
+                            if (arg != null) {
+                                flushText()
+                                val accentKind = when (cmdName) {
+                                    "hat" -> MarkdownTexAccent.HAT
+                                    "widehat" -> MarkdownTexAccent.WIDEHAT
+                                    "bar" -> MarkdownTexAccent.BAR
+                                    "overline" -> MarkdownTexAccent.OVERLINE
+                                    "vec" -> MarkdownTexAccent.VEC
+                                    "overrightarrow" -> MarkdownTexAccent.OVER_RIGHT_ARROW
+                                    "overleftarrow" -> MarkdownTexAccent.OVER_LEFT_ARROW
+                                    "tilde" -> MarkdownTexAccent.TILDE
+                                    "widetilde" -> MarkdownTexAccent.WIDETILDE
+                                    "dot" -> MarkdownTexAccent.DOT
+                                    "ddot" -> MarkdownTexAccent.DDOT
+                                    else -> MarkdownTexAccent.CANCEL
+                                }
+                                nodes.add(
+                                    MarkdownTexNode.Accent(
+                                        accent = accentKind,
+                                        body = parseTexSlice(arg.content, displayMode = false, depth = depth + 1),
+                                    ),
+                                )
+                                index = arg.end
+                                continue
+                            }
+                        }
+                        "overbrace", "underbrace" -> {
+                            val bodyArg = readTexAtomArg(source, afterCmd)
+                            if (bodyArg != null) {
+                                flushText()
+                                val isOver = cmdName == "overbrace"
+                                var nextCursor = bodyArg.end
+                                var annotationNodes: List<MarkdownTexNode>? = null
+                                val peekPos = skipSpaces(source, nextCursor)
+                                val expectedScriptChar = if (isOver) '^' else '_'
+                                if (peekPos < source.length && source[peekPos] == expectedScriptChar) {
+                                    val noteArg = readTexAtomArg(source, peekPos + 1)
+                                    if (noteArg != null) {
+                                        annotationNodes = parseTexSlice(noteArg.content, displayMode = false, depth = depth + 1)
+                                        nextCursor = noteArg.end
+                                    }
+                                }
+                                nodes.add(
+                                    MarkdownTexNode.Accent(
+                                        accent = if (isOver) MarkdownTexAccent.OVERBRACE else MarkdownTexAccent.UNDERBRACE,
+                                        body = parseTexSlice(bodyArg.content, displayMode = false, depth = depth + 1),
+                                        annotation = annotationNodes,
+                                    ),
+                                )
+                                index = nextCursor
+                                continue
+                            }
+                        }
+                        "overset", "underset", "stackrel" -> {
+                            val noteArg = readTexAtomArg(source, afterCmd)
+                            val bodyArg = noteArg?.let { readTexAtomArg(source, it.end) }
+                            if (noteArg != null && bodyArg != null) {
+                                flushText()
+                                nodes.add(
+                                    MarkdownTexNode.Accent(
+                                        accent = if (cmdName == "underset") MarkdownTexAccent.UNDERSET else MarkdownTexAccent.OVERSET,
+                                        body = parseTexSlice(bodyArg.content, displayMode = false, depth = depth + 1),
+                                        annotation = parseTexSlice(noteArg.content, displayMode = false, depth = depth + 1),
+                                    ),
+                                )
+                                index = bodyArg.end
+                                continue
+                            }
+                        }
+                        "xrightarrow", "xleftarrow" -> {
+                            var cursor = skipSpaces(source, afterCmd)
+                            if (cursor < source.length && source[cursor] == '[') {
+                                val closeBr = source.indexOf(']', cursor + 1)
+                                if (closeBr > cursor) cursor = skipSpaces(source, closeBr + 1)
+                            }
+                            val labelArg = readTexAtomArg(source, cursor)
+                            if (labelArg != null) {
+                                flushText()
+                                val arrowSym = if (cmdName == "xrightarrow") "⟶" else "⟵"
+                                nodes.add(
+                                    MarkdownTexNode.Accent(
+                                        accent = MarkdownTexAccent.OVERSET,
+                                        body = listOf(MarkdownTexNode.Text(arrowSym)),
+                                        annotation = parseTexSlice(labelArg.content, displayMode = false, depth = depth + 1),
+                                    ),
+                                )
+                                index = labelArg.end
+                                continue
+                            }
+                        }
                         else -> {
+                            if (cmdName in TEX_UPRIGHT_OPERATORS) {
+                                flushText()
+                                nodes.add(
+                                    MarkdownTexNode.Styled(
+                                        fontStyle = MarkdownTexFontStyle.UPRIGHT,
+                                        children = listOf(MarkdownTexNode.Text(cmdName)),
+                                    ),
+                                )
+                                index = if (afterCmd < source.length && source[afterCmd] == ' ') afterCmd + 1 else afterCmd
+                                continue
+                            }
                             val symbol = TEX_SYMBOLS[cmdName]
                             if (symbol != null) {
-                                textBuf.append(symbol)
-                                // Skip single trailing space after alphabetic TeX command
+                                if (symbol in TEX_LIMIT_OPERATOR_SYMBOLS || symbol in TEX_BIG_INTEGRAL_SYMBOLS) {
+                                    flushText()
+                                    nodes.add(MarkdownTexNode.Text(symbol))
+                                } else {
+                                    textBuf.append(symbol)
+                                }
                                 index = if (cmdName[0].isLetter() && afterCmd < source.length && source[afterCmd] == ' ') {
                                     afterCmd + 1
                                 } else {
@@ -2016,7 +3508,7 @@ object MessageMarkdownParser {
                             }
                         }
                     }
-                    // Unknown command: skip the backslash + command name gracefully or render cleanly
+                    // Unknown command: skip cleanly
                     index = afterCmd
                     continue
                 }
@@ -2024,47 +3516,376 @@ object MessageMarkdownParser {
 
             if ((ch == '^' || ch == '_') && index + 1 < source.length) {
                 val isSuper = ch == '^'
-                val nextPos = skipSpaces(source, index + 1)
-                val group = if (nextPos < source.length && source[nextPos] == '{') {
-                    readLatexGroup(source, nextPos)
-                } else {
-                    null
+                val arg = readTexAtomArg(source, index + 1)
+                if (arg != null) {
+                    val scriptNodes = parseTexSlice(arg.content, displayMode = false, depth = depth + 1)
+                    // Merge adjacent _ and ^ onto the same Script node (e.g., x_i^2 or \sum_{i=1}^{n})
+                    val lastExisting = if (textBuf.isEmpty()) nodes.lastOrNull() as? MarkdownTexNode.Script else null
+                    if (lastExisting != null && ((isSuper && lastExisting.superscript == null) || (!isSuper && lastExisting.subscript == null))) {
+                        nodes[nodes.lastIndex] = if (isSuper) {
+                            lastExisting.copy(superscript = scriptNodes)
+                        } else {
+                            lastExisting.copy(subscript = scriptNodes)
+                        }
+                    } else {
+                        val baseNodes = popPreviousAtomForScript()
+                        val override = pendingLimitsOverride
+                        pendingLimitsOverride = null
+                        val effectiveLimits = override ?: (displayMode && isLimitOperatorBase(baseNodes))
+                        nodes.add(
+                            MarkdownTexNode.Script(
+                                base = baseNodes,
+                                superscript = if (isSuper) scriptNodes else null,
+                                subscript = if (!isSuper) scriptNodes else null,
+                                limitsStyle = effectiveLimits,
+                            ),
+                        )
+                    }
+                    index = arg.end
+                    continue
                 }
-                val rawArg: String
-                val endPos: Int
-                if (group != null) {
-                    rawArg = texNodesToPlainText(parseTexSlice(group.content)).trim()
-                    endPos = group.end
-                } else if (nextPos < source.length) {
-                    rawArg = source[nextPos].toString()
-                    endPos = nextPos + 1
-                } else {
-                    rawArg = ""
-                    endPos = index + 1
-                }
-                val mapped = if (isSuper) mapSuperscripts(rawArg) else mapSubscripts(rawArg)
-                if (mapped != null) {
-                    textBuf.append(mapped)
-                } else {
-                    textBuf.append(if (isSuper) "^($rawArg)" else "_$rawArg")
-                }
-                index = endPos
-                continue
             }
 
             if (ch == '&') {
-                // Alignment tab inside aligned/matrix blocks
                 textBuf.append(' ')
                 index++
                 continue
             }
 
+            pendingLimitsOverride = null
             textBuf.append(ch)
             index++
         }
 
         flushText()
         return nodes
+    }
+
+    private data class PairedDelimiterMatch(
+        val open: String,
+        val close: String,
+        val inner: String,
+        val end: Int,
+    )
+
+    private fun readTexDelimiterToken(source: String, start: Int): Pair<String, Int>? {
+        if (start >= source.length) return null
+        val ch = source[start]
+        if (ch == '.') return "" to (start + 1)
+        if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '|' || ch == '/' || ch == '<' || ch == '>') {
+            return ch.toString() to (start + 1)
+        }
+        if (ch == '\\' && start + 1 < source.length) {
+            val cmdMatch = TEX_COMMAND_REGEX.matchAt(source, start) ?: return null
+            val name = cmdMatch.groupValues[1]
+            val end = start + cmdMatch.value.length
+            val mapped = when (name) {
+                "{" -> "{"
+                "}" -> "}"
+                "|", "Vert", "lVert", "rVert" -> "‖"
+                "vert", "lvert", "rvert" -> "|"
+                "langle" -> "⟨"
+                "rangle" -> "⟩"
+                "lfloor" -> "⌊"
+                "rfloor" -> "⌋"
+                "lceil" -> "⌈"
+                "rceil" -> "⌉"
+                "backslash" -> "\\"
+                else -> return null
+            }
+            return mapped to end
+        }
+        return null
+    }
+
+    private fun readPairedLeftRight(source: String, afterLeft: Int): PairedDelimiterMatch? {
+        val openStart = skipSpaces(source, afterLeft)
+        val openToken = readTexDelimiterToken(source, openStart) ?: return null
+        val innerStart = openToken.second
+        var depth = 1
+        var cursor = innerStart
+        while (cursor < source.length) {
+            if (source[cursor] == '\\') {
+                val cmd = TEX_COMMAND_REGEX.matchAt(source, cursor)
+                if (cmd != null) {
+                    val name = cmd.groupValues[1]
+                    val nextPos = cursor + cmd.value.length
+                    if (name == "left") {
+                        depth++
+                        cursor = nextPos
+                        continue
+                    } else if (name == "right") {
+                        depth--
+                        if (depth == 0) {
+                            val closeStart = skipSpaces(source, nextPos)
+                            val closeToken = readTexDelimiterToken(source, closeStart) ?: return null
+                            return PairedDelimiterMatch(
+                                open = openToken.first,
+                                close = closeToken.first,
+                                inner = source.substring(innerStart, cursor),
+                                end = closeToken.second,
+                            )
+                        }
+                        cursor = nextPos
+                        continue
+                    }
+                    cursor = nextPos
+                    continue
+                }
+            }
+            cursor++
+        }
+        return null
+    }
+
+    private fun readTexEnvironment(
+        source: String,
+        start: Int,
+        envName: String,
+        beginLen: Int,
+    ): Pair<String, Int>? {
+        val bodyStart = start + beginLen
+        var depth = 1
+        var cursor = bodyStart
+        while (cursor < source.length) {
+            if (source[cursor] == '\\') {
+                val nestedBegin = TEX_BEGIN_ENV_REGEX.matchAt(source, cursor)
+                if (nestedBegin != null) {
+                    if (nestedBegin.groupValues[1].trim() == envName) depth++
+                    cursor += nestedBegin.value.length
+                    continue
+                }
+                val endMatch = TEX_END_ENV_REGEX.matchAt(source, cursor)
+                if (endMatch != null) {
+                    if (endMatch.groupValues[1].trim() == envName) {
+                        depth--
+                        if (depth == 0) {
+                            return source.substring(bodyStart, cursor) to (cursor + endMatch.value.length)
+                        }
+                    }
+                    cursor += endMatch.value.length
+                    continue
+                }
+                cursor += 2
+                continue
+            }
+            cursor++
+        }
+        return null
+    }
+
+    private fun parseTexEnvironment(
+        envName: String,
+        rawBody: String,
+        displayMode: Boolean,
+        depth: Int,
+    ): List<MarkdownTexNode> {
+        var body = rawBody.trim()
+        if (envName == "equation" || envName == "equation*") {
+            return parseTexSlice(body, displayMode = true, depth = depth)
+        }
+        if (envName == "array") {
+            val colSpec = readLatexGroup(body, 0)
+            if (colSpec != null) {
+                body = body.substring(colSpec.end).trim()
+            }
+        }
+        val rawRows = splitTexTopLevelRows(body)
+        val nonEmptyRows = if (rawRows.size > 1 && rawRows.last().isBlank()) rawRows.dropLast(1) else rawRows
+        val parsedRows = nonEmptyRows.map { rowStr ->
+            splitTexTopLevelCells(rowStr).map { cell ->
+                parseTexSlice(cell.trim(), displayMode = envName == "dcases" || envName == "aligned" || envName == "align" || envName == "align*", depth = depth)
+            }
+        }
+        if (parsedRows.isEmpty()) return emptyList()
+        val (openDelim, closeDelim, alignment) = when (envName) {
+            "pmatrix" -> Triple("(", ")", MarkdownTexMatrixAlignment.CENTER)
+            "bmatrix" -> Triple("[", "]", MarkdownTexMatrixAlignment.CENTER)
+            "Bmatrix" -> Triple("{", "}", MarkdownTexMatrixAlignment.CENTER)
+            "vmatrix" -> Triple("|", "|", MarkdownTexMatrixAlignment.CENTER)
+            "Vmatrix" -> Triple("‖", "‖", MarkdownTexMatrixAlignment.CENTER)
+            "cases", "dcases" -> Triple("{", "", MarkdownTexMatrixAlignment.LEFT)
+            "rcases" -> Triple("", "}", MarkdownTexMatrixAlignment.LEFT)
+            "aligned", "align", "align*", "split", "eqnarray", "eqnarray*" ->
+                Triple("", "", MarkdownTexMatrixAlignment.ALIGNED)
+            "gathered", "gather", "gather*", "multline", "multline*" ->
+                Triple("", "", MarkdownTexMatrixAlignment.CENTER)
+            else -> Triple("", "", MarkdownTexMatrixAlignment.CENTER)
+        }
+        val matrix = MarkdownTexNode.Matrix(
+            rows = parsedRows,
+            openDelimiter = openDelim,
+            closeDelimiter = closeDelim,
+            alignment = alignment,
+        )
+        return if (envName == "smallmatrix") {
+            listOf(MarkdownTexNode.Styled(sizeScale = 0.78f, children = listOf(matrix)))
+        } else {
+            listOf(matrix)
+        }
+    }
+
+    private fun splitTexTopLevelRows(source: String): List<String> {
+        val rows = mutableListOf<String>()
+        var braceDepth = 0
+        var envDepth = 0
+        var start = 0
+        var i = 0
+        while (i < source.length) {
+            val ch = source[i]
+            if (ch == '{') {
+                braceDepth++
+                i++
+                continue
+            }
+            if (ch == '}') {
+                if (braceDepth > 0) braceDepth--
+                i++
+                continue
+            }
+            if (ch == '\\') {
+                val beginM = TEX_BEGIN_ENV_REGEX.matchAt(source, i)
+                if (beginM != null) {
+                    envDepth++
+                    i += beginM.value.length
+                    continue
+                }
+                val endM = TEX_END_ENV_REGEX.matchAt(source, i)
+                if (endM != null) {
+                    if (envDepth > 0) envDepth--
+                    i += endM.value.length
+                    continue
+                }
+                if (braceDepth == 0 && envDepth == 0 && i + 1 < source.length && source[i + 1] == '\\') {
+                    rows.add(source.substring(start, i))
+                    var next = i + 2
+                    if (next < source.length && source[next] == '*') next++
+                    val spacing = TEX_ROW_SPACING_REGEX.matchAt(source, next)
+                    if (spacing != null) next += spacing.value.length
+                    start = next
+                    i = next
+                    continue
+                }
+                i += 2
+                continue
+            }
+            i++
+        }
+        rows.add(source.substring(start))
+        return rows
+    }
+
+    private fun splitTexTopLevelCells(row: String): List<String> {
+        val cells = mutableListOf<String>()
+        var braceDepth = 0
+        var envDepth = 0
+        var start = 0
+        var i = 0
+        while (i < row.length) {
+            val ch = row[i]
+            if (ch == '{') {
+                braceDepth++
+                i++
+                continue
+            }
+            if (ch == '}') {
+                if (braceDepth > 0) braceDepth--
+                i++
+                continue
+            }
+            if (ch == '\\') {
+                val beginM = TEX_BEGIN_ENV_REGEX.matchAt(row, i)
+                if (beginM != null) {
+                    envDepth++
+                    i += beginM.value.length
+                    continue
+                }
+                val endM = TEX_END_ENV_REGEX.matchAt(row, i)
+                if (endM != null) {
+                    if (envDepth > 0) envDepth--
+                    i += endM.value.length
+                    continue
+                }
+                i += 2
+                continue
+            }
+            if (ch == '&' && braceDepth == 0 && envDepth == 0) {
+                cells.add(row.substring(start, i))
+                start = i + 1
+            }
+            i++
+        }
+        cells.add(row.substring(start))
+        return cells
+    }
+
+    private fun readTexAtomArg(source: String, start: Int): TexGroup? {
+        val pos = skipSpaces(source, start)
+        if (pos >= source.length) return null
+        if (source[pos] == '{') {
+            return readLatexGroup(source, pos)
+        }
+        if (source[pos] == '\\') {
+            val cmd = TEX_COMMAND_REGEX.matchAt(source, pos)
+            if (cmd != null) {
+                val cmdEnd = pos + cmd.value.length
+                return TexGroup(content = source.substring(pos, cmdEnd), end = cmdEnd)
+            }
+        }
+        return TexGroup(content = source[pos].toString(), end = pos + 1)
+    }
+
+    private fun mapMathBlackboardBold(input: String): String = buildString(input.length * 2) {
+        for (ch in input) {
+            val mapped = when (ch) {
+                'C' -> "ℂ"
+                'H' -> "ℍ"
+                'N' -> "ℕ"
+                'P' -> "ℙ"
+                'Q' -> "ℚ"
+                'R' -> "ℝ"
+                'Z' -> "ℤ"
+                in 'A'..'Z' -> String(Character.toChars(0x1D538 + (ch - 'A')))
+                in 'a'..'z' -> String(Character.toChars(0x1D552 + (ch - 'a')))
+                in '0'..'9' -> String(Character.toChars(0x1D7D8 + (ch - '0')))
+                else -> ch.toString()
+            }
+            append(mapped)
+        }
+    }
+
+    private fun mapMathCalligraphic(input: String): String = buildString(input.length * 2) {
+        for (ch in input) {
+            val mapped = when (ch) {
+                'B' -> "ℬ"
+                'E' -> "ℰ"
+                'F' -> "ℱ"
+                'H' -> "ℋ"
+                'I' -> "ℐ"
+                'L' -> "ℒ"
+                'M' -> "ℳ"
+                'R' -> "ℛ"
+                in 'A'..'Z' -> String(Character.toChars(0x1D49C + (ch - 'A')))
+                else -> ch.toString()
+            }
+            append(mapped)
+        }
+    }
+
+    private fun mapMathFraktur(input: String): String = buildString(input.length * 2) {
+        for (ch in input) {
+            val mapped = when (ch) {
+                'C' -> "ℭ"
+                'H' -> "ℌ"
+                'I' -> "ℑ"
+                'R' -> "ℜ"
+                'Z' -> "ℨ"
+                in 'A'..'Z' -> String(Character.toChars(0x1D504 + (ch - 'A')))
+                in 'a'..'z' -> String(Character.toChars(0x1D51E + (ch - 'a')))
+                else -> ch.toString()
+            }
+            append(mapped)
+        }
     }
 
     private fun mapSuperscripts(input: String): String? {
@@ -2167,6 +3988,7 @@ object MessageMarkdownParser {
         val firstChar = line[firstNonWs]
         when (firstChar) {
             '>' -> return true
+            '<' -> if (firstNonWs <= 3 && DETAILS_OPEN_REGEX.matches(line)) return true
             '#' -> if (firstNonWs <= 3 && HEADING_REGEX.matches(line)) return true
             '$' -> if (firstNonWs + 1 < line.length && line[firstNonWs + 1] == '$') return true
             '\\' -> if (firstNonWs + 1 < line.length && line[firstNonWs + 1] == '[') return true

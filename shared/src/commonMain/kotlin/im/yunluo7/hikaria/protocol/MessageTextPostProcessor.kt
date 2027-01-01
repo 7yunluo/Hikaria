@@ -179,6 +179,26 @@ object MessageTextPostProcessor {
             val next = processMarkdownBlocks(block.blocks, options)
             if (next === block.blocks) block else block.copy(blocks = next)
         }
+        is MarkdownBlock.Alert -> {
+            val next = processMarkdownBlocks(block.blocks, options)
+            if (next === block.blocks) block else block.copy(blocks = next)
+        }
+        is MarkdownBlock.Details -> {
+            val nextSummary = processMarkdownInlines(block.summary, options)
+            val nextBlocks = processMarkdownBlocks(block.blocks, options)
+            if (nextSummary === block.summary && nextBlocks === block.blocks) {
+                block
+            } else {
+                block.copy(summary = nextSummary, blocks = nextBlocks)
+            }
+        }
+        is MarkdownBlock.FootnoteSection -> {
+            val nextItems = mapCopyOnWrite(block.items) { item ->
+                val nextBlocks = processMarkdownBlocks(item.blocks, options)
+                if (nextBlocks === item.blocks) item else item.copy(blocks = nextBlocks)
+            }
+            if (nextItems === block.items) block else block.copy(items = nextItems)
+        }
         is MarkdownBlock.BulletList -> {
             val next = mapCopyOnWrite(block.items) { item -> processMarkdownListItem(item, options) }
             if (next === block.items) block else block.copy(items = next)
@@ -245,11 +265,34 @@ object MessageTextPostProcessor {
                 val next = processMarkdownInlines(inline.children, options)
                 if (next === inline.children) inline else inline.copy(children = next)
             }
+            is MarkdownInline.Underline -> {
+                val next = processMarkdownInlines(inline.children, options)
+                if (next === inline.children) inline else inline.copy(children = next)
+            }
+            is MarkdownInline.Highlight -> {
+                val next = processMarkdownInlines(inline.children, options)
+                if (next === inline.children) inline else inline.copy(children = next)
+            }
+            is MarkdownInline.Spoiler -> {
+                val next = processMarkdownInlines(inline.children, options)
+                if (next === inline.children) inline else inline.copy(children = next)
+            }
+            is MarkdownInline.Subscript -> {
+                val next = processMarkdownInlines(inline.children, options)
+                if (next === inline.children) inline else inline.copy(children = next)
+            }
+            is MarkdownInline.Superscript -> {
+                val next = processMarkdownInlines(inline.children, options)
+                if (next === inline.children) inline else inline.copy(children = next)
+            }
             is MarkdownInline.Link -> {
                 val next = processMarkdownInlines(inline.label, options)
                 if (next === inline.label) inline else inline.copy(label = next)
             }
             is MarkdownInline.Code,
+            is MarkdownInline.KeyboardKey,
+            is MarkdownInline.FootnoteRef,
+            MarkdownInline.LineBreak,
             is MarkdownInline.Image,
             is MarkdownInline.InlineMath,
             is MarkdownInline.Mention,

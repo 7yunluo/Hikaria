@@ -226,4 +226,57 @@ class ChatQuoteFormatterTest {
         assertEquals("hikaria_quote_A_B_C_D_123456.png", fileName)
         assertEquals("hikaria_quote_123456.png", ChatQuoteFormatter.buildQuoteFileName(emptyList(), 123456L))
     }
+
+    @Test
+    fun prepareResolvesHikariaMarkdownWideBlocksRawToggleAndMarkdownReplies() {
+        val hikariaMd = msg(
+            id = "m-md-1",
+            senderId = 101L,
+            username = "Alice",
+            content = "标题\n正文",
+        ).copy(hikariaMarkdown = "# 标题\n\n| A | B |\n| --- | --- |\n| 1 | 2 |")
+
+        val inlineMd = msg(
+            id = "m-md-2",
+            senderId = 101L,
+            username = "Alice",
+            content = "这是 **重点** 与 `code`",
+            replyTo = ReplyPreview(messageId = "m-md-1", username = "Alice", content = "**粗体回复**"),
+        )
+
+        val plainMsg = msg(
+            id = "m-plain",
+            senderId = 202L,
+            username = "Bob",
+            content = "普通消息",
+        )
+
+        val model = ChatQuoteFormatter.prepare(
+            messages = listOf(hikariaMd, inlineMd, plainMsg),
+            allMessagesById = mapOf(hikariaMd.id to hikariaMd, inlineMd.id to inlineMd),
+        )
+
+        val aliceItems = model.groups[0].items
+        assertTrue(aliceItems[0].renderAsMarkdown)
+        assertTrue(aliceItems[0].preferWideBubble)
+        assertTrue(aliceItems[0].displayText.startsWith("# 标题"))
+
+        assertTrue(aliceItems[1].renderAsMarkdown)
+        assertFalse(aliceItems[1].preferWideBubble)
+        assertEquals("粗体回复", aliceItems[1].replyBlock?.previewText)
+
+        val bobItem = model.groups[1].items.single()
+        assertFalse(bobItem.renderAsMarkdown)
+        assertFalse(bobItem.preferWideBubble)
+
+        // Respects explicit "显示原文" toggle per message
+        val rawModel = ChatQuoteFormatter.prepare(
+            messages = listOf(hikariaMd, inlineMd),
+            allMessagesById = emptyMap(),
+            rawMarkdownMessageIds = setOf(hikariaMd.id),
+        )
+        assertFalse(rawModel.groups[0].items[0].renderAsMarkdown)
+        assertEquals("标题\n正文", rawModel.groups[0].items[0].displayText)
+        assertTrue(rawModel.groups[0].items[1].renderAsMarkdown)
+    }
 }

@@ -80,6 +80,7 @@ import im.yunluo7.hikaria.protocol.QuoteMessageItem
 import im.yunluo7.hikaria.protocol.QuoteReplyBlock
 import im.yunluo7.hikaria.protocol.QuoteSenderGroup
 import im.yunluo7.hikaria.protocol.QuoteSliceSize
+import im.yunluo7.hikaria.ui.chat.MarkdownMessageContent
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.QuoteAvatarBubbleGap
@@ -95,6 +96,8 @@ import im.yunluo7.hikaria.ui.components.QuoteBubbleGradientStart
 import im.yunluo7.hikaria.ui.components.QuoteBubbleHorizontalPadding
 import im.yunluo7.hikaria.ui.components.QuoteBubbleMaxWidth
 import im.yunluo7.hikaria.ui.components.QuoteBubbleMinWidth
+import im.yunluo7.hikaria.ui.components.QuoteMarkdownBubbleMaxWidth
+import im.yunluo7.hikaria.ui.components.QuoteMarkdownWideBubbleMaxWidth
 import im.yunluo7.hikaria.ui.components.QuoteBubbleVerticalPaddingContinuation
 import im.yunluo7.hikaria.ui.components.QuoteBubbleVerticalPaddingFirst
 import im.yunluo7.hikaria.ui.components.QuoteExportOuterPaddingDp
@@ -236,8 +239,12 @@ fun ChatQuoteDialog(
     val selfUin = selfAccount?.uin ?: 0L
     val selfNick = selfAccount?.nick.orEmpty()
     val antiRecallEnabled = store.prefsState.antiRecallEnabled
+    val markdownEnabled = store.prefsState.markdownEnabled
     val senderNameColorMode = store.prefsState.senderNameColorMode
     val textOptions = store.prefsState.chatTextDisplayOptions
+    val rawMarkdownMessageIds = messages.mapNotNull { msg ->
+        msg.id.takeIf { store.isMessageShowingRawMarkdown(msg.roomId, msg.id) }
+    }.toSet()
 
     val preferredNameColor = when (senderNameColorMode) {
         SenderNameColorMode.ANDROID_SEVEN_COLOR -> null
@@ -260,6 +267,8 @@ fun ChatQuoteDialog(
         selfUin,
         selfNick,
         antiRecallEnabled,
+        markdownEnabled,
+        rawMarkdownMessageIds,
     ) {
         ChatQuoteFormatter.prepare(
             messages = messages,
@@ -268,6 +277,8 @@ fun ChatQuoteDialog(
             selfUin = selfUin,
             selfNick = selfNick,
             antiRecallEnabled = antiRecallEnabled,
+            markdownEnabled = markdownEnabled,
+            rawMarkdownMessageIds = rawMarkdownMessageIds,
         )
     }
 
@@ -574,9 +585,14 @@ private fun DesktopQuoteBubble(
     val fontFamily = LocalLiuliFontFamily.current
     val verticalPad = if (showHeader) QuoteBubbleVerticalPaddingFirst else QuoteBubbleVerticalPaddingContinuation
     val reply = item.replyBlock
+    val bubbleMaxWidth = when {
+        item.preferWideBubble -> QuoteMarkdownWideBubbleMaxWidth
+        item.renderAsMarkdown -> QuoteMarkdownBubbleMaxWidth
+        else -> QuoteBubbleMaxWidth
+    }
     Column(
         modifier = Modifier
-            .widthIn(min = QuoteBubbleMinWidth, max = QuoteBubbleMaxWidth)
+            .widthIn(min = QuoteBubbleMinWidth, max = bubbleMaxWidth)
             .clip(DesktopQuoteBubbleShape)
             .background(DesktopQuoteBubbleBrush)
             .padding(horizontal = QuoteBubbleHorizontalPadding, vertical = verticalPad),
@@ -617,7 +633,21 @@ private fun DesktopQuoteBubble(
             }
         }
         if (item.displayText.isNotEmpty()) {
-            DesktopQuoteRichText(displayBody = item.displayText)
+            if (item.renderAsMarkdown) {
+                MarkdownMessageContent(
+                    content = item.displayText,
+                    textColor = QuoteBodyTextColor,
+                    linkColor = QuoteMentionLinkColor,
+                    selfUin = 0L,
+                    roomId = roomId,
+                    baseFontSizeSpOverride = QuoteBodyFontSizeSp,
+                    previewMode = true,
+                    staticExportMode = true,
+                    selectable = false,
+                )
+            } else {
+                DesktopQuoteRichText(displayBody = item.displayText)
+            }
         }
     }
 }

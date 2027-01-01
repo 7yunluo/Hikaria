@@ -1937,6 +1937,12 @@ fun ChatComposer(
                                         )
                                     }
                                     val inputCursorBrush = remember(liuli.brand) { SolidColor(liuli.brand) }
+                                    DesktopComposerContextMenuHost(
+                                        textState = textState,
+                                        onSyncDraft = { store.updateDraft(room.roomId, textState.text.toString()) },
+                                        onTryPasteMedia = { tryPasteClipboardMediaToAttachments(pendingAttachments) },
+                                        onRequestFocus = { requestComposerFocus() },
+                                    ) {
                                     BasicTextField(
                                         state = textState,
                                         textStyle = inputTextStyle,
@@ -2081,6 +2087,7 @@ fun ChatComposer(
                                                 false
                                             },
                                     )
+                                    }
                                 }
 
                                 val attachIconTint by animateColorAsState(

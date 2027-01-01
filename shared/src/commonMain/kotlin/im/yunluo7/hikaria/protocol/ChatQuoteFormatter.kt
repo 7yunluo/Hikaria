@@ -28,6 +28,8 @@ data class QuoteMessageItem(
     val imageFiles: List<MessageFile>,
     val replyBlock: QuoteReplyBlock?,
     val isFallbackLabel: Boolean = false,
+    val renderAsMarkdown: Boolean = false,
+    val preferWideBubble: Boolean = false,
 )
 
 @Immutable
@@ -104,6 +106,8 @@ object ChatQuoteFormatter {
         selfUin: Long = 0L,
         selfNick: String = "",
         antiRecallEnabled: Boolean = false,
+        markdownEnabled: Boolean = true,
+        rawMarkdownMessageIds: Set<String> = emptySet(),
     ): ChatQuoteModel {
         val seenIds = HashSet<String>(messages.size)
         val eligible = ArrayList<Message>(messages.size)
@@ -179,11 +183,33 @@ object ChatQuoteFormatter {
                 richCard != null && MessageFormatter.isRedundantCardContent(msg.content, richCard, msg.code) -> ""
                 else -> MessageFormatter.stripForwardMarkers(msg.content).trim()
             }
+            val effectiveMarkdownBody = if (forwardCard != null) {
+                ""
+            } else {
+                MessageMarkdownParser.resolveEffectiveMarkdownBody(
+                    message = msg,
+                    displayBody = rawTextBody,
+                    antiRecallEnabled = antiRecallEnabled,
+                ).trim()
+            }
+            val canRenderMarkdown = markdownEnabled &&
+                msg.id !in rawMarkdownMessageIds &&
+                forwardCard == null &&
+                MessageMarkdownParser.canRenderMessageAsMarkdown(
+                    message = msg,
+                    displayBody = rawTextBody,
+                    richCard = richCard,
+                    antiRecallEnabled = antiRecallEnabled,
+                )
 
             val displayText: String
             val isFallbackLabel: Boolean
-            if (rawTextBody.isBlank() && imageFiles.isEmpty()) {
+            val renderAsMarkdown: Boolean
+            val preferWideBubble: Boolean
+            if (effectiveMarkdownBody.isBlank() && imageFiles.isEmpty()) {
                 isFallbackLabel = true
+                renderAsMarkdown = false
+                preferWideBubble = false
                 val firstAudio = effectiveFiles.firstOrNull { it.isAudio }
                 val firstVideo = effectiveFiles.firstOrNull { it.isVideo }
                 val firstOtherFile = effectiveFiles.firstOrNull { !it.isImage && !it.isAudio && !it.isVideo }
@@ -216,7 +242,9 @@ object ChatQuoteFormatter {
                 }
             } else {
                 isFallbackLabel = false
-                displayText = rawTextBody
+                renderAsMarkdown = canRenderMarkdown
+                displayText = if (canRenderMarkdown) effectiveMarkdownBody else rawTextBody
+                preferWideBubble = canRenderMarkdown && containsWideMarkdownBlock(MessageMarkdownParser.parse(displayText))
             }
 
             val replyBlock = msg.replyTo?.let { reply ->
@@ -231,10 +259,23 @@ object ChatQuoteFormatter {
                     ?.trim()
                     ?.takeIf { it.isNotEmpty() }
                     ?: info.username
+                val rawPreview = info.text.ifBlank { "[消息]" }
+                val cleanPreview = if (
+                    original?.isMarkdown == true ||
+                    !original?.hikariaMarkdown.isNullOrBlank() ||
+                    MessageMarkdownParser.hasMarkdownSyntax(rawPreview)
+                ) {
+                    MessageMarkdownParser.toPlainText(rawPreview)
+                        .replace('\n', ' ')
+                        .trim()
+                        .ifBlank { rawPreview }
+                } else {
+                    rawPreview
+                }
                 QuoteReplyBlock(
                     username = replyDisplayName,
                     senderId = replySenderId,
-                    previewText = info.text.ifBlank { "[消息]" },
+                    previewText = cleanPreview,
                 )
             }
 
@@ -245,6 +286,8 @@ object ChatQuoteFormatter {
                 imageFiles = imageFiles,
                 replyBlock = replyBlock,
                 isFallbackLabel = isFallbackLabel,
+                renderAsMarkdown = renderAsMarkdown,
+                preferWideBubble = preferWideBubble,
             )
 
             val sameSenderAsCurrent = currentItems.isNotEmpty() && (
@@ -361,6 +404,30 @@ object ChatQuoteFormatter {
         } else {
             "hikaria_quote_${safeName}_${timestampMs}.png"
         }
+    }
+
+    private fun containsWideMarkdownBlock(blocks: List<MarkdownBlock>): Boolean {
+        for (block in blocks) {
+            when (block) {
+                is MarkdownBlock.Table,
+                is MarkdownBlock.CodeBlock,
+                is MarkdownBlock.DisplayMath,
+                is MarkdownBlock.Alert,
+                is MarkdownBlock.Details,
+                -> return true
+                is MarkdownBlock.BlockQuote -> if (containsWideMarkdownBlock(block.blocks)) return true
+                is MarkdownBlock.Paragraph -> {
+                    for (line in block.lines) {
+                        val singleMath = line.singleOrNull() as? MarkdownInline.InlineMath
+                        if (singleMath != null && MessageMarkdownParser.hasStructuralTexNodes(singleMath.nodes)) {
+                            return true
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return false
     }
 
     private fun isGenericSelfName(name: String): Boolean =

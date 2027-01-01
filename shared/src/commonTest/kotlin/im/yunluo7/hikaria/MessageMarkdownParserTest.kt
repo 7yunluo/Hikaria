@@ -4,15 +4,20 @@
 package im.yunluo7.hikaria
 
 import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
+import im.yunluo7.hikaria.protocol.MarkdownAlertKind
 import im.yunluo7.hikaria.protocol.MarkdownBlock
 import im.yunluo7.hikaria.protocol.MarkdownCodeHighlighter
 import im.yunluo7.hikaria.protocol.MarkdownCodeTokenKind
 import im.yunluo7.hikaria.protocol.MarkdownInline
 import im.yunluo7.hikaria.protocol.MarkdownTableAlignment
 import im.yunluo7.hikaria.protocol.MarkdownTableLayoutMath
+import im.yunluo7.hikaria.protocol.MarkdownTexAccent
+import im.yunluo7.hikaria.protocol.MarkdownTexMatrixAlignment
 import im.yunluo7.hikaria.protocol.MarkdownTexNode
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
+import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -579,5 +584,164 @@ class MessageMarkdownParserTest {
             "# 周报\n**完成**",
             MessageMarkdownParser.resolveEffectiveMarkdownBody(hikariaMsg, hikariaMsg.content),
         )
+    }
+
+    @Test
+    fun parsesStructuredLatexFractionsRootsScriptsMatricesAccentsAndDelimiters() {
+        val quadNodes = MessageMarkdownParser.parseTexNodes("""\frac{-b \pm \sqrt[3]{b^2 - 4ac}}{2a}""", displayMode = true)
+        val frac = quadNodes.single() as MarkdownTexNode.Fraction
+        assertTrue(frac.showBar)
+        assertTrue(frac.numerator.any { it is MarkdownTexNode.Radical && it.index != null })
+        assertTrue(MessageMarkdownParser.hasStructuralTexNodes(quadNodes))
+
+        val binomNodes = MessageMarkdownParser.parseTexNodes("""\binom{n}{k}""", displayMode = true)
+        val binom = binomNodes.single() as MarkdownTexNode.Fraction
+        assertFalse(binom.showBar)
+        assertEquals("(", binom.openDelimiter)
+        assertEquals(")", binom.closeDelimiter)
+
+        val sumNodes = MessageMarkdownParser.parseTexNodes("""\sum_{i=1}^{n} x_i^2""", displayMode = true)
+        val sumScript = sumNodes.first() as MarkdownTexNode.Script
+        assertTrue(sumScript.limitsStyle)
+        assertEquals("∑", MessageMarkdownParser.texNodesToPlainText(sumScript.base))
+        assertEquals("i=1", MessageMarkdownParser.texNodesToPlainText(sumScript.subscript!!))
+        assertEquals("n", MessageMarkdownParser.texNodesToPlainText(sumScript.superscript!!))
+
+        val matrixNodes = MessageMarkdownParser.parseTexNodes(
+            """\begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix}""",
+            displayMode = true,
+        )
+        val matrix = matrixNodes.single() as MarkdownTexNode.Matrix
+        assertEquals("(", matrix.openDelimiter)
+        assertEquals(")", matrix.closeDelimiter)
+        assertEquals(2, matrix.rows.size)
+        assertEquals(2, matrix.rows[0].size)
+
+        val casesNodes = MessageMarkdownParser.parseTexNodes(
+            """f(x) = \begin{cases} x^2 & x \ge 0 \\ -x & x < 0 \end{cases}""",
+            displayMode = true,
+        )
+        val casesMatrix = casesNodes.filterIsInstance<MarkdownTexNode.Matrix>().single()
+        assertEquals("{", casesMatrix.openDelimiter)
+        assertEquals(MarkdownTexMatrixAlignment.LEFT, casesMatrix.alignment)
+        assertEquals(2, casesMatrix.rows.size)
+
+        val alignedNodes = MessageMarkdownParser.parseTexNodes(
+            """\begin{aligned} a &= b + c \\ d &= e \end{aligned}""",
+            displayMode = true,
+        )
+        val aligned = alignedNodes.single() as MarkdownTexNode.Matrix
+        assertEquals(MarkdownTexMatrixAlignment.ALIGNED, aligned.alignment)
+        assertEquals(2, aligned.rows.size)
+
+        val delimNodes = MessageMarkdownParser.parseTexNodes("""\left( \frac{x}{y} \right)""", displayMode = true)
+        val delim = delimNodes.single() as MarkdownTexNode.Delimited
+        assertEquals("(", delim.open)
+        assertEquals(")", delim.close)
+        assertTrue(delim.children.single() is MarkdownTexNode.Fraction)
+
+        val accentNodes = MessageMarkdownParser.parseTexNodes("""\vec{v} + \overline{AB} + \overbrace{a+b}^{n}""")
+        val accents = accentNodes.filterIsInstance<MarkdownTexNode.Accent>()
+        assertEquals(3, accents.size)
+        assertEquals(MarkdownTexAccent.VEC, accents[0].accent)
+        assertEquals(MarkdownTexAccent.OVERLINE, accents[1].accent)
+        assertEquals(MarkdownTexAccent.OVERBRACE, accents[2].accent)
+        assertEquals("n", MessageMarkdownParser.texNodesToPlainText(accents[2].annotation!!))
+
+        val mathFonts = MessageMarkdownParser.texNodesToPlainText(
+            MessageMarkdownParser.parseTexNodes("""\mathbb{R} \cup \mathbb{N} \in \mathcal{L}"""),
+        )
+        assertTrue(mathFonts.contains("ℝ"))
+        assertTrue(mathFonts.contains("ℕ"))
+        assertTrue(mathFonts.contains("ℒ"))
+    }
+
+    @Test
+    fun parsesGitHubAlertsDetailsFootnotesReferenceLinksHtmlInlinesHighlightAndSpoilers() {
+        val source = """
+            > [!TIP]
+            > 使用 <kbd>Ctrl</kbd> + <kbd>K</kbd> 创建链接，支持 ==高亮==、||秘密内容||、H<sub>2</sub>O、2<sup>10</sup>、<u>下划线</u>[^1]。
+
+            <details open>
+            <summary>查看 **详细说明**</summary>
+
+            参考 [官方文档][docs] 或联系 <dev@example.com><br/>第二行。
+            </details>
+
+            [docs]: https://docs.example.com
+            [^1]: 这是脚注说明内容。
+        """.trimIndent()
+
+        assertTrue(MessageMarkdownParser.hasMarkdownSyntax(source))
+        val blocks = MessageMarkdownParser.parse(source)
+
+        val alert = blocks.filterIsInstance<MarkdownBlock.Alert>().single()
+        assertEquals(MarkdownAlertKind.TIP, alert.kind)
+        val alertLine = (alert.blocks.single() as MarkdownBlock.Paragraph).lines.single()
+        assertTrue(alertLine.any { it is MarkdownInline.KeyboardKey && it.text == "Ctrl" })
+        assertTrue(alertLine.any { it is MarkdownInline.Highlight })
+        assertTrue(alertLine.any { it is MarkdownInline.Spoiler })
+        assertTrue(alertLine.any { it is MarkdownInline.Subscript })
+        assertTrue(alertLine.any { it is MarkdownInline.Superscript })
+        assertTrue(alertLine.any { it is MarkdownInline.Underline })
+        assertTrue(alertLine.any { it is MarkdownInline.FootnoteRef && it.label == "1" && it.displayIndex == 1 })
+
+        val details = blocks.filterIsInstance<MarkdownBlock.Details>().single()
+        assertTrue(details.initiallyOpen)
+        assertTrue(details.summary.any { it is MarkdownInline.Bold })
+        val detailsLine = (details.blocks.single() as MarkdownBlock.Paragraph).lines.single()
+        assertTrue(detailsLine.any { it is MarkdownInline.Link && it.url == "https://docs.example.com" })
+        assertTrue(detailsLine.any { it is MarkdownInline.Link && it.url == "mailto:dev@example.com" })
+        assertTrue(detailsLine.any { it === MarkdownInline.LineBreak })
+
+        val footnotes = blocks.filterIsInstance<MarkdownBlock.FootnoteSection>().single()
+        assertEquals(1, footnotes.items.size)
+        assertEquals("1", footnotes.items[0].label)
+        assertEquals(1, footnotes.items[0].displayIndex)
+
+        val fallback = MessageMarkdownParser.toFallbackPlainText(source)
+        assertTrue(fallback.contains("[Tip]"))
+        assertTrue(fallback.contains("[Ctrl]"))
+        assertTrue(fallback.contains("高亮"))
+        assertTrue(fallback.contains("秘密内容"))
+        assertTrue(fallback.contains("[1] 这是脚注说明内容。"))
+
+        // Post-processor handles all new block/inline types without crashing
+        val postProcessed = MessageTextPostProcessor.processMarkdownBlocks(
+            blocks,
+            ChatTextDisplayOptions(panguEnabled = true, blockedWords = listOf("秘密")),
+        )
+        assertEquals(blocks.size, postProcessed.size)
+    }
+
+    @Test
+    fun avoidsFalsePositivesForExtendedHighlightSpoilerAndUndefinedFootnotes() {
+        val falsePositives = listOf(
+            "x==1 && y==2",
+            "a == b == c",
+            "====",
+            "a || b || c",
+            "|||",
+            "x||y||z",
+            "好开心 [^_^] 今天",
+            "[提示]: 明天放假",
+        )
+        for (sample in falsePositives) {
+            assertFalse("Unexpected Markdown false positive for: $sample", MessageMarkdownParser.hasMarkdownSyntax(sample))
+        }
+
+        val truePositives = listOf(
+            "这是 ==重点高亮== 内容",
+            "剧透预警：||最终结局||",
+            "> [!WARNING]\n> 注意风险",
+            "按下 <kbd>Enter</kbd> 发送",
+            "水的化学式是 H<sub>2</sub>O",
+            "标题\n===",
+            "<details><summary>展开</summary>\n内容\n</details>",
+            "联系 <admin@example.com>",
+        )
+        for (sample in truePositives) {
+            assertTrue("Expected Markdown detection for: $sample", MessageMarkdownParser.hasMarkdownSyntax(sample))
+        }
     }
 }

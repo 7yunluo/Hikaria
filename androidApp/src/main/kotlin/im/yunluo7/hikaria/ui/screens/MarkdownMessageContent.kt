@@ -74,6 +74,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
@@ -95,11 +96,15 @@ import im.yunluo7.hikaria.protocol.MarkdownCodeHighlighter
 import im.yunluo7.hikaria.protocol.MarkdownCodeTokenKind
 import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.ui.components.MarkdownAlertCard
+import im.yunluo7.hikaria.ui.components.MarkdownDetailsCard
+import im.yunluo7.hikaria.ui.components.MarkdownDisplayMathView
+import im.yunluo7.hikaria.ui.components.appendTexNodesToAnnotatedString
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
+import im.yunluo7.hikaria.ui.components.parseTexCssColor
 import im.yunluo7.hikaria.protocol.MarkdownInline
 import im.yunluo7.hikaria.protocol.MarkdownTableAlignment
 import im.yunluo7.hikaria.protocol.MarkdownTableLayoutMath
-import im.yunluo7.hikaria.protocol.MarkdownTexNode
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
@@ -124,12 +129,17 @@ private val MarkdownQuoteShape = RoundedCornerShape(topStart = 3.dp, bottomStart
 private val MarkdownCheckboxShape = RoundedCornerShape(4.dp)
 
 private const val INLINE_CODE_ANNOTATION_TAG = "md_inline_code"
+private const val INLINE_KBD_ANNOTATION_TAG = "md_inline_kbd"
+private const val INLINE_HIGHLIGHT_ANNOTATION_TAG = "md_inline_highlight"
+private const val INLINE_SPOILER_MASKED_TAG = "md_inline_spoiler_masked"
+private const val INLINE_SPOILER_REVEALED_TAG = "md_inline_spoiler_revealed"
 
 private val MarkdownBoldStyle = SpanStyle(fontWeight = FontWeight.Bold)
 private val MarkdownBoldUnderlineStyle = SpanStyle(
     fontWeight = FontWeight.Bold,
     textDecoration = TextDecoration.Underline,
 )
+private val MarkdownUnderlineStyle = SpanStyle(textDecoration = TextDecoration.Underline)
 private val MarkdownItalicStyle = SpanStyle(fontStyle = FontStyle.Italic)
 private val MarkdownBoldItalicStyle = SpanStyle(
     fontWeight = FontWeight.Bold,
@@ -169,7 +179,9 @@ internal fun MarkdownMessageContent(
     content: String,
     textColor: Color,
     linkColor: Color? = null,
+    baseFontSizeSpOverride: Float? = null,
     previewMode: Boolean = false,
+    staticExportMode: Boolean = false,
     focusedForTextSelection: Boolean = false,
     focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
     selectionKey: Any = content,
@@ -191,16 +203,21 @@ internal fun MarkdownMessageContent(
     } else {
         MentionDisplayLookup.Empty
     }
-    val chatFontSizeSp = LocalChatFontSizeSp.current
+    val chatFontSizeSp = baseFontSizeSpOverride ?: LocalChatFontSizeSp.current
     val effectiveLinkColor = linkColor ?: if (textColor == MiuixTheme.colorScheme.onPrimary) {
         textColor
     } else {
         MiuixTheme.colorScheme.primary
     }
-    val disableInteractions = previewMode || focusedForTextSelection
+    val effectivePreview = previewMode || staticExportMode
+    val disableInteractions = effectivePreview || focusedForTextSelection
+    var revealedSpoilers by remember(content) { mutableStateOf(emptySet<String>()) }
+    val onRevealSpoiler: (String) -> Unit = remember(content) {
+        { key -> revealedSpoilers = revealedSpoilers + key }
+    }
 
     FocusedSelectableTextHost(
-        enabled = focusedForTextSelection && !previewMode && focusedTextSelectionHost != null,
+        enabled = focusedForTextSelection && !effectivePreview && focusedTextSelectionHost != null,
         selectionHost = focusedTextSelectionHost,
         selectionKey = selectionKey,
         selectionColors = selectionColors,
@@ -213,6 +230,9 @@ internal fun MarkdownMessageContent(
             mentionLookup = mentionLookup,
             baseFontSizeSp = chatFontSizeSp,
             previewMode = disableInteractions,
+            staticExportMode = staticExportMode,
+            revealedSpoilers = revealedSpoilers,
+            onRevealSpoiler = onRevealSpoiler,
             onLinkClick = onLinkClick,
             onImageClick = onImageClick,
             onLongClick = onLongClick,
@@ -228,6 +248,9 @@ private fun MarkdownBlockColumn(
     mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
+    staticExportMode: Boolean,
+    revealedSpoilers: Set<String>,
+    onRevealSpoiler: (String) -> Unit,
     onLinkClick: (String) -> Unit,
     onImageClick: (url: String, alt: String) -> Unit,
     onLongClick: () -> Unit,
@@ -235,6 +258,7 @@ private fun MarkdownBlockColumn(
 ) {
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
+    val appFontFamily = LocalAppFontFamily.current
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -270,7 +294,7 @@ private fun MarkdownBlockColumn(
                         else -> 4.dp
                     }
                     val headingLines = remember(block.inlines) { listOf(block.inlines) }
-                    val annotated = remember(headingLines, textColor, linkColor, mentionLookup, baseFontSizeSp, previewMode) {
+                    val annotated = remember(headingLines, textColor, linkColor, mentionLookup, baseFontSizeSp, previewMode, revealedSpoilers) {
                         buildInlineAnnotatedString(
                             lines = headingLines,
                             textColor = textColor,
@@ -278,6 +302,8 @@ private fun MarkdownBlockColumn(
                             mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp * scale,
                             previewMode = previewMode,
+                            revealedSpoilers = revealedSpoilers,
+                            onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = linkClickForwarder,
                         )
                     }
@@ -285,7 +311,6 @@ private fun MarkdownBlockColumn(
                         lines = headingLines,
                         faceSizeSp = baseFontSizeSp * scale * 1.36f,
                     )
-                    val appFontFamily = LocalAppFontFamily.current
                     val headingWeight = if (block.level <= 2) FontWeight.Bold else FontWeight.SemiBold
                     val headingStyle = remember(textColor, fontSize, lineHeight, headingWeight, appFontFamily) {
                         TextStyle(
@@ -325,6 +350,9 @@ private fun MarkdownBlockColumn(
                         mentionLookup = mentionLookup,
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
+                        staticExportMode = staticExportMode,
+                        revealedSpoilers = revealedSpoilers,
+                        onRevealSpoiler = onRevealSpoiler,
                         onLinkClick = onLinkClick,
                         onImageClick = onImageClick,
                         onLongClick = onLongClick,
@@ -354,11 +382,103 @@ private fun MarkdownBlockColumn(
                             mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
+                            staticExportMode = staticExportMode,
+                            revealedSpoilers = revealedSpoilers,
+                            onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = onLinkClick,
                             onImageClick = onImageClick,
                             onLongClick = onLongClick,
                         )
                     }
+                }
+
+                is MarkdownBlock.Alert -> {
+                    MarkdownAlertCard(
+                        kind = block.kind,
+                        textColor = textColor,
+                        baseFontSizeSp = baseFontSizeSp,
+                        appFontFamily = appFontFamily,
+                    ) {
+                        if (block.blocks.isNotEmpty()) {
+                            MarkdownBlockColumn(
+                                blocks = block.blocks,
+                                textColor = textColor.copy(alpha = 0.92f),
+                                linkColor = linkColor,
+                                mentionLookup = mentionLookup,
+                                baseFontSizeSp = baseFontSizeSp,
+                                previewMode = previewMode,
+                                staticExportMode = staticExportMode,
+                                revealedSpoilers = revealedSpoilers,
+                                onRevealSpoiler = onRevealSpoiler,
+                                onLinkClick = onLinkClick,
+                                onImageClick = onImageClick,
+                                onLongClick = onLongClick,
+                            )
+                        }
+                    }
+                }
+
+                is MarkdownBlock.Details -> {
+                    var expanded by remember(block) { mutableStateOf(block.initiallyOpen) }
+                    val summaryLines = remember(block.summary) { listOf(block.summary) }
+                    val summaryAnnotated = remember(summaryLines, textColor, linkColor, mentionLookup, baseFontSizeSp, previewMode, revealedSpoilers) {
+                        buildInlineAnnotatedString(
+                            lines = summaryLines,
+                            textColor = textColor,
+                            linkColor = linkColor,
+                            mentionLookup = mentionLookup,
+                            baseFontSizeSp = baseFontSizeSp * 0.96f,
+                            previewMode = previewMode,
+                            revealedSpoilers = revealedSpoilers,
+                            onRevealSpoiler = onRevealSpoiler,
+                            onLinkClick = linkClickForwarder,
+                        )
+                    }
+                    val summaryFaces = rememberMarkdownInlineFaces(
+                        lines = summaryLines,
+                        faceSizeSp = baseFontSizeSp * 1.38f,
+                    )
+                    val summaryStyle = remember(textColor, baseFontSizeSp, appFontFamily) {
+                        TextStyle(
+                            color = textColor,
+                            fontSize = (baseFontSizeSp * 0.96f).sp,
+                            lineHeight = (baseFontSizeSp * 1.38f).sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFamily = appFontFamily,
+                        )
+                    }
+                    MarkdownDetailsCard(
+                        expanded = staticExportMode || expanded,
+                        interactive = !previewMode,
+                        textColor = textColor,
+                        onToggle = { expanded = !expanded },
+                        summaryContent = {
+                            MarkdownRichText(
+                                text = summaryAnnotated,
+                                style = summaryStyle,
+                                textColor = textColor,
+                                inlineContent = summaryFaces,
+                            )
+                        },
+                        bodyContent = {
+                            if (block.blocks.isNotEmpty()) {
+                                MarkdownBlockColumn(
+                                    blocks = block.blocks,
+                                    textColor = textColor.copy(alpha = 0.92f),
+                                    linkColor = linkColor,
+                                    mentionLookup = mentionLookup,
+                                    baseFontSizeSp = baseFontSizeSp * 0.96f,
+                                    previewMode = previewMode,
+                                    staticExportMode = staticExportMode,
+                                    revealedSpoilers = revealedSpoilers,
+                                    onRevealSpoiler = onRevealSpoiler,
+                                    onLinkClick = onLinkClick,
+                                    onImageClick = onImageClick,
+                                    onLongClick = onLongClick,
+                                )
+                            }
+                        },
+                    )
                 }
 
                 is MarkdownBlock.BulletList -> {
@@ -369,6 +489,9 @@ private fun MarkdownBlockColumn(
                         mentionLookup = mentionLookup,
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
+                        staticExportMode = staticExportMode,
+                        revealedSpoilers = revealedSpoilers,
+                        onRevealSpoiler = onRevealSpoiler,
                         onLinkClick = onLinkClick,
                         onImageClick = onImageClick,
                         onLongClick = onLongClick,
@@ -381,6 +504,7 @@ private fun MarkdownBlockColumn(
                         textColor = textColor,
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
+                        staticExportMode = staticExportMode,
                     )
                 }
 
@@ -389,6 +513,7 @@ private fun MarkdownBlockColumn(
                         block = block,
                         textColor = textColor,
                         baseFontSizeSp = baseFontSizeSp,
+                        staticExportMode = staticExportMode,
                     )
                 }
 
@@ -400,8 +525,59 @@ private fun MarkdownBlockColumn(
                         mentionLookup = mentionLookup,
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
+                        staticExportMode = staticExportMode,
+                        revealedSpoilers = revealedSpoilers,
+                        onRevealSpoiler = onRevealSpoiler,
                         onLinkClick = onLinkClick,
                     )
+                }
+
+                is MarkdownBlock.FootnoteSection -> {
+                    val fnSizeSp = baseFontSizeSp * 0.86f
+                    val fnColor = textColor.copy(alpha = 0.78f)
+                    Column(
+                        modifier = Modifier.padding(top = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.75.dp)
+                                .background(textColor.copy(alpha = 0.14f)),
+                        )
+                        Spacer(modifier = Modifier.height(1.dp))
+                        block.items.forEach { item ->
+                            Row(
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "[${item.displayIndex}]",
+                                    fontSize = fnSizeSp.sp,
+                                    lineHeight = (fnSizeSp * 1.42f).sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = linkColor.copy(alpha = 0.9f),
+                                    fontFamily = appFontFamily,
+                                )
+                                Box(modifier = Modifier.weight(1f, fill = false)) {
+                                    MarkdownBlockColumn(
+                                        blocks = item.blocks,
+                                        textColor = fnColor,
+                                        linkColor = linkColor,
+                                        mentionLookup = mentionLookup,
+                                        baseFontSizeSp = fnSizeSp,
+                                        previewMode = previewMode,
+                                        staticExportMode = staticExportMode,
+                                        revealedSpoilers = revealedSpoilers,
+                                        onRevealSpoiler = onRevealSpoiler,
+                                        onLinkClick = onLinkClick,
+                                        onImageClick = onImageClick,
+                                        onLongClick = onLongClick,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -411,6 +587,7 @@ private fun MarkdownBlockColumn(
 private sealed interface ParagraphPart {
     data class TextLines(val lines: List<List<MarkdownInline>>) : ParagraphPart
     data class ImagePart(val image: MarkdownInline.Image) : ParagraphPart
+    data class MathPart(val math: MarkdownInline.InlineMath) : ParagraphPart
 }
 
 @Composable
@@ -421,6 +598,9 @@ private fun MarkdownParagraphBlock(
     mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
+    staticExportMode: Boolean,
+    revealedSpoilers: Set<String>,
+    onRevealSpoiler: (String) -> Unit,
     onLinkClick: (String) -> Unit,
     onImageClick: (url: String, alt: String) -> Unit,
     onLongClick: () -> Unit,
@@ -448,13 +628,23 @@ private fun MarkdownParagraphBlock(
                         placeholderBg = textColor.copy(alpha = 0.08f),
                         placeholderFg = textColor.copy(alpha = 0.7f),
                         previewMode = previewMode,
+                        staticExportMode = staticExportMode,
                         onClick = { onImageClick(part.image.url, part.image.alt) },
                         onLongClick = onLongClick,
                     )
                 }
 
+                is ParagraphPart.MathPart -> {
+                    MarkdownDisplayMathBlock(
+                        block = MarkdownBlock.DisplayMath(part.math.nodes, part.math.rawExpression),
+                        textColor = textColor,
+                        baseFontSizeSp = baseFontSizeSp,
+                        staticExportMode = staticExportMode,
+                    )
+                }
+
                 is ParagraphPart.TextLines -> {
-                    val annotated = remember(part.lines, textColor, linkColor, mentionLookup, baseFontSizeSp, previewMode) {
+                    val annotated = remember(part.lines, textColor, linkColor, mentionLookup, baseFontSizeSp, previewMode, revealedSpoilers) {
                         buildInlineAnnotatedString(
                             lines = part.lines,
                             textColor = textColor,
@@ -462,6 +652,8 @@ private fun MarkdownParagraphBlock(
                             mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
+                            revealedSpoilers = revealedSpoilers,
+                            onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = linkClickForwarder,
                         )
                     }
@@ -493,6 +685,12 @@ private fun splitParagraphParts(lines: List<List<MarkdownInline>>): List<Paragra
     }
 
     for (line in lines) {
+        val singleMath = line.singleOrNull() as? MarkdownInline.InlineMath
+        if (singleMath != null && MessageMarkdownParser.hasStructuralTexNodes(singleMath.nodes)) {
+            flushTextLines()
+            parts.add(ParagraphPart.MathPart(singleMath))
+            continue
+        }
         if (line.none { it is MarkdownInline.Image }) {
             pendingTextLines.add(line)
             continue
@@ -525,6 +723,7 @@ private fun MarkdownImageBlock(
     placeholderBg: Color,
     placeholderFg: Color,
     previewMode: Boolean,
+    staticExportMode: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -606,12 +805,12 @@ private fun MarkdownImageBlock(
                     image.url
                 }
             }
-            val request = remember(context, requestData, retryNonce, maxWidthPx, maxHeightPx) {
+            val request = remember(context, requestData, retryNonce, maxWidthPx, maxHeightPx, staticExportMode) {
                 ImageRequest.Builder(context)
                     .data(requestData)
                     .size(maxWidthPx, maxHeightPx)
                     .precision(Precision.INEXACT)
-                    .crossfade(true)
+                    .crossfade(!staticExportMode)
                     .apply {
                         if (retryNonce > 0) {
                             memoryCacheKeyExtra("retry", retryNonce.toString())
@@ -657,6 +856,9 @@ private fun MarkdownBulletListBlock(
     mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
+    staticExportMode: Boolean,
+    revealedSpoilers: Set<String>,
+    onRevealSpoiler: (String) -> Unit,
     onLinkClick: (String) -> Unit,
     onImageClick: (url: String, alt: String) -> Unit,
     onLongClick: () -> Unit,
@@ -731,6 +933,9 @@ private fun MarkdownBulletListBlock(
                             mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
+                            staticExportMode = staticExportMode,
+                            revealedSpoilers = revealedSpoilers,
+                            onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = onLinkClick,
                             onImageClick = onImageClick,
                             onLongClick = onLongClick,
@@ -744,6 +949,9 @@ private fun MarkdownBulletListBlock(
                             mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
+                            staticExportMode = staticExportMode,
+                            revealedSpoilers = revealedSpoilers,
+                            onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = onLinkClick,
                             onImageClick = onImageClick,
                             onLongClick = onLongClick,
@@ -762,6 +970,7 @@ private fun MarkdownCodeBlock(
     textColor: Color,
     baseFontSizeSp: Float,
     previewMode: Boolean,
+    staticExportMode: Boolean,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -777,6 +986,7 @@ private fun MarkdownCodeBlock(
             isDarkSurface = isDarkSurface,
         )
     }
+    val showHeader = !staticExportMode || block.language.isNotBlank()
 
     Column(
         modifier = Modifier
@@ -785,71 +995,89 @@ private fun MarkdownCodeBlock(
             .background(bodyBg)
             .border(0.8.dp, borderColor, MarkdownCodeShape),
     ) {
-        DisableSelection {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(headerBg)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = block.language.ifBlank { "text" },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = textColor.copy(alpha = 0.68f),
-                    fontFamily = FontFamily.Monospace,
-                )
-                Box(
+        if (showHeader) {
+            DisableSelection {
+                Row(
                     modifier = Modifier
-                        .clip(MarkdownPillShape)
-                        .background(textColor.copy(alpha = 0.09f))
-                        .clickable(enabled = !previewMode) {
-                            val clipboard = context.getSystemService(ClipboardManager::class.java)
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("code", block.code))
-                            copied = true
-                            scope.launch {
-                                delay(1200L)
-                                copied = false
-                            }
-                        }
-                        .padding(horizontal = 9.dp, vertical = 2.5.dp),
+                        .fillMaxWidth()
+                        .background(headerBg)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = if (copied) "已复制" else "复制",
+                        text = block.language.ifBlank { "text" },
                         fontSize = 11.sp,
-                        color = textColor.copy(alpha = 0.88f),
+                        fontWeight = FontWeight.Medium,
+                        color = textColor.copy(alpha = 0.68f),
+                        fontFamily = FontFamily.Monospace,
                     )
+                    if (!staticExportMode) {
+                        Box(
+                            modifier = Modifier
+                                .clip(MarkdownPillShape)
+                                .background(textColor.copy(alpha = 0.09f))
+                                .clickable(enabled = !previewMode) {
+                                    val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                    clipboard?.setPrimaryClip(ClipData.newPlainText("code", block.code))
+                                    copied = true
+                                    scope.launch {
+                                        delay(1200L)
+                                        copied = false
+                                    }
+                                }
+                                .padding(horizontal = 9.dp, vertical = 2.5.dp),
+                        ) {
+                            Text(
+                                text = if (copied) "已复制" else "复制",
+                                fontSize = 11.sp,
+                                color = textColor.copy(alpha = 0.88f),
+                            )
+                        }
+                    }
                 }
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.75.dp)
+                    .background(borderColor),
+            )
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.75.dp)
-                .background(borderColor),
-        )
-        val codeScrollState = rememberScrollState()
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScrollbar(codeScrollState, compact = true)
-                .horizontalScroll(codeScrollState)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-        ) {
-            val codeTextStyle = remember(textColor, baseFontSizeSp) {
-                TextStyle(
-                    color = textColor,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = (baseFontSizeSp * 0.86f).sp,
-                    lineHeight = (baseFontSizeSp * 1.32f).sp,
+        val codeTextStyle = remember(textColor, baseFontSizeSp) {
+            TextStyle(
+                color = textColor,
+                fontFamily = FontFamily.Monospace,
+                fontSize = (baseFontSizeSp * 0.86f).sp,
+                lineHeight = (baseFontSizeSp * 1.32f).sp,
+            )
+        }
+        if (staticExportMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+            ) {
+                BasicText(
+                    text = highlightedCode,
+                    style = codeTextStyle,
+                    softWrap = true,
                 )
             }
-            BasicText(
-                text = highlightedCode,
-                style = codeTextStyle,
-            )
+        } else {
+            val codeScrollState = rememberScrollState()
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScrollbar(codeScrollState, compact = true)
+                    .horizontalScroll(codeScrollState)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+            ) {
+                BasicText(
+                    text = highlightedCode,
+                    style = codeTextStyle,
+                )
+            }
         }
     }
 }
@@ -859,61 +1087,38 @@ private fun MarkdownDisplayMathBlock(
     block: MarkdownBlock.DisplayMath,
     textColor: Color,
     baseFontSizeSp: Float,
+    staticExportMode: Boolean,
 ) {
-    val singleStyled = block.nodes.singleOrNull() as? MarkdownTexNode.Styled
-    val pillBgColor = singleStyled?.backgroundColor?.let(::parseCssColor)
-
     val appFontFamily = LocalAppFontFamily.current
-    val mathTextStyle = remember(textColor, baseFontSizeSp, appFontFamily) {
-        TextStyle(
-            color = textColor,
-            fontSize = baseFontSizeSp.sp,
-            lineHeight = (baseFontSizeSp * 1.35f).sp,
-            fontFamily = appFontFamily,
-        )
-    }
-    if (pillBgColor != null) {
-        val annotated = remember(singleStyled, textColor, baseFontSizeSp) {
-            buildAnnotatedString {
-                appendTexNodes(
-                    nodes = singleStyled.children,
-                    defaultColor = textColor,
-                    baseFontSizeSp = baseFontSizeSp,
-                )
-            }
-        }
+    if (staticExportMode) {
         Box(
             modifier = Modifier
-                .clip(MarkdownPillShape)
-                .background(pillBgColor)
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .fillMaxWidth()
+                .padding(vertical = 3.dp),
         ) {
-            BasicText(
-                text = annotated,
-                style = mathTextStyle,
+            MarkdownDisplayMathView(
+                nodes = block.nodes,
+                textColor = textColor,
+                baseFontSizeSp = baseFontSizeSp,
+                appFontFamily = appFontFamily,
+                fitToWidth = true,
             )
         }
     } else {
-        val annotated = remember(block.nodes, textColor, baseFontSizeSp) {
-            buildAnnotatedString {
-                appendTexNodes(
-                    nodes = block.nodes,
-                    defaultColor = textColor,
-                    baseFontSizeSp = baseFontSizeSp,
-                )
-            }
-        }
         val mathScrollState = rememberScrollState()
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScrollbar(mathScrollState, compact = true)
                 .horizontalScroll(mathScrollState)
-                .padding(vertical = 2.dp),
+                .padding(vertical = 3.dp),
         ) {
-            BasicText(
-                text = annotated,
-                style = mathTextStyle,
+            MarkdownDisplayMathView(
+                nodes = block.nodes,
+                textColor = textColor,
+                baseFontSizeSp = baseFontSizeSp,
+                appFontFamily = appFontFamily,
+                fitToWidth = false,
             )
         }
     }
@@ -934,6 +1139,9 @@ private fun MarkdownTableBlock(
     mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
+    staticExportMode: Boolean,
+    revealedSpoilers: Set<String>,
+    onRevealSpoiler: (String) -> Unit,
     onLinkClick: (String) -> Unit,
 ) {
     val columnCount = table.headers.size
@@ -982,9 +1190,13 @@ private fun MarkdownTableBlock(
             .coerceAtLeast(minColPx)
 
         Box(
-            modifier = Modifier
-                .horizontalScrollbar(tableScrollState, compact = true)
-                .horizontalScroll(tableScrollState),
+            modifier = if (staticExportMode) {
+                Modifier
+            } else {
+                Modifier
+                    .horizontalScrollbar(tableScrollState, compact = true)
+                    .horizontalScroll(tableScrollState)
+            },
         ) {
             Layout(
                 modifier = Modifier
@@ -1053,7 +1265,7 @@ private fun MarkdownTableBlock(
                                 MarkdownTableAlignment.LEFT -> TextAlign.Start
                             }
                             val cellLines = remember(cell) { listOf(cell) }
-                            val annotated = remember(cellLines, textColor, linkColor, mentionLookup, cellFontSizeSp, previewMode) {
+                            val annotated = remember(cellLines, textColor, linkColor, mentionLookup, cellFontSizeSp, previewMode, revealedSpoilers) {
                                 buildInlineAnnotatedString(
                                     lines = cellLines,
                                     textColor = textColor,
@@ -1061,6 +1273,8 @@ private fun MarkdownTableBlock(
                                     mentionLookup = mentionLookup,
                                     baseFontSizeSp = cellFontSizeSp,
                                     previewMode = previewMode,
+                                    revealedSpoilers = revealedSpoilers,
+                                    onRevealSpoiler = onRevealSpoiler,
                                     onLinkClick = linkClickForwarder,
                                 )
                             }
@@ -1178,7 +1392,24 @@ private fun MarkdownRichText(
     val codeRanges = remember(text) {
         text.getStringAnnotations(INLINE_CODE_ANNOTATION_TAG, 0, text.length)
     }
-    if (codeRanges.isEmpty()) {
+    val kbdRanges = remember(text) {
+        text.getStringAnnotations(INLINE_KBD_ANNOTATION_TAG, 0, text.length)
+    }
+    val highlightRanges = remember(text) {
+        text.getStringAnnotations(INLINE_HIGHLIGHT_ANNOTATION_TAG, 0, text.length)
+    }
+    val spoilerMaskedRanges = remember(text) {
+        text.getStringAnnotations(INLINE_SPOILER_MASKED_TAG, 0, text.length)
+    }
+    val spoilerRevealedRanges = remember(text) {
+        text.getStringAnnotations(INLINE_SPOILER_REVEALED_TAG, 0, text.length)
+    }
+    if (codeRanges.isEmpty() &&
+        kbdRanges.isEmpty() &&
+        highlightRanges.isEmpty() &&
+        spoilerMaskedRanges.isEmpty() &&
+        spoilerRevealedRanges.isEmpty()
+    ) {
         BasicText(
             text = text,
             style = style,
@@ -1190,6 +1421,12 @@ private fun MarkdownRichText(
     val isDarkSurface = textColor.luminance() > 0.5f
     val pillBg = textColor.copy(alpha = if (isDarkSurface) 0.115f else 0.075f)
     val pillBorder = textColor.copy(alpha = if (isDarkSurface) 0.15f else 0.11f)
+    val kbdBg = textColor.copy(alpha = if (isDarkSurface) 0.14f else 0.08f)
+    val kbdBorder = textColor.copy(alpha = if (isDarkSurface) 0.30f else 0.24f)
+    val highlightBg = if (isDarkSurface) Color(0x52FACC15) else Color(0x70FEF08A)
+    val spoilerMaskedBg = textColor.copy(alpha = if (isDarkSurface) 0.26f else 0.22f)
+    val spoilerDotColor = textColor.copy(alpha = if (isDarkSurface) 0.42f else 0.34f)
+    val spoilerRevealedBg = textColor.copy(alpha = if (isDarkSurface) 0.10f else 0.07f)
     var textLayoutResult by remember(text) { mutableStateOf<TextLayoutResult?>(null) }
 
     BasicText(
@@ -1207,50 +1444,122 @@ private fun MarkdownRichText(
             val lineInsetPx = 0.5.dp.toPx()
             val radius = CornerRadius(cornerPx, cornerPx)
 
-            for (ann in codeRanges) {
-                val start = ann.start.coerceIn(0, textLen - 1)
-                val end = ann.end.coerceIn(start + 1, textLen)
-                val firstLine = layout.getLineForOffset(start)
-                val lastLine = layout.getLineForOffset((end - 1).coerceAtLeast(start))
-                for (line in firstLine..lastLine) {
-                    val segStart = maxOf(start, layout.getLineStart(line))
-                    val segEnd = minOf(end, layout.getLineEnd(line, visibleEnd = true))
-                    if (segEnd <= segStart) continue
-                    var minLeft = Float.POSITIVE_INFINITY
-                    var maxRight = Float.NEGATIVE_INFINITY
-                    var minTop = Float.POSITIVE_INFINITY
-                    var maxBottom = Float.NEGATIVE_INFINITY
-                    for (idx in segStart until segEnd) {
-                        val box = layout.getBoundingBox(idx)
-                        if (box.right > box.left) {
-                            if (box.left < minLeft) minLeft = box.left
-                            if (box.right > maxRight) maxRight = box.right
-                            if (box.top < minTop) minTop = box.top
-                            if (box.bottom > maxBottom) maxBottom = box.bottom
+            fun forEachVisualSegment(
+                annotations: List<AnnotatedString.Range<String>>,
+                drawSegment: (left: Float, top: Float, width: Float, height: Float) -> Unit,
+            ) {
+                for (ann in annotations) {
+                    val start = ann.start.coerceIn(0, textLen - 1)
+                    val end = ann.end.coerceIn(start + 1, textLen)
+                    val firstLine = layout.getLineForOffset(start)
+                    val lastLine = layout.getLineForOffset((end - 1).coerceAtLeast(start))
+                    for (line in firstLine..lastLine) {
+                        val segStart = maxOf(start, layout.getLineStart(line))
+                        val segEnd = minOf(end, layout.getLineEnd(line, visibleEnd = true))
+                        if (segEnd <= segStart) continue
+                        var minLeft = Float.POSITIVE_INFINITY
+                        var maxRight = Float.NEGATIVE_INFINITY
+                        var minTop = Float.POSITIVE_INFINITY
+                        var maxBottom = Float.NEGATIVE_INFINITY
+                        for (idx in segStart until segEnd) {
+                            val box = layout.getBoundingBox(idx)
+                            if (box.right > box.left) {
+                                if (box.left < minLeft) minLeft = box.left
+                                if (box.right > maxRight) maxRight = box.right
+                                if (box.top < minTop) minTop = box.top
+                                if (box.bottom > maxBottom) maxBottom = box.bottom
+                            }
                         }
+                        if (!minLeft.isFinite() || maxRight <= minLeft) continue
+                        val lineTop = layout.getLineTop(line) + lineInsetPx
+                        val lineBottom = layout.getLineBottom(line) - lineInsetPx
+                        val rectTop = (minTop - vPadPx).coerceAtLeast(lineTop)
+                        val rectBottom = (maxBottom + vPadPx).coerceAtMost(lineBottom)
+                        val finalTop = if (rectBottom > rectTop) rectTop else lineTop
+                        val finalBottom = if (rectBottom > rectTop) rectBottom else lineBottom
+                        drawSegment(minLeft, finalTop, maxRight - minLeft, (finalBottom - finalTop).coerceAtLeast(1f))
                     }
-                    if (!minLeft.isFinite() || maxRight <= minLeft) continue
-                    val lineTop = layout.getLineTop(line) + lineInsetPx
-                    val lineBottom = layout.getLineBottom(line) - lineInsetPx
-                    val rectTop = (minTop - vPadPx).coerceAtLeast(lineTop)
-                    val rectBottom = (maxBottom + vPadPx).coerceAtMost(lineBottom)
-                    val finalTop = if (rectBottom > rectTop) rectTop else lineTop
-                    val finalBottom = if (rectBottom > rectTop) rectBottom else lineBottom
-                    val pillW = maxRight - minLeft
-                    val pillH = (finalBottom - finalTop).coerceAtLeast(1f)
-                    drawRoundRect(
-                        color = pillBg,
-                        topLeft = Offset(minLeft, finalTop),
-                        size = Size(pillW, pillH),
-                        cornerRadius = radius,
-                    )
-                    drawRoundRect(
-                        color = pillBorder,
-                        topLeft = Offset(minLeft, finalTop),
-                        size = Size(pillW, pillH),
-                        cornerRadius = radius,
-                        style = Stroke(width = strokePx),
-                    )
+                }
+            }
+
+            forEachVisualSegment(highlightRanges) { l, t, w, h ->
+                drawRoundRect(
+                    color = highlightBg,
+                    topLeft = Offset(l, t),
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx()),
+                )
+            }
+
+            forEachVisualSegment(codeRanges) { l, t, w, h ->
+                drawRoundRect(
+                    color = pillBg,
+                    topLeft = Offset(l, t),
+                    size = Size(w, h),
+                    cornerRadius = radius,
+                )
+                drawRoundRect(
+                    color = pillBorder,
+                    topLeft = Offset(l, t),
+                    size = Size(w, h),
+                    cornerRadius = radius,
+                    style = Stroke(width = strokePx),
+                )
+            }
+
+            forEachVisualSegment(kbdRanges) { l, t, w, h ->
+                val kbdRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                val bevelPx = 1.4.dp.toPx()
+                drawRoundRect(
+                    color = kbdBorder,
+                    topLeft = Offset(l, t + bevelPx),
+                    size = Size(w, h),
+                    cornerRadius = kbdRadius,
+                )
+                drawRoundRect(
+                    color = kbdBg,
+                    topLeft = Offset(l, t),
+                    size = Size(w, h),
+                    cornerRadius = kbdRadius,
+                )
+                drawRoundRect(
+                    color = kbdBorder,
+                    topLeft = Offset(l, t),
+                    size = Size(w, h),
+                    cornerRadius = kbdRadius,
+                    style = Stroke(width = 0.85.dp.toPx()),
+                )
+            }
+
+            forEachVisualSegment(spoilerRevealedRanges) { l, t, w, h ->
+                drawRoundRect(
+                    color = spoilerRevealedBg,
+                    topLeft = Offset(l, t),
+                    size = Size(w, h),
+                    cornerRadius = radius,
+                )
+            }
+
+            forEachVisualSegment(spoilerMaskedRanges) { l, t, w, h ->
+                drawRoundRect(
+                    color = spoilerMaskedBg,
+                    topLeft = Offset(l, t),
+                    size = Size(w, h),
+                    cornerRadius = radius,
+                )
+                // Subtle speckled dot pattern to clearly signal masked spoiler text
+                val step = 5.5.dp.toPx()
+                val dotRadius = 0.9.dp.toPx()
+                var rowIdx = 0
+                var y = t + step * 0.45f
+                while (y < t + h - dotRadius) {
+                    var x = l + (if (rowIdx % 2 == 0) step * 0.45f else step * 0.95f)
+                    while (x < l + w - dotRadius) {
+                        drawCircle(color = spoilerDotColor, radius = dotRadius, center = Offset(x, y))
+                        x += step
+                    }
+                    y += step * 0.72f
+                    rowIdx++
                 }
             }
         },
@@ -1302,6 +1611,39 @@ private class InlineStyleCache(
             fontSize = (baseFontSizeSp * 0.42f).sp,
         )
     }
+    val kbdSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
+        SpanStyle(
+            fontFamily = FontFamily.Monospace,
+            fontSize = (baseFontSizeSp * 0.83f).sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+    val subSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
+        SpanStyle(
+            fontSize = (baseFontSizeSp * 0.75f).sp,
+            baselineShift = BaselineShift(-0.22f),
+        )
+    }
+    val supSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
+        SpanStyle(
+            fontSize = (baseFontSizeSp * 0.75f).sp,
+            baselineShift = BaselineShift(0.32f),
+        )
+    }
+    val footnoteSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
+        SpanStyle(
+            color = linkColor,
+            fontSize = (baseFontSizeSp * 0.72f).sp,
+            fontWeight = FontWeight.Medium,
+            baselineShift = BaselineShift(0.35f),
+        )
+    }
+    val spoilerHiddenStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
+        SpanStyle(color = Color.Transparent)
+    }
+    val spoilerHiddenLinkStyles: TextLinkStyles by lazy(LazyThreadSafetyMode.NONE) {
+        TextLinkStyles(style = spoilerHiddenStyle)
+    }
     val linkSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
         SpanStyle(
             color = linkColor,
@@ -1325,6 +1667,9 @@ private fun blocksHavePlaceholderMention(blocks: List<MarkdownBlock>): Boolean {
             is MarkdownBlock.Heading -> if (inlinesHavePlaceholderMention(block.inlines)) return true
             is MarkdownBlock.Paragraph -> if (block.lines.any(::inlinesHavePlaceholderMention)) return true
             is MarkdownBlock.BlockQuote -> if (blocksHavePlaceholderMention(block.blocks)) return true
+            is MarkdownBlock.Alert -> if (blocksHavePlaceholderMention(block.blocks)) return true
+            is MarkdownBlock.Details -> if (inlinesHavePlaceholderMention(block.summary) || blocksHavePlaceholderMention(block.blocks)) return true
+            is MarkdownBlock.FootnoteSection -> if (block.items.any { blocksHavePlaceholderMention(it.blocks) }) return true
             is MarkdownBlock.BulletList -> {
                 for (item in block.items) {
                     if (item.lines.any(::inlinesHavePlaceholderMention)) return true
@@ -1350,6 +1695,11 @@ private fun inlinesHavePlaceholderMention(inlines: List<MarkdownInline>): Boolea
             is MarkdownInline.Italic -> if (inlinesHavePlaceholderMention(inline.children)) return true
             is MarkdownInline.BoldItalic -> if (inlinesHavePlaceholderMention(inline.children)) return true
             is MarkdownInline.Strikethrough -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.Underline -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.Highlight -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.Spoiler -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.Subscript -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.Superscript -> if (inlinesHavePlaceholderMention(inline.children)) return true
             is MarkdownInline.Link -> if (inlinesHavePlaceholderMention(inline.label)) return true
             else -> Unit
         }
@@ -1371,6 +1721,11 @@ private fun collectInlineFaces(lines: List<List<MarkdownInline>>): List<Markdown
                 is MarkdownInline.Italic -> visit(inline.children)
                 is MarkdownInline.BoldItalic -> visit(inline.children)
                 is MarkdownInline.Strikethrough -> visit(inline.children)
+                is MarkdownInline.Underline -> visit(inline.children)
+                is MarkdownInline.Highlight -> visit(inline.children)
+                is MarkdownInline.Spoiler -> visit(inline.children)
+                is MarkdownInline.Subscript -> visit(inline.children)
+                is MarkdownInline.Superscript -> visit(inline.children)
                 is MarkdownInline.Link -> visit(inline.label)
                 else -> Unit
             }
@@ -1432,9 +1787,12 @@ private fun buildInlineAnnotatedString(
     mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
+    revealedSpoilers: Set<String> = emptySet(),
+    onRevealSpoiler: (String) -> Unit = {},
     onLinkClick: (String) -> Unit,
 ): AnnotatedString = buildAnnotatedString {
     val styles = InlineStyleCache(textColor, linkColor, baseFontSizeSp)
+    val spoilerCounter = intArrayOf(0)
     for (idx in lines.indices) {
         if (idx > 0) append('\n')
         appendInlines(
@@ -1442,6 +1800,9 @@ private fun buildInlineAnnotatedString(
             styles = styles,
             mentionLookup = mentionLookup,
             previewMode = previewMode,
+            revealedSpoilers = revealedSpoilers,
+            onRevealSpoiler = onRevealSpoiler,
+            spoilerCounter = spoilerCounter,
             onLinkClick = onLinkClick,
         )
     }
@@ -1452,6 +1813,9 @@ private fun AnnotatedString.Builder.appendInlines(
     styles: InlineStyleCache,
     mentionLookup: MentionDisplayLookup,
     previewMode: Boolean,
+    revealedSpoilers: Set<String>,
+    onRevealSpoiler: (String) -> Unit,
+    spoilerCounter: IntArray,
     onLinkClick: (String) -> Unit,
 ) {
     for (i in inlines.indices) {
@@ -1468,30 +1832,99 @@ private fun AnnotatedString.Builder.appendInlines(
                 }
             }
 
+            is MarkdownInline.KeyboardKey -> {
+                if (inline.text.isNotEmpty()) {
+                    val startIdx = length
+                    withStyle(styles.codePadStyle) { append("\u00A0") }
+                    withStyle(styles.kbdSpanStyle) { append(inline.text) }
+                    withStyle(styles.codePadStyle) { append("\u00A0") }
+                    addStringAnnotation(INLINE_KBD_ANNOTATION_TAG, "", startIdx, length)
+                }
+            }
+
             is MarkdownInline.Bold -> withStyle(MarkdownBoldStyle) {
-                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
             }
 
             is MarkdownInline.BoldUnderline -> withStyle(MarkdownBoldUnderlineStyle) {
-                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
+            }
+
+            is MarkdownInline.Underline -> withStyle(MarkdownUnderlineStyle) {
+                appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
             }
 
             is MarkdownInline.Italic -> withStyle(MarkdownItalicStyle) {
-                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
             }
 
             is MarkdownInline.BoldItalic -> withStyle(MarkdownBoldItalicStyle) {
-                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
             }
 
             is MarkdownInline.Strikethrough -> withStyle(MarkdownStrikethroughStyle) {
-                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
             }
+
+            is MarkdownInline.Highlight -> {
+                val startIdx = length
+                appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
+                if (length > startIdx) {
+                    addStringAnnotation(INLINE_HIGHLIGHT_ANNOTATION_TAG, "", startIdx, length)
+                }
+            }
+
+            is MarkdownInline.Spoiler -> {
+                val spoilerId = spoilerCounter[0]++
+                val spoilerKey = "sp_${spoilerId}_${inline.children.hashCode()}"
+                val isRevealed = spoilerKey in revealedSpoilers
+                val startIdx = length
+                if (isRevealed) {
+                    appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
+                    if (length > startIdx) {
+                        addStringAnnotation(INLINE_SPOILER_REVEALED_TAG, spoilerKey, startIdx, length)
+                    }
+                } else if (previewMode) {
+                    withStyle(styles.spoilerHiddenStyle) {
+                        appendInlines(inline.children, styles, mentionLookup, true, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
+                    }
+                    if (length > startIdx) {
+                        addStringAnnotation(INLINE_SPOILER_MASKED_TAG, spoilerKey, startIdx, length)
+                    }
+                } else {
+                    withLink(
+                        LinkAnnotation.Clickable(
+                            tag = spoilerKey,
+                            styles = styles.spoilerHiddenLinkStyles,
+                            linkInteractionListener = { onRevealSpoiler(spoilerKey) },
+                        ),
+                    ) {
+                        appendInlines(inline.children, styles, mentionLookup, true, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
+                    }
+                    if (length > startIdx) {
+                        addStringAnnotation(INLINE_SPOILER_MASKED_TAG, spoilerKey, startIdx, length)
+                    }
+                }
+            }
+
+            is MarkdownInline.Subscript -> withStyle(styles.subSpanStyle) {
+                appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
+            }
+
+            is MarkdownInline.Superscript -> withStyle(styles.supSpanStyle) {
+                appendInlines(inline.children, styles, mentionLookup, previewMode, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
+            }
+
+            is MarkdownInline.FootnoteRef -> withStyle(styles.footnoteSpanStyle) {
+                append("[${inline.displayIndex}]")
+            }
+
+            MarkdownInline.LineBreak -> append('\n')
 
             is MarkdownInline.Link -> {
                 if (previewMode) {
                     withStyle(styles.linkSpanStyle) {
-                        appendInlines(inline.label, styles, mentionLookup, true, onLinkClick)
+                        appendInlines(inline.label, styles, mentionLookup, true, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
                     }
                 } else {
                     withLink(
@@ -1501,7 +1934,7 @@ private fun AnnotatedString.Builder.appendInlines(
                             linkInteractionListener = { onLinkClick(inline.url) },
                         ),
                     ) {
-                        appendInlines(inline.label, styles, mentionLookup, false, onLinkClick)
+                        appendInlines(inline.label, styles, mentionLookup, false, revealedSpoilers, onRevealSpoiler, spoilerCounter, onLinkClick)
                     }
                 }
             }
@@ -1512,7 +1945,7 @@ private fun AnnotatedString.Builder.appendInlines(
             }
 
             is MarkdownInline.InlineMath -> {
-                appendTexNodes(
+                appendTexNodesToAnnotatedString(
                     nodes = inline.nodes,
                     defaultColor = styles.textColor,
                     baseFontSizeSp = styles.baseFontSizeSp,
@@ -1541,87 +1974,4 @@ private fun AnnotatedString.Builder.appendInlines(
     }
 }
 
-private fun AnnotatedString.Builder.appendTexNodes(
-    nodes: List<MarkdownTexNode>,
-    defaultColor: Color,
-    baseFontSizeSp: Float,
-) {
-    nodes.forEach { node ->
-        when (node) {
-            is MarkdownTexNode.Text -> append(node.text)
-            is MarkdownTexNode.Styled -> {
-                val fg = node.textColor?.let(::parseCssColor)
-                val bg = node.backgroundColor?.let(::parseCssColor)
-                val style = SpanStyle(
-                    color = fg ?: Color.Unspecified,
-                    background = bg ?: Color.Unspecified,
-                    fontWeight = if (node.bold) FontWeight.Bold else null,
-                    fontStyle = if (node.italic) FontStyle.Italic else null,
-                    textDecoration = if (node.underline) TextDecoration.Underline else null,
-                    fontSize = node.sizeScale?.let { (baseFontSizeSp * it).sp } ?: androidx.compose.ui.unit.TextUnit.Unspecified,
-                )
-                val effectiveSize = node.sizeScale?.let { baseFontSizeSp * it } ?: baseFontSizeSp
-                withStyle(style) {
-                    appendTexNodes(
-                        nodes = node.children,
-                        defaultColor = fg ?: defaultColor,
-                        baseFontSizeSp = effectiveSize,
-                    )
-                }
-            }
-        }
-    }
-}
-
-internal fun parseCssColor(raw: String): Color? {
-    val clean = raw.trim()
-    if (clean.isEmpty()) return null
-    if (clean.startsWith('#')) {
-        val hex = clean.substring(1)
-        return when (hex.length) {
-            3 -> {
-                val r = hex[0].digitToIntOrNull(16)?.let { it * 17 } ?: return null
-                val g = hex[1].digitToIntOrNull(16)?.let { it * 17 } ?: return null
-                val b = hex[2].digitToIntOrNull(16)?.let { it * 17 } ?: return null
-                Color(r, g, b)
-            }
-            4 -> {
-                val r = hex[0].digitToIntOrNull(16)?.let { it * 17 } ?: return null
-                val g = hex[1].digitToIntOrNull(16)?.let { it * 17 } ?: return null
-                val b = hex[2].digitToIntOrNull(16)?.let { it * 17 } ?: return null
-                val a = hex[3].digitToIntOrNull(16)?.let { it * 17 } ?: return null
-                Color(r, g, b, a)
-            }
-            6 -> {
-                val rgb = hex.toLongOrNull(16) ?: return null
-                Color(0xFF000000L or rgb)
-            }
-            8 -> {
-                // CSS #RRGGBBAA -> Android ARGB
-                val rrggbbaa = hex.toLongOrNull(16) ?: return null
-                val rgb = (rrggbbaa ushr 8) and 0xFFFFFFL
-                val alpha = rrggbbaa and 0xFFL
-                Color((alpha shl 24) or rgb)
-            }
-            else -> null
-        }
-    }
-    return when (clean.lowercase(Locale.ROOT)) {
-        "red" -> Color(0xFFD32F2F)
-        "green" -> Color(0xFF2E7D32)
-        "blue" -> Color(0xFF1976D2)
-        "orange" -> Color(0xFFEF6C00)
-        "purple" -> Color(0xFF7B1FA2)
-        "gray", "grey" -> Color(0xFF757575)
-        "black" -> Color(0xFF000000)
-        "white" -> Color(0xFFFFFFFF)
-        "yellow" -> Color(0xFFF9A825)
-        "cyan" -> Color(0xFF0097A7)
-        "magenta" -> Color(0xFFC2185B)
-        "pink" -> Color(0xFFE91E63)
-        "brown" -> Color(0xFF5D4037)
-        "teal" -> Color(0xFF00796B)
-        "navy" -> Color(0xFF1A237E)
-        else -> null
-    }
-}
+internal fun parseCssColor(raw: String): Color? = parseTexCssColor(raw)

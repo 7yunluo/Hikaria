@@ -10041,59 +10041,66 @@ private fun ComposerDraftTextField(
         val isFieldEmpty by remember(textFieldState) {
             derivedStateOf { textFieldState.text.isEmpty() }
         }
-        BasicTextField(
-            state = textFieldState,
-            lineLimits = TextFieldLineLimits.MultiLine(
-                minHeightInLines = 1,
-                maxHeightInLines = Int.MAX_VALUE,
-            ),
-            onTextLayout = { getResult ->
-                val nextLineCount = getResult()?.lineCount?.coerceAtLeast(1) ?: 1
-                if (layoutLineCount != nextLineCount) {
-                    layoutLineCount = nextLineCount
-                }
+        AndroidComposerTextToolbarHost(
+            textFieldState = textFieldState,
+            onSyncDraft = { updated ->
+                currentOnDraftChange(updated)
             },
-            textStyle = textStyle,
-            cursorBrush = cursorBrush,
-            keyboardOptions = keyboardOptions,
-            onKeyboardAction = keyboardActionHandler,
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = maxTextFieldHeight)
-                .focusRequester(inputFocusRequester)
-                .onGloballyPositioned { transitionController.updateInputFieldRect(it) }
-                .graphicsLayer { alpha = transitionController.composerFieldAlpha }
-                .onPreviewKeyEvent { keyEvent ->
-                    if (currentEnterToSend &&
-                        keyEvent.type == KeyEventType.KeyDown &&
-                        (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
-                        !keyEvent.isShiftPressed &&
-                        !keyEvent.isCtrlPressed &&
-                        !keyEvent.isAltPressed &&
-                        !keyEvent.isMetaPressed
-                    ) {
-                        triggerSendAndSyncClear()
-                        true
-                    } else {
-                        false
-                    }
-                }
-                .onFocusChanged { focusState ->
-                    if (focusState.isFocused) {
-                        onInputFocused()
+        ) {
+            BasicTextField(
+                state = textFieldState,
+                lineLimits = TextFieldLineLimits.MultiLine(
+                    minHeightInLines = 1,
+                    maxHeightInLines = Int.MAX_VALUE,
+                ),
+                onTextLayout = { getResult ->
+                    val nextLineCount = getResult()?.lineCount?.coerceAtLeast(1) ?: 1
+                    if (layoutLineCount != nextLineCount) {
+                        layoutLineCount = nextLineCount
                     }
                 },
-            decorator = TextFieldDecorator { inner ->
-                if (isFieldEmpty) {
-                    Text(
-                        text = composerPlaceholder,
-                        style = placeholderStyle,
-                        color = placeholderColor,
-                    )
-                }
-                inner()
-            },
-        )
+                textStyle = textStyle,
+                cursorBrush = cursorBrush,
+                keyboardOptions = keyboardOptions,
+                onKeyboardAction = keyboardActionHandler,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxTextFieldHeight)
+                    .focusRequester(inputFocusRequester)
+                    .onGloballyPositioned { transitionController.updateInputFieldRect(it) }
+                    .graphicsLayer { alpha = transitionController.composerFieldAlpha }
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (currentEnterToSend &&
+                            keyEvent.type == KeyEventType.KeyDown &&
+                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                            !keyEvent.isShiftPressed &&
+                            !keyEvent.isCtrlPressed &&
+                            !keyEvent.isAltPressed &&
+                            !keyEvent.isMetaPressed
+                        ) {
+                            triggerSendAndSyncClear()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    .onFocusChanged { focusState ->
+                        if (focusState.isFocused) {
+                            onInputFocused()
+                        }
+                    },
+                decorator = TextFieldDecorator { inner ->
+                    if (isFieldEmpty) {
+                        Text(
+                            text = composerPlaceholder,
+                            style = placeholderStyle,
+                            color = placeholderColor,
+                        )
+                    }
+                    inner()
+                },
+            )
+        }
     }
 }
 

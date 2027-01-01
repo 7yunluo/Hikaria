@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -114,11 +115,16 @@ internal fun DesktopContextMenuRow(
     textColor: Color,
     hoverBg: Color,
     onClick: () -> Unit,
+    enabled: Boolean = true,
+    highlighted: Boolean = false,
+    onHoverEnter: (() -> Unit)? = null,
     reserveIconSlot: Boolean = true,
     leadingContent: (@Composable () -> Unit)? = null,
     trailingIcon: ImageVector? = null,
     trailingIconTint: Color = textColor,
 ) {
+    val effectiveTextColor = if (enabled) textColor else textColor.copy(alpha = 0.36f)
+    val effectiveTrailingTint = if (enabled) trailingIconTint else trailingIconTint.copy(alpha = 0.36f)
     val iconSlot: (@Composable () -> Unit)? = when {
         leadingContent != null -> {
             {
@@ -139,7 +145,7 @@ internal fun DesktopContextMenuRow(
                     Icon(
                         imageVector = icon,
                         contentDescription = label,
-                        tint = textColor,
+                        tint = effectiveTextColor,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -157,7 +163,7 @@ internal fun DesktopContextMenuRow(
             Icon(
                 imageVector = trailingIcon,
                 contentDescription = null,
-                tint = trailingIconTint,
+                tint = effectiveTrailingTint,
                 modifier = Modifier.size(16.dp),
             )
         }
@@ -166,9 +172,12 @@ internal fun DesktopContextMenuRow(
     }
     DesktopContextMenuCustomRow(
         label = label,
-        textColor = textColor,
+        textColor = effectiveTextColor,
         hoverBg = hoverBg,
         onClick = onClick,
+        enabled = enabled,
+        highlighted = highlighted,
+        onHoverEnter = onHoverEnter,
         iconContent = iconSlot,
         trailingContent = trailingSlot,
     )
@@ -181,6 +190,9 @@ internal fun DesktopContextMenuCustomRow(
     textColor: Color,
     hoverBg: Color,
     onClick: () -> Unit,
+    enabled: Boolean = true,
+    highlighted: Boolean = false,
+    onHoverEnter: (() -> Unit)? = null,
     iconContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable () -> Unit)? = null,
 ) {
@@ -190,10 +202,13 @@ internal fun DesktopContextMenuCustomRow(
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 1.dp)
             .clip(DESKTOP_CONTEXT_MENU_ROW_SHAPE)
-            .background(if (hovered) hoverBg else Color.Transparent)
-            .onPointerEvent(PointerEventType.Enter) { hovered = true }
+            .background(if ((hovered && enabled) || highlighted) hoverBg else Color.Transparent)
+            .onPointerEvent(PointerEventType.Enter) {
+                hovered = true
+                onHoverEnter?.invoke()
+            }
             .onPointerEvent(PointerEventType.Exit) { hovered = false }
-            .clickable(onClick = onClick)
+            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
             .height(34.dp)
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -221,13 +236,15 @@ internal fun DesktopContextMenuCustomRow(
 class LiuliContextMenuItem(
     label: String,
     val icon: ImageVector? = null,
+    val isEnabled: Boolean = true,
     val isDanger: Boolean = false,
     val isSelected: Boolean = false,
     val dividerBefore: Boolean = false,
     val leadingContent: (@Composable () -> Unit)? = null,
     val children: List<LiuliContextMenuItem> = emptyList(),
+    val cascadingSubmenu: Boolean = false,
     onClick: () -> Unit = {},
-) : ContextMenuItem(label = label, onClick = onClick)
+) : ContextMenuItem(label = label, enabled = isEnabled, onClick = onClick)
 
 internal fun buildGroupMuteMenuItems(
     isMuted: Boolean,
@@ -439,6 +456,8 @@ private fun LiuliActiveContextMenuRepresentation(
         )
 
         val popupPositionProvider = remember(basePositionProvider, outerPadPx, openCache.openSeq) {
+            var pinnedOrigin: IntOffset? = null
+            var pinnedPrimaryW: Int? = null
             object : PopupPositionProvider {
                 override fun calculatePosition(
                     anchorBounds: IntRect,
@@ -448,6 +467,38 @@ private fun LiuliActiveContextMenuRepresentation(
                 ): IntOffset {
                     val menuW = (popupContentSize.width - outerPadPx * 2).coerceAtLeast(1)
                     val menuH = (popupContentSize.height - outerPadPx * 2).coerceAtLeast(1)
+                    val prevOrigin = pinnedOrigin
+                    val prevPrimaryW = pinnedPrimaryW
+                    if (prevOrigin != null && prevPrimaryW != null && menuW > prevPrimaryW + 40) {
+                        // Keep primary menu anchored in place while cascading submenu opens beside it
+                        val marginPx = 8
+                        val targetX = if (flippedLeft) {
+                            (prevOrigin.x - (menuW - prevPrimaryW)).coerceAtLeast(marginPx - outerPadPx)
+                        } else {
+                            val maxX = (windowSize.width - popupContentSize.width + outerPadPx - marginPx)
+                                .coerceAtLeast(marginPx - outerPadPx)
+                            prevOrigin.x.coerceAtMost(maxX)
+                        }
+                        val targetY = if (flippedUp) {
+                            val clickPos = basePositionProvider.calculatePosition(
+                                anchorBounds = anchorBounds,
+                                windowSize = windowSize,
+                                layoutDirection = layoutDirection,
+                                popupContentSize = IntSize(1, 1),
+                            )
+                            val bottomEdge = clickPos.y.coerceAtMost(windowSize.height - marginPx)
+                            (bottomEdge - menuH - outerPadPx).coerceAtLeast(marginPx - outerPadPx)
+                        } else {
+                            val maxY = (windowSize.height - popupContentSize.height + outerPadPx - marginPx)
+                                .coerceAtLeast(marginPx - outerPadPx)
+                            prevOrigin.y.coerceAtMost(maxY)
+                        }
+                        val expandedOrigin = IntOffset(targetX, targetY)
+                        popupWindowOriginRef[0] = expandedOrigin
+                        popupWindowSizeRef[0] = popupContentSize
+                        return expandedOrigin
+                    }
+
                     val clickPos = basePositionProvider.calculatePosition(
                         anchorBounds = anchorBounds,
                         windowSize = windowSize,
@@ -466,6 +517,10 @@ private fun LiuliActiveContextMenuRepresentation(
                     if (flippedUp != willFlipUp) flippedUp = willFlipUp
 
                     val popupOrigin = IntOffset(menuPos.x - outerPadPx, menuPos.y - outerPadPx)
+                    if (pinnedOrigin == null) {
+                        pinnedOrigin = popupOrigin
+                        pinnedPrimaryW = menuW
+                    }
                     popupWindowOriginRef[0] = popupOrigin
                     popupWindowSizeRef[0] = popupContentSize
                     return popupOrigin
@@ -515,6 +570,9 @@ private fun LiuliActiveContextMenuRepresentation(
             var submenuStack by remember(openCache.openSeq) {
                 mutableStateOf<List<Pair<String, List<ContextMenuItem>>>>(emptyList())
             }
+            var activeCascadingItem by remember(openCache.openSeq) {
+                mutableStateOf<LiuliContextMenuItem?>(null)
+            }
 
             val liuli = LocalLiuliPalette.current
             val dangerColor = MiuixTheme.colorScheme.error
@@ -529,6 +587,138 @@ private fun LiuliActiveContextMenuRepresentation(
             }
 
             val menuScrollState = rememberScrollState()
+            val cascadingPanel: (@Composable () -> Unit)? = activeCascadingItem?.takeIf { it.children.isNotEmpty() }?.let { parentItem ->
+                {
+                    val subItems = parentItem.children
+                    val subHasIcons = remember(subItems) {
+                        subItems.any { child ->
+                            child.leadingContent != null ||
+                                (child.icon ?: resolveDefaultContextMenuIcon(child.label)) != null
+                        }
+                    }
+                    val subScrollState = rememberScrollState()
+                    GlassPanel(
+                        role = GlassPanelRole.POPOVER,
+                        elevated = true,
+                        shape = DESKTOP_CONTEXT_MENU_SHAPE,
+                    ) {
+                        Box {
+                            Column(
+                                modifier = Modifier
+                                    .width(IntrinsicSize.Max)
+                                    .widthIn(min = 164.dp, max = 236.dp)
+                                    .heightIn(max = 460.dp)
+                                    .verticalScroll(subScrollState)
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                subItems.forEachIndexed { subIdx, child ->
+                                    if (subIdx > 0 && child.dividerBefore) {
+                                        DesktopContextMenuDivider(liuli.hairline)
+                                    }
+                                    val childIcon = child.icon ?: resolveDefaultContextMenuIcon(child.label)
+                                    val childTextColor = if (child.isDanger) dangerColor else liuli.onGlass
+                                    DesktopContextMenuRow(
+                                        icon = childIcon,
+                                        label = child.label,
+                                        textColor = childTextColor,
+                                        hoverBg = liuli.hoverOverlay,
+                                        enabled = child.isEnabled,
+                                        reserveIconSlot = subHasIcons,
+                                        leadingContent = child.leadingContent,
+                                        trailingIcon = if (child.isSelected) MiuixIcons.Ok else null,
+                                        trailingIconTint = liuli.brand,
+                                        onClick = {
+                                            openCache.clickedAction = true
+                                            state.status = ContextMenuState.Status.Closed
+                                            child.onClick()
+                                        },
+                                    )
+                                }
+                            }
+                            DesktopVerticalScrollbarOverlay(scrollState = subScrollState, compact = true)
+                        }
+                    }
+                }
+            }
+
+            val primaryPanel: @Composable () -> Unit = {
+                GlassPanel(
+                    role = GlassPanelRole.POPOVER,
+                    elevated = true,
+                    shape = DESKTOP_CONTEXT_MENU_SHAPE,
+                ) {
+                    Box {
+                        Column(
+                            modifier = Modifier
+                                .width(IntrinsicSize.Max)
+                                .widthIn(min = 188.dp, max = 264.dp)
+                                .verticalScroll(menuScrollState)
+                                .padding(vertical = 4.dp),
+                        ) {
+                            if (activeTitle != null) {
+                                DesktopContextMenuRow(
+                                    icon = MiuixIcons.ChevronBackward,
+                                    label = activeTitle.trimEnd('…', '.').ifBlank { "返回" },
+                                    textColor = liuli.onGlassSecondary,
+                                    hoverBg = liuli.hoverOverlay,
+                                    reserveIconSlot = true,
+                                    onClick = { submenuStack = submenuStack.dropLast(1) },
+                                )
+                                DesktopContextMenuDivider(liuli.hairline)
+                            }
+                            activeItems.forEachIndexed { index, item ->
+                                val styled = item as? LiuliContextMenuItem
+                                if (index > 0 && styled?.dividerBefore == true) {
+                                    DesktopContextMenuDivider(liuli.hairline)
+                                }
+                                val icon = styled?.icon ?: resolveDefaultContextMenuIcon(item.label)
+                                val textColor = if (styled?.isDanger == true) dangerColor else liuli.onGlass
+                                val children = styled?.children.orEmpty()
+                                val hasChildren = children.isNotEmpty()
+                                val isCascading = hasChildren && styled?.cascadingSubmenu == true
+                                val isEnabled = styled?.isEnabled ?: true
+                                val trailingIcon = when {
+                                    hasChildren -> MiuixIcons.ChevronForward
+                                    styled?.isSelected == true -> MiuixIcons.Ok
+                                    else -> null
+                                }
+                                DesktopContextMenuRow(
+                                    icon = icon,
+                                    label = item.label,
+                                    textColor = textColor,
+                                    hoverBg = liuli.hoverOverlay,
+                                    enabled = isEnabled,
+                                    highlighted = isCascading && activeCascadingItem === styled,
+                                    onHoverEnter = {
+                                        if (isCascading && isEnabled) {
+                                            activeCascadingItem = styled
+                                        } else if (activeCascadingItem != null) {
+                                            activeCascadingItem = null
+                                        }
+                                    },
+                                    reserveIconSlot = hasAnyIcon,
+                                    leadingContent = styled?.leadingContent,
+                                    trailingIcon = trailingIcon,
+                                    trailingIconTint = if (hasChildren) liuli.onGlassSecondary else liuli.brand,
+                                    onClick = {
+                                        if (isCascading) {
+                                            activeCascadingItem = styled
+                                        } else if (hasChildren) {
+                                            submenuStack = submenuStack + (item.label to children)
+                                        } else {
+                                            openCache.clickedAction = true
+                                            state.status = ContextMenuState.Status.Closed
+                                            item.onClick()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                        DesktopVerticalScrollbarOverlay(scrollState = menuScrollState, compact = true)
+                    }
+                }
+            }
+
             CompositionLocalProvider(
                 LocalBackdrop provides popupFrostedBackdrop,
                 LocalLiquidBackdrop provides popupLiquidBackdrop,
@@ -536,8 +726,6 @@ private fun LiuliActiveContextMenuRepresentation(
                 Box(
                     modifier = Modifier
                         .drawBehind {
-                            // Read captureRetryTick in draw phase so static submenu resizes wake
-                            // PopupWindowAlignedBackdrop without triggering Popup recomposition.
                             @Suppress("UNUSED_EXPRESSION")
                             captureRetryTick
                         }
@@ -553,67 +741,22 @@ private fun LiuliActiveContextMenuRepresentation(
                         includeButtonCap = false,
                         enableBridge = false,
                     ) {
-                        GlassPanel(
-                            role = GlassPanelRole.POPOVER,
-                            elevated = true,
-                            shape = DESKTOP_CONTEXT_MENU_SHAPE,
-                        ) {
-                            Box {
-                                Column(
-                                    modifier = Modifier
-                                        .width(IntrinsicSize.Max)
-                                        .widthIn(min = 188.dp, max = 264.dp)
-                                        .verticalScroll(menuScrollState)
-                                        .padding(vertical = 4.dp),
-                                ) {
-                                    if (activeTitle != null) {
-                                        DesktopContextMenuRow(
-                                            icon = MiuixIcons.ChevronBackward,
-                                            label = activeTitle.trimEnd('…', '.').ifBlank { "返回" },
-                                            textColor = liuli.onGlassSecondary,
-                                            hoverBg = liuli.hoverOverlay,
-                                            reserveIconSlot = true,
-                                            onClick = { submenuStack = submenuStack.dropLast(1) },
-                                        )
-                                        DesktopContextMenuDivider(liuli.hairline)
-                                    }
-                                    activeItems.forEachIndexed { index, item ->
-                                        val styled = item as? LiuliContextMenuItem
-                                        if (index > 0 && styled?.dividerBefore == true) {
-                                            DesktopContextMenuDivider(liuli.hairline)
-                                        }
-                                        val icon = styled?.icon ?: resolveDefaultContextMenuIcon(item.label)
-                                        val textColor = if (styled?.isDanger == true) dangerColor else liuli.onGlass
-                                        val children = styled?.children.orEmpty()
-                                        val hasChildren = children.isNotEmpty()
-                                        val trailingIcon = when {
-                                            hasChildren -> MiuixIcons.ChevronForward
-                                            styled?.isSelected == true -> MiuixIcons.Ok
-                                            else -> null
-                                        }
-                                        DesktopContextMenuRow(
-                                            icon = icon,
-                                            label = item.label,
-                                            textColor = textColor,
-                                            hoverBg = liuli.hoverOverlay,
-                                            reserveIconSlot = hasAnyIcon,
-                                            leadingContent = styled?.leadingContent,
-                                            trailingIcon = trailingIcon,
-                                            trailingIconTint = if (hasChildren) liuli.onGlassSecondary else liuli.brand,
-                                            onClick = {
-                                                if (hasChildren) {
-                                                    submenuStack = submenuStack + (item.label to children)
-                                                } else {
-                                                    openCache.clickedAction = true
-                                                    state.status = ContextMenuState.Status.Closed
-                                                    item.onClick()
-                                                }
-                                            },
-                                        )
-                                    }
+                        if (cascadingPanel != null) {
+                            Row(
+                                verticalAlignment = if (flippedUp) Alignment.Bottom else Alignment.Top,
+                            ) {
+                                if (flippedLeft) {
+                                    cascadingPanel()
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    primaryPanel()
+                                } else {
+                                    primaryPanel()
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    cascadingPanel()
                                 }
-                                DesktopVerticalScrollbarOverlay(scrollState = menuScrollState, compact = true)
                             }
+                        } else {
+                            primaryPanel()
                         }
                     }
                 }
