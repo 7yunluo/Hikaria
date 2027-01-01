@@ -22,6 +22,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -334,6 +335,10 @@ import im.yunluo7.hikaria.ui.components.drawSwipeBackEdgeShadow
 import im.yunluo7.hikaria.ui.components.rememberChatWallpaperStyle
 import im.yunluo7.hikaria.ui.components.rememberSwipeBackState
 import im.yunluo7.hikaria.ui.components.swipeBackGesture
+import im.yunluo7.hikaria.data.MultiSelectRangePolicy
+import im.yunluo7.hikaria.ui.components.MultiSelectToHereIcon
+import im.yunluo7.hikaria.ui.components.MultiSelectToHereLayoutMetrics
+import im.yunluo7.hikaria.ui.components.MultiSelectToHereLineLayout
 import im.yunluo7.hikaria.ui.components.edgeFadeBackground
 import im.yunluo7.hikaria.ui.components.glassPillSurface
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
@@ -2733,9 +2738,15 @@ fun ChatScreen(
                 isSettledOpen = replySnapshot.isSettledOpen,
             ),
         )
+    val multiSelectToHereReserveDp = if (multiSelectMode) {
+        MultiSelectToHereLayoutMetrics.LIST_EXTRA_BOTTOM_DP
+    } else {
+        0.dp
+    }
     val listContentPadding = remember(
         listTopPadding,
         settledBottomDockDp,
+        multiSelectToHereReserveDp,
         reservedHandoffInsetDp,
         bottomSystemInsets,
         density,
@@ -2744,7 +2755,7 @@ fun ChatScreen(
             top = listTopPadding,
             start = 12.dp,
             end = 12.dp,
-            extraBottom = settledBottomDockDp + 6.dp,
+            extraBottom = settledBottomDockDp + 6.dp + multiSelectToHereReserveDp,
             minInsetsBottom = reservedHandoffInsetDp,
             bottomInsets = bottomSystemInsets,
             density = density,
@@ -4126,6 +4137,10 @@ fun ChatScreen(
 
         // 必须放在 .layerBackdrop(backdrop) 容器之外：内部按钮通过 drawBackdrop 采样 backdrop，同层嵌套会形成 RenderNode 递归环路导致 RenderThread 栈溢出崩溃
         NonInlineBoxSection {
+            val jumpFabBottomOffsetDp by animateDpAsState(
+                targetValue = if (multiSelectMode) 48.dp else 12.dp,
+                label = "jumpFabMultiSelectBottomOffset",
+            )
             ChatJumpFabOverlay(
                 listState = listState,
                 displayedMessagesState = displayedMessagesState,
@@ -4179,8 +4194,33 @@ fun ChatScreen(
                         translationY = computeAllComposerPanelsListTranslationPx()
                         alpha = messageFocusController.unfocusedAlpha(0.32f)
                     }
-                    .padding(end = 14.dp, bottom = settledBottomDockDp + 12.dp),
+                    .padding(end = 14.dp, bottom = settledBottomDockDp + jumpFabBottomOffsetDp),
             )
+
+            if (multiSelectMode) {
+                AndroidMultiSelectToHereOverlay(
+                    roomId = room.roomId,
+                    listState = if (isRemoteSearchMode) searchListState else listState,
+                    reverseLayout = !isRemoteSearchMode,
+                    displayedMessagesState = displayedMessagesState,
+                    selectedMessageIds = selectedMessageIds,
+                    bottomOffset = if (isRemoteSearchMode) 0 else bottomOffset,
+                    bottomSystemInsets = bottomSystemInsets,
+                    lineOffsetAboveBarDp = settledBottomDockDp + MultiSelectToHereLayoutMetrics.ANDROID_LINE_OFFSET_ABOVE_BAR_DP,
+                    backdrop = backdrop,
+                    isDarkTheme = LocalChatColors.current.isDark,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(bottomSystemInsets)
+                        .graphicsLayer {
+                            translationY = computeAllComposerPanelsListTranslationPx()
+                            alpha = messageFocusController.unfocusedAlpha(0.32f)
+                        }
+                        .padding(
+                            bottom = settledBottomDockDp + MultiSelectToHereLayoutMetrics.ANDROID_STRIP_GAP_ABOVE_BAR_DP,
+                        ),
+                )
+            }
 
             if (showSearch && !searchListViewMode && searchMatches.isNotEmpty()) {
                 val canStepOlder = currentSearchMatchIndex < searchMatches.lastIndex || store.remoteSearchHasMore
@@ -4805,6 +4845,11 @@ fun ChatScreen(
             onRequestForward = { msg -> forwardMessage = msg },
             onRequestQuote = if (quoteEnabled) { msg -> pendingQuoteMessages = listOf(msg) } else null,
             onEnterMultiSelect = { msg ->
+                pendingImeAfterStickerPanel = false
+                closeStickerPanel(immediately = true)
+                showAttachPanel = false
+                focusManager.clearFocus()
+                keyboardController?.hide()
                 multiSelectMode = true
                 selectedMessageIds.clear()
                 selectedMessageIds[msg.id] = true
@@ -10538,6 +10583,127 @@ private fun ComposerOriginalToggleChip(
                 MiuixTheme.colorScheme.onSurfaceVariantSummary
             },
         )
+    }
+}
+
+@Composable
+private fun AndroidMultiSelectToHereOverlay(
+    roomId: Long,
+    listState: LazyListState,
+    reverseLayout: Boolean,
+    displayedMessagesState: State<List<Message>>,
+    selectedMessageIds: MutableMap<String, Boolean>,
+    bottomOffset: Int,
+    bottomSystemInsets: WindowInsets,
+    lineOffsetAboveBarDp: Dp,
+    backdrop: LayerBackdrop?,
+    isDarkTheme: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val density = LocalDensity.current
+    val haptics = LocalHapticFeedback.current
+    val currentBottomOffsetState = rememberUpdatedState(bottomOffset)
+    val currentLineOffsetAboveBarDpState = rememberUpdatedState(lineOffsetAboveBarDp)
+
+    val cutoffIndexState = remember(roomId, listState, reverseLayout, bottomSystemInsets, density) {
+        derivedStateOf {
+            val messages = displayedMessagesState.value
+            if (messages.isEmpty()) {
+                -1
+            } else {
+                val lineFromBottomPx = bottomSystemInsets.getBottom(density) +
+                    with(density) { currentLineOffsetAboveBarDpState.value.roundToPx() }
+                MultiSelectRangePolicy.resolveCutoffIndexFromLayout(
+                    layoutInfo = listState.layoutInfo,
+                    messageCount = messages.size,
+                    bottomOffset = currentBottomOffsetState.value,
+                    lineFromContainerBottomPx = lineFromBottomPx,
+                    reverseLayout = reverseLayout,
+                )
+            }
+        }
+    }
+
+    val planState = remember(roomId, cutoffIndexState, selectedMessageIds) {
+        derivedStateOf {
+            MultiSelectRangePolicy.resolvePlan(
+                messages = displayedMessagesState.value,
+                cutoffIndex = cutoffIndexState.value,
+                currentSelectedCount = selectedMessageIds.size,
+                isSelected = { selectedMessageIds.containsKey(it) },
+            )
+        }
+    }
+
+    val plan = planState.value
+    var lastCount by remember(roomId) { mutableIntStateOf(0) }
+    if (plan != null) {
+        lastCount = plan.totalSelectedCountAfterApply
+    }
+
+    val accent = MiuixTheme.colorScheme.primary
+    val lineColor = accent.copy(alpha = if (isDarkTheme) 0.72f else 0.58f)
+    val lineBackingColor = if (isDarkTheme) {
+        Color.Black.copy(alpha = 0.28f)
+    } else {
+        Color.White.copy(alpha = 0.65f)
+    }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        AnimatedVisibility(
+            visible = plan != null,
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.94f, animationSpec = tween(150)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.94f, animationSpec = tween(120)),
+        ) {
+            MultiSelectToHereLineLayout(
+                lineColor = lineColor,
+                lineBackingColor = lineBackingColor,
+            ) {
+                val pillShape = CircleShape
+                Row(
+                    modifier = Modifier
+                        .glassPillSurface(
+                            shape = pillShape,
+                            backdrop = backdrop,
+                        )
+                        .clip(pillShape)
+                        .border(
+                            width = 0.75.dp,
+                            color = accent.copy(alpha = if (isDarkTheme) 0.42f else 0.30f),
+                            shape = pillShape,
+                        )
+                        .clickable(enabled = plan != null) {
+                            val currentPlan = planState.value ?: return@clickable
+                            val idsToAdd = MultiSelectRangePolicy.collectRangeIdsToSelect(
+                                messages = displayedMessagesState.value,
+                                anchorIndex = currentPlan.anchorIndex,
+                                cutoffIndex = currentPlan.cutoffIndex,
+                                isSelected = { selectedMessageIds.containsKey(it) },
+                            )
+                            if (idsToAdd.isNotEmpty()) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                for (id in idsToAdd) {
+                                    selectedMessageIds[id] = true
+                                }
+                            }
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    MultiSelectToHereIcon(tint = accent)
+                    Text(
+                        text = MultiSelectRangePolicy.formatSelectToHereLabel(
+                            plan?.totalSelectedCountAfterApply ?: lastCount,
+                        ),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -29,9 +29,12 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -124,6 +127,7 @@ import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MentionJumpDirection
 import im.yunluo7.hikaria.data.MentionJumpTracker
 import im.yunluo7.hikaria.data.MessageWindowReducer
+import im.yunluo7.hikaria.data.MultiSelectRangePolicy
 import im.yunluo7.hikaria.data.RoomMessageWindow
 import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GroupMember
@@ -156,6 +160,9 @@ import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.MultiSelectToHereIcon
+import im.yunluo7.hikaria.ui.components.MultiSelectToHereLayoutMetrics
+import im.yunluo7.hikaria.ui.components.MultiSelectToHereLineLayout
 import im.yunluo7.hikaria.ui.dialogs.DesktopCardSourceDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopChatDateCalendarDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
@@ -1401,6 +1408,11 @@ fun WindowScope.ChatPane(
     val settledListBottomPaddingDp = composerWithBannersSettledDp +
         stickerSnapshot.settledBottomDp +
         attachSnapshot.settledBottomDp
+    val multiSelectToHereReserveDp = if (selectionMode) {
+        MultiSelectToHereLayoutMetrics.LIST_EXTRA_BOTTOM_DP
+    } else {
+        0.dp
+    }
 
     fun androidx.compose.ui.unit.Density.computeComposerBannersTranslationPx(): Float =
         ComposerListDisplacement.computeTotalTranslationPx(
@@ -1703,7 +1715,7 @@ fun WindowScope.ChatPane(
                         },
                     contentPadding = PaddingValues(
                         top = topOverlayHeightDp + 8.dp + (if (scheduledMessagesForRoom.isNotEmpty()) 54.dp else 0.dp),
-                        bottom = settledListBottomPaddingDp + 10.dp,
+                        bottom = settledListBottomPaddingDp + 10.dp + multiSelectToHereReserveDp,
                     ),
                     verticalArrangement = Arrangement.Bottom,
                 ) {
@@ -2036,7 +2048,10 @@ fun WindowScope.ChatPane(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(top = topOverlayHeightDp, bottom = settledListBottomPaddingDp),
+                        .padding(
+                            top = topOverlayHeightDp,
+                            bottom = settledListBottomPaddingDp + multiSelectToHereReserveDp,
+                        ),
                 ) {
                     DesktopVerticalScrollbarOverlay(
                         listState = listState,
@@ -2089,6 +2104,10 @@ fun WindowScope.ChatPane(
                 )
 
                 // 右下角回底 / 返回跳转浮钮
+                val jumpButtonBottomExtraDp by animateDpAsState(
+                    targetValue = if (selectionMode) 48.dp else 10.dp,
+                    label = "desktopJumpButtonSelectionOffset",
+                )
                 ChatJumpBottomButtonHost(
                     windowState = windowState,
                     jumpNavigator = jumpNavigator,
@@ -2101,8 +2120,32 @@ fun WindowScope.ChatPane(
                             translationY = computeAllBottomPanelsListTranslationPx()
                             alpha = messageFocusController.unfocusedAlpha(0.32f)
                         }
-                        .padding(end = 16.dp, bottom = settledListBottomPaddingDp + 10.dp),
+                        .padding(end = 16.dp, bottom = settledListBottomPaddingDp + jumpButtonBottomExtraDp),
                 )
+
+                // 多选模式底部分界线与“选到这里（xx 条）”浮钮
+                if (selectionMode) {
+                    DesktopMultiSelectToHereOverlay(
+                        roomId = room.roomId,
+                        listState = listState,
+                        messagesState = messagesState,
+                        selectedIdsState = selectedIdsState,
+                        bottomOffsetState = bottomOffsetState,
+                        lineFromContainerBottomDp = settledListBottomPaddingDp +
+                            MultiSelectToHereLayoutMetrics.DESKTOP_LINE_OFFSET_ABOVE_BAR_DP,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .zIndex(2.5f)
+                            .graphicsLayer {
+                                translationY = computeAllBottomPanelsListTranslationPx()
+                                alpha = messageFocusController.unfocusedAlpha(0.32f)
+                            }
+                            .padding(
+                                bottom = settledListBottomPaddingDp +
+                                    MultiSelectToHereLayoutMetrics.DESKTOP_STRIP_GAP_ABOVE_BAR_DP,
+                            ),
+                    )
+                }
 
                 // 贴纸表情面板浮层（跨会话常驻暖机 + 空闲首帧预测量，彻底消除首次弹出掉帧）
                 var stickerPanelPrewarmed by remember { mutableStateOf(false) }
@@ -2355,6 +2398,9 @@ fun WindowScope.ChatPane(
                 LaunchedEffect(selectionMode, dragController) {
                     if (selectionMode) {
                         dragController?.updateComposerDropTarget(null, acceptsDrop = false)
+                        if (currentShowStickerPanel) {
+                            currentOnSetShowStickerPanel(false)
+                        }
                     }
                 }
                 val bottomOverlayCoordsRef = remember(room.roomId) { arrayOf<LayoutCoordinates?>(null) }
@@ -3475,6 +3521,122 @@ private fun ChatUnreadAndMentionBannersHost(
                                     .padding(horizontal = 4.dp, vertical = 1.dp),
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopMultiSelectToHereOverlay(
+    roomId: Long,
+    listState: LazyListState,
+    messagesState: State<List<Message>>,
+    selectedIdsState: MutableState<Set<String>>,
+    bottomOffsetState: State<Int>,
+    lineFromContainerBottomDp: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val density = LocalDensity.current
+    val currentLineFromBottomDpState = rememberUpdatedState(lineFromContainerBottomDp)
+
+    val cutoffIndexState = remember(roomId, listState, density) {
+        derivedStateOf {
+            val messages = messagesState.value
+            if (messages.isEmpty()) {
+                -1
+            } else {
+                val lineFromBottomPx = with(density) { currentLineFromBottomDpState.value.roundToPx() }
+                MultiSelectRangePolicy.resolveCutoffIndexFromLayout(
+                    layoutInfo = listState.layoutInfo,
+                    messageCount = messages.size,
+                    bottomOffset = bottomOffsetState.value,
+                    lineFromContainerBottomPx = lineFromBottomPx,
+                    reverseLayout = true,
+                )
+            }
+        }
+    }
+
+    val planState = remember(roomId, cutoffIndexState, selectedIdsState) {
+        derivedStateOf {
+            val selectedIds = selectedIdsState.value
+            MultiSelectRangePolicy.resolvePlan(
+                messages = messagesState.value,
+                cutoffIndex = cutoffIndexState.value,
+                selectedIds = selectedIds,
+            )
+        }
+    }
+
+    val plan = planState.value
+    var lastCount by remember(roomId) { mutableIntStateOf(0) }
+    if (plan != null) {
+        lastCount = plan.totalSelectedCountAfterApply
+    }
+
+    val accent = liuli.brand
+    val lineColor = accent.copy(alpha = if (liuli.isDark) 0.72f else 0.58f)
+    val lineBackingColor = if (liuli.isDark) {
+        Color.Black.copy(alpha = 0.28f)
+    } else {
+        Color.White.copy(alpha = 0.65f)
+    }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        AnimatedVisibility(
+            visible = plan != null,
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.94f, animationSpec = tween(150)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.94f, animationSpec = tween(120)),
+        ) {
+            MultiSelectToHereLineLayout(
+                lineColor = lineColor,
+                lineBackingColor = lineBackingColor,
+                horizontalPadding = 16.dp,
+            ) {
+                GlassPanel(
+                    role = GlassPanelRole.CAPSULE,
+                    elevated = true,
+                    shape = CircleShape,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .border(
+                                width = 0.75.dp,
+                                color = accent.copy(alpha = if (liuli.isDark) 0.42f else 0.30f),
+                                shape = CircleShape,
+                            )
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(enabled = plan != null) {
+                                val currentPlan = planState.value ?: return@clickable
+                                val currentSelected = selectedIdsState.value
+                                val idsToAdd = MultiSelectRangePolicy.collectRangeIdsToSelect(
+                                    messages = messagesState.value,
+                                    anchorIndex = currentPlan.anchorIndex,
+                                    cutoffIndex = currentPlan.cutoffIndex,
+                                    selectedIds = currentSelected,
+                                )
+                                if (idsToAdd.isNotEmpty()) {
+                                    selectedIdsState.value = currentSelected + idsToAdd
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        MultiSelectToHereIcon(tint = accent)
+                        Text(
+                            text = MultiSelectRangePolicy.formatSelectToHereLabel(
+                                plan?.totalSelectedCountAfterApply ?: lastCount,
+                            ),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = accent,
+                            maxLines = 1,
+                        )
                     }
                 }
             }
