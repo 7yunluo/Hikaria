@@ -81,9 +81,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.MarkdownAlertCard
+import im.yunluo7.hikaria.ui.components.MarkdownBlocksLayout
+import im.yunluo7.hikaria.ui.components.MarkdownCompactCodeCardLayout
 import im.yunluo7.hikaria.ui.components.MarkdownDetailsCard
 import im.yunluo7.hikaria.ui.components.MarkdownDisplayMathView
 import im.yunluo7.hikaria.ui.components.appendTexNodesToAnnotatedString
+import im.yunluo7.hikaria.ui.components.markdownStretchToSiblingWidth
 import im.yunluo7.hikaria.ui.components.parseTexCssColor
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
@@ -534,9 +537,9 @@ private fun MarkdownBlockColumn(
     val currentOnLinkClick by rememberUpdatedState(onLinkClick)
     val linkClickForwarder: (String) -> Unit = remember { { url -> currentOnLinkClick(url) } }
     val appFontFamily = LocalLiuliFontFamily.current
-    Column(
+    MarkdownBlocksLayout(
+        verticalSpacing = 7.dp,
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         blocks.forEachIndexed { blockIdx, block ->
             when (block) {
@@ -547,7 +550,7 @@ private fun MarkdownBlockColumn(
                 is MarkdownBlock.HorizontalRule -> {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
+                            .markdownStretchToSiblingWidth()
                             .padding(vertical = 5.dp)
                             .height(0.85.dp)
                             .background(textColor.copy(alpha = 0.16f)),
@@ -590,9 +593,26 @@ private fun MarkdownBlockColumn(
                         lines = headingLines,
                         faceSizeSp = baseFontSizeSp * scale * 1.36f,
                     )
-                    Column(
-                        modifier = Modifier.padding(top = topPad),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    val h1RuleColor = textColor.copy(alpha = 0.13f)
+                    Box(
+                        modifier = Modifier
+                            .padding(top = topPad)
+                            .then(
+                                if (block.level == 1) {
+                                    Modifier
+                                        .padding(bottom = 5.dp)
+                                        .drawBehind {
+                                            val strokeH = 0.75.dp.toPx()
+                                            drawRect(
+                                                color = h1RuleColor,
+                                                topLeft = Offset(0f, size.height - strokeH),
+                                                size = Size(size.width, strokeH),
+                                            )
+                                        }
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         MarkdownRichText(
                             text = annotated,
@@ -606,14 +626,6 @@ private fun MarkdownBlockColumn(
                             textColor = textColor,
                             inlineContent = headingInlineFaces,
                         )
-                        if (block.level == 1) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(0.75.dp)
-                                    .background(textColor.copy(alpha = 0.13f)),
-                            )
-                        }
                     }
                 }
 
@@ -835,17 +847,20 @@ private fun MarkdownBlockColumn(
                 is MarkdownBlock.FootnoteSection -> {
                     val fnSizeSp = baseFontSizeSp * 0.86f
                     val fnColor = textColor.copy(alpha = 0.78f)
+                    val fnDividerColor = textColor.copy(alpha = 0.14f)
                     Column(
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .drawBehind {
+                                drawRect(
+                                    color = fnDividerColor,
+                                    topLeft = Offset.Zero,
+                                    size = Size(size.width, 0.75.dp.toPx()),
+                                )
+                            }
+                            .padding(top = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(0.75.dp)
-                                .background(textColor.copy(alpha = 0.14f)),
-                        )
-                        Spacer(modifier = Modifier.height(1.dp))
                         block.items.forEach { item ->
                             Row(
                                 verticalAlignment = Alignment.Top,
@@ -1265,101 +1280,89 @@ private fun MarkdownCodeBlock(
     }
     val showHeader = !staticExportMode || block.language.isNotBlank()
 
-    Column(
+    val codeTextStyle = TextStyle(
+        color = textColor,
+        fontFamily = FontFamily.Monospace,
+        fontSize = (baseFontSizeSp * 0.86f).sp,
+        lineHeight = (baseFontSizeSp * 1.32f).sp,
+    )
+
+    MarkdownCompactCodeCardLayout(
+        showHeader = showHeader,
+        headerBg = headerBg,
+        dividerColor = borderColor,
         modifier = Modifier
-            .fillMaxWidth()
             .clip(MarkdownCodeShape)
             .background(bodyBg)
             .border(0.8.dp, borderColor, MarkdownCodeShape),
-    ) {
-        if (showHeader) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(headerBg)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = block.language.ifBlank { "text" },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = textColor.copy(alpha = 0.68f),
-                    fontFamily = FontFamily.Monospace,
-                )
-                if (!staticExportMode) {
-                    Box(
-                        modifier = Modifier
-                            .clip(MarkdownPillShape)
-                            .background(textColor.copy(alpha = 0.09f))
-                            .clickable(enabled = !previewMode) {
-                                DesktopPlatform.copyTextToClipboard(block.code)
-                                copied = true
-                                scope.launch {
-                                    delay(1200L)
-                                    copied = false
-                                }
-                            }
-                            .padding(horizontal = 9.dp, vertical = 2.5.dp),
-                    ) {
-                        Text(
-                            text = if (copied) "已复制" else "复制",
-                            fontSize = 11.sp,
-                            color = textColor.copy(alpha = 0.88f),
-                        )
-                    }
-                }
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(0.75.dp)
-                    .background(borderColor),
+        languageLabel = {
+            Text(
+                text = block.language.ifBlank { "text" },
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = textColor.copy(alpha = 0.68f),
+                fontFamily = FontFamily.Monospace,
             )
-        }
-        val codeTextStyle = TextStyle(
-            color = textColor,
-            fontFamily = FontFamily.Monospace,
-            fontSize = (baseFontSizeSp * 0.86f).sp,
-            lineHeight = (baseFontSizeSp * 1.32f).sp,
-        )
-        if (staticExportMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
-            ) {
-                BasicText(
-                    text = highlightedCode,
-                    style = codeTextStyle,
-                    softWrap = true,
-                )
-            }
-        } else {
-            val codeScrollState = rememberScrollState()
-            val hasCodeScroll by remember(codeScrollState) { derivedStateOf { codeScrollState.maxValue > 0 } }
-            Box(modifier = Modifier.fillMaxWidth()) {
+        },
+        copyAction = {
+            if (!staticExportMode) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(codeScrollState)
-                        .padding(
-                            start = 12.dp,
-                            end = 12.dp,
-                            top = 9.dp,
-                            bottom = if (hasCodeScroll) 13.dp else 9.dp,
-                        ),
+                        .clip(MarkdownPillShape)
+                        .background(textColor.copy(alpha = 0.09f))
+                        .clickable(enabled = !previewMode) {
+                            DesktopPlatform.copyTextToClipboard(block.code)
+                            copied = true
+                            scope.launch {
+                                delay(1200L)
+                                copied = false
+                            }
+                        }
+                        .padding(horizontal = 9.dp, vertical = 2.5.dp),
+                ) {
+                    Text(
+                        text = if (copied) "已复制" else "复制",
+                        fontSize = 11.sp,
+                        color = textColor.copy(alpha = 0.88f),
+                    )
+                }
+            }
+        },
+        codeBody = {
+            if (staticExportMode) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                 ) {
                     BasicText(
                         text = highlightedCode,
                         style = codeTextStyle,
+                        softWrap = true,
                     )
                 }
-                DesktopHorizontalScrollbarOverlay(scrollState = codeScrollState, compact = true)
+            } else {
+                val codeScrollState = rememberScrollState()
+                val hasCodeScroll by remember(codeScrollState) { derivedStateOf { codeScrollState.maxValue > 0 } }
+                Box {
+                    Box(
+                        modifier = Modifier
+                            .horizontalScroll(codeScrollState)
+                            .padding(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 9.dp,
+                                bottom = if (hasCodeScroll) 13.dp else 9.dp,
+                            ),
+                    ) {
+                        BasicText(
+                            text = highlightedCode,
+                            style = codeTextStyle,
+                        )
+                    }
+                    DesktopHorizontalScrollbarOverlay(scrollState = codeScrollState, compact = true)
+                }
             }
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -1372,9 +1375,7 @@ private fun MarkdownDisplayMathBlock(
     val appFontFamily = LocalLiuliFontFamily.current
     if (staticExportMode) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 3.dp),
+            modifier = Modifier.padding(vertical = 3.dp),
         ) {
             MarkdownDisplayMathView(
                 nodes = block.nodes,
@@ -1387,10 +1388,9 @@ private fun MarkdownDisplayMathBlock(
     } else {
         val mathScrollState = rememberScrollState()
         val hasMathScroll by remember(mathScrollState) { derivedStateOf { mathScrollState.maxValue > 0 } }
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .horizontalScroll(mathScrollState)
                     .padding(top = 3.dp, bottom = if (hasMathScroll) 8.dp else 3.dp),
             ) {

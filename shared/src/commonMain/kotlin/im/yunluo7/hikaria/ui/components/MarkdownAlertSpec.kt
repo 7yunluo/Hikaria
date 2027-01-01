@@ -12,14 +12,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,12 +33,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.protocol.MarkdownAlertKind
+import kotlin.math.max
 
 private val AlertCardShape = RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 9.dp, bottomEnd = 9.dp)
 private val DetailsCardShape = RoundedCornerShape(9.dp)
@@ -83,7 +87,7 @@ fun MarkdownAlertCard(
 
     Column(
         modifier = modifier
-            .fillMaxWidth()
+            .widthIn(min = 104.dp)
             .clip(AlertCardShape)
             .background(visual.background)
             .border(0.75.dp, visual.border, AlertCardShape)
@@ -211,49 +215,85 @@ fun MarkdownDetailsCard(
     val cardBg = textColor.copy(alpha = if (isDarkSurface) 0.045f else 0.03f)
     val headerBg = textColor.copy(alpha = if (isDarkSurface) 0.06f else 0.045f)
     val borderColor = textColor.copy(alpha = 0.14f)
+    val headerHeightRef = remember { intArrayOf(0) }
 
-    Column(
+    Layout(
         modifier = modifier
-            .fillMaxWidth()
+            .widthIn(min = 108.dp)
             .clip(DetailsCardShape)
             .background(cardBg)
-            .border(0.75.dp, borderColor, DetailsCardShape),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(headerBg)
-                .then(if (interactive) Modifier.clickable(onClick = onToggle) else Modifier)
-                .padding(horizontal = 10.dp, vertical = 7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Canvas(modifier = Modifier.size(10.dp)) {
-                val path = Path().apply {
+            .drawBehind {
+                val h = headerHeightRef[0].toFloat()
+                if (h > 0f) {
+                    drawRect(
+                        color = headerBg,
+                        topLeft = Offset.Zero,
+                        size = Size(size.width, h),
+                    )
                     if (expanded) {
-                        moveTo(size.width * 0.15f, size.height * 0.30f)
-                        lineTo(size.width * 0.85f, size.height * 0.30f)
-                        lineTo(size.width * 0.50f, size.height * 0.78f)
-                    } else {
-                        moveTo(size.width * 0.30f, size.height * 0.15f)
-                        lineTo(size.width * 0.78f, size.height * 0.50f)
-                        lineTo(size.width * 0.30f, size.height * 0.85f)
+                        drawRect(
+                            color = borderColor,
+                            topLeft = Offset(0f, h),
+                            size = Size(size.width, 0.75.dp.toPx()),
+                        )
                     }
-                    close()
                 }
-                drawPath(path = path, color = textColor.copy(alpha = 0.72f))
             }
-            Spacer(modifier = Modifier.width(6.dp))
-            Box(modifier = Modifier.weight(1f, fill = false)) {
-                summaryContent()
-            }
-        }
-        if (expanded) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 11.dp, vertical = 8.dp),
+            .border(0.75.dp, borderColor, DetailsCardShape),
+        content = {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                bodyContent()
+                Canvas(modifier = Modifier.size(10.dp)) {
+                    val path = Path().apply {
+                        if (expanded) {
+                            moveTo(size.width * 0.15f, size.height * 0.30f)
+                            lineTo(size.width * 0.85f, size.height * 0.30f)
+                            lineTo(size.width * 0.50f, size.height * 0.78f)
+                        } else {
+                            moveTo(size.width * 0.30f, size.height * 0.15f)
+                            lineTo(size.width * 0.78f, size.height * 0.50f)
+                            lineTo(size.width * 0.30f, size.height * 0.85f)
+                        }
+                        close()
+                    }
+                    drawPath(path = path, color = textColor.copy(alpha = 0.72f))
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(modifier = Modifier.weight(1f, fill = false)) {
+                    summaryContent()
+                }
+            }
+            Box(
+                modifier = Modifier.then(if (interactive) Modifier.clickable(onClick = onToggle) else Modifier),
+            )
+            if (expanded) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                ) {
+                    bodyContent()
+                }
+            } else {
+                Box(Modifier)
+            }
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val headerP = measurables[0].measure(loose)
+        val bodyP = measurables[2].measure(loose)
+        val cardW = max(headerP.width, if (expanded) bodyP.width else 0)
+            .coerceIn(constraints.minWidth, constraints.maxWidth)
+        val hitP = measurables[1].measure(Constraints.fixed(cardW, headerP.height))
+        val dividerPx = if (expanded) 0.75.dp.roundToPx().coerceAtLeast(1) else 0
+        val totalH = (headerP.height + if (expanded) dividerPx + bodyP.height else 0)
+            .coerceIn(constraints.minHeight, constraints.maxHeight)
+        headerHeightRef[0] = headerP.height
+        layout(cardW, totalH) {
+            hitP.placeRelative(0, 0)
+            headerP.placeRelative(0, 0)
+            if (expanded) {
+                bodyP.placeRelative(0, headerP.height + dividerPx)
             }
         }
     }
