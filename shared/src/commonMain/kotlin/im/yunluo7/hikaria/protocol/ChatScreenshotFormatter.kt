@@ -521,6 +521,7 @@ object ChatScreenshotFormatter {
                         roomName = null,
                         recallInfo = null,
                         code = sanitizeForwardCardCode(orig.content, orig.code),
+                        senderAvatarUrl = null,
                     )
                 }
                 enriched.copy(
@@ -547,6 +548,7 @@ object ChatScreenshotFormatter {
                 recallInfo = null,
                 code = sanitizeForwardCardCode(msg.content, msg.code),
                 replyTo = sanitizedReply,
+                senderAvatarUrl = null,
             )
         }
 

@@ -1197,11 +1197,12 @@ fun DesktopMessageRow(
     val highlightBaseColor = liuli.brand.copy(alpha = 0.22f)
 
     val resolvedSenderName = remember(isGroup, senderMember, message.username, message.senderId) {
+        val fallbackName = if (message.hasRealSenderId) message.senderId.toString() else "QQ用户"
         if (isGroup) {
             senderMember?.displayName?.takeIf { it.isNotBlank() }
-                ?: message.username.ifBlank { message.senderId.toString() }
+                ?: message.username.ifBlank { fallbackName }
         } else {
-            message.username.ifBlank { message.senderId.toString() }
+            message.username.ifBlank { fallbackName }
         }
     }
     val hideCustomTitle = effectiveRowPrefs.removeGroupEmotes
@@ -1246,7 +1247,7 @@ fun DesktopMessageRow(
     val senderHeader = if (showSenderHeader) {
         BubbleSenderHeader(
             name = resolvedSenderName,
-            senderId = message.senderId,
+            senderId = message.senderVisualId,
             badge = senderBadge,
             isMarkdown = useMarkdown,
         )
@@ -1518,15 +1519,17 @@ fun DesktopMessageRow(
 
         if (!message.isSelf && showLeftAvatarSlot && !isAiFullscreenReply) {
             if (showLeftAvatar) {
-                val incomingAvatarId = message.senderId.takeIf { it > 0L } ?: message.roomId.takeIf { it > 0L } ?: 0L
-                val isAiAvatar = AiAssistantIds.isAiAssistantRoom(incomingAvatarId)
+                val realIncomingAvatarId = message.senderId.takeIf { message.hasRealSenderId } ?: message.roomId.takeIf { it > 0L } ?: 0L
+                val visualAvatarId = if (realIncomingAvatarId != 0L) realIncomingAvatarId else message.senderVisualId
+                val incomingAvatarUrl = message.resolveSenderAvatarUrl(fallbackUserId = realIncomingAvatarId)
+                val isAiAvatar = AiAssistantIds.isAiAssistantRoom(realIncomingAvatarId)
                 ContextMenuArea(
                     items = {
-                        if (isAiAvatar) {
+                        if (isAiAvatar || realIncomingAvatarId <= 0L) {
                             emptyList()
                         } else {
                             buildAvatarMenuItems(
-                                avatarId = incomingAvatarId,
+                                avatarId = realIncomingAvatarId,
                                 avatarName = resolvedSenderName,
                                 isSelfAvatar = false,
                             )
@@ -1534,17 +1537,18 @@ fun DesktopMessageRow(
                     },
                 ) {
                     ChatAvatar(
-                        id = incomingAvatarId,
+                        id = visualAvatarId,
                         name = resolvedSenderName,
                         isGroup = false,
                         size = 34.dp,
+                        avatarUrl = incomingAvatarUrl.ifBlank { null },
                         onClick = {
                             if (selectionMode) {
                                 onToggleSelect()
-                            } else if (!isAiAvatar && incomingAvatarId > 0L && message.title != "匿名") {
+                            } else if (!isAiAvatar && realIncomingAvatarId > 0L && message.title != "匿名") {
                                 onOpenUserProfile(
                                     UserProfileTarget(
-                                        userId = incomingAvatarId,
+                                        userId = realIncomingAvatarId,
                                         nameHint = resolvedSenderName,
                                         sourceGroupId = if (isGroup) message.roomId else null,
                                         roleHint = message.role ?: senderMember?.role,
@@ -1553,12 +1557,12 @@ fun DesktopMessageRow(
                                 )
                             }
                         },
-                        onDoubleClick = if (selectionMode || isAiAvatar) {
+                        onDoubleClick = if (selectionMode || isAiAvatar || realIncomingAvatarId <= 0L) {
                             null
                         } else {
                             {
-                                if (incomingAvatarId > 0L) {
-                                    store.sendPoke(message.roomId, incomingAvatarId)
+                                if (realIncomingAvatarId > 0L) {
+                                    store.sendPoke(message.roomId, realIncomingAvatarId)
                                 }
                             }
                         },
@@ -1653,7 +1657,7 @@ fun DesktopMessageRow(
             val openSenderProfile: () -> Unit = {
                 if (selectionMode) {
                     onToggleSelect()
-                } else if (message.senderId > 0L && message.title != "匿名") {
+                } else if (message.hasRealSenderId && message.title != "匿名") {
                     onOpenUserProfile(
                         UserProfileTarget(
                             userId = message.senderId,
@@ -1895,6 +1899,7 @@ fun DesktopMessageRow(
                         name = rightName,
                         isGroup = false,
                         size = 34.dp,
+                        avatarUrl = message.resolveSenderAvatarUrl(fallbackUserId = rightUid).ifBlank { null },
                         onClick = {
                             if (selectionMode) {
                                 onToggleSelect()

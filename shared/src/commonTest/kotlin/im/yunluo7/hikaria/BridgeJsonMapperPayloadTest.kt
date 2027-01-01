@@ -517,4 +517,104 @@ class BridgeJsonMapperPayloadTest {
         assertEquals("# 标题\n**加粗文字**", plusOneLegacy.getString("content"))
         assertFalse(plusOneLegacy.has("hikaria"))
     }
+
+    @Test
+    fun parseMessageResolvesForwardAvatarSourcesAndMasksPlaceholderSender() {
+        val maskedId = im.yunluo7.hikaria.model.QQ_FORWARD_MASKED_SENDER_ID
+        assertEquals("", im.yunluo7.hikaria.model.buildQqAvatarUrl(maskedId))
+
+        // head_img 优先于 mirai.eqq.avatarUrl，并把 http://q.qlogo.cn 升级为 https://
+        val fromHeadImg = BridgeJsonMapper.parseMessage(
+            obj = JSONObject(
+                """
+                {
+                  "_id": "fwd-1",
+                  "senderId": $maskedId,
+                  "username": "甲",
+                  "content": "hi",
+                  "timestamp": "12:00:00",
+                  "time": 1700000000000,
+                  "head_img": "http://q.qlogo.cn/headimg_dl?dst_uin=12345&amp;spec=640",
+                  "mirai": {"eqq": {"avatarUrl": "https://example.com/fallback.png"}}
+                }
+                """.trimIndent(),
+            ),
+            fallbackRoomId = 0L,
+            selfUin = maskedId,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertFalse(fromHeadImg.isSelf)
+        assertFalse(fromHeadImg.hasRealSenderId)
+        assertEquals(
+            "https://q.qlogo.cn/headimg_dl?dst_uin=12345&spec=640",
+            fromHeadImg.senderAvatarUrl,
+        )
+        assertEquals(
+            "https://q.qlogo.cn/headimg_dl?dst_uin=12345&spec=640",
+            fromHeadImg.resolveSenderAvatarUrl(),
+        )
+
+        // mirai.eqq.avatarUrl 兜底
+        val fromMirai = BridgeJsonMapper.parseMessage(
+            obj = JSONObject(
+                """
+                {
+                  "_id": "fwd-2",
+                  "senderId": 0,
+                  "username": "乙",
+                  "content": "hi",
+                  "timestamp": "12:00:01",
+                  "time": 1700000001000,
+                  "mirai": {"eqq": {"avatarUrl": "https://thirdqq.qlogo.cn/ek_qqapp/b/100"}}
+                }
+                """.trimIndent(),
+            ),
+            fallbackRoomId = 0L,
+            selfUin = 999L,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertEquals("https://thirdqq.qlogo.cn/ek_qqapp/b/100", fromMirai.senderAvatarUrl)
+
+        // avatar_url 兜底
+        val fromAvatarUrl = BridgeJsonMapper.parseMessage(
+            obj = JSONObject(
+                """
+                {
+                  "_id": "fwd-3",
+                  "senderId": 0,
+                  "username": "丙",
+                  "content": "hi",
+                  "timestamp": "12:00:02",
+                  "time": 1700000002000,
+                  "avatar_url": "//q1.qlogo.cn/g?b=qq&nk=10001&s=140"
+                }
+                """.trimIndent(),
+            ),
+            fallbackRoomId = 0L,
+            selfUin = 999L,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertEquals("https://q1.qlogo.cn/g?b=qq&nk=10001&s=140", fromAvatarUrl.senderAvatarUrl)
+
+        // 兼容旧版 Milky 将头像 URL 写入 senderId 字段
+        val fromLegacyMilky = BridgeJsonMapper.parseMessage(
+            obj = JSONObject(
+                """
+                {
+                  "_id": "fwd-4",
+                  "senderId": "https://thirdqq.qlogo.cn/ek_qqapp/legacy/100",
+                  "username": "丁",
+                  "content": "hi",
+                  "timestamp": "12:00:03",
+                  "time": 1700000003000
+                }
+                """.trimIndent(),
+            ),
+            fallbackRoomId = 0L,
+            selfUin = 999L,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertEquals(0L, fromLegacyMilky.senderId)
+        assertEquals("https://thirdqq.qlogo.cn/ek_qqapp/legacy/100", fromLegacyMilky.senderAvatarUrl)
+    }
 }

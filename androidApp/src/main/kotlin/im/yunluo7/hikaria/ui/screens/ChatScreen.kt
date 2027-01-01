@@ -7661,11 +7661,12 @@ internal fun MessageRow(
             }
         }
         val resolvedSenderName = remember(isGroup, senderMember, message.username, message.senderId) {
+            val fallbackName = if (message.hasRealSenderId) message.senderId.toString() else "QQ用户"
             if (isGroup) {
                 senderMember?.displayName?.takeIf { it.isNotBlank() }
-                    ?: message.username.ifBlank { message.senderId.toString() }
+                    ?: message.username.ifBlank { fallbackName }
             } else {
-                message.username.ifBlank { message.senderId.toString() }
+                message.username.ifBlank { fallbackName }
             }
         }
         val aiBridgeRow = LocalAiAssistantMessageBridge.current
@@ -7678,7 +7679,9 @@ internal fun MessageRow(
         if (!message.isSelf && !isAiFullscreenReply) {
             if (showSenderAvatarSlot) {
                 if (showSenderAvatar) {
-                    val incomingAvatarId = message.senderId.takeIf { it > 0L } ?: message.roomId.takeIf { it > 0L } ?: 0L
+                    val realIncomingAvatarId = message.senderId.takeIf { message.hasRealSenderId } ?: message.roomId.takeIf { it > 0L } ?: 0L
+                    val visualAvatarId = if (realIncomingAvatarId != 0L) realIncomingAvatarId else message.senderVisualId
+                    val incomingAvatarUrl = message.resolveSenderAvatarUrl(fallbackUserId = realIncomingAvatarId)
                     val incomingAvatarPressTracker = remember(stableKey) { PressPositionTracker() }
                     Box(
                         modifier = Modifier
@@ -7688,10 +7691,10 @@ internal fun MessageRow(
                                 onClick = {
                                     if (multiSelectMode) {
                                         onToggleSelect()
-                                    } else if (incomingAvatarId > 0L && message.title != "匿名") {
+                                    } else if (realIncomingAvatarId > 0L && message.title != "匿名") {
                                         onOpenUserProfile(
                                             UserProfileTarget(
-                                                userId = incomingAvatarId,
+                                                userId = realIncomingAvatarId,
                                                 nameHint = resolvedSenderName,
                                                 sourceGroupId = if (isGroup) message.roomId else null,
                                                 roleHint = message.role ?: senderMember?.role,
@@ -7702,12 +7705,12 @@ internal fun MessageRow(
                                     }
                                 },
                                 onDoubleClick = {
-                                    if (incomingAvatarId > 0L && !AiAssistantIds.isAiAssistantRoom(incomingAvatarId)) {
+                                    if (realIncomingAvatarId > 0L && !AiAssistantIds.isAiAssistantRoom(realIncomingAvatarId)) {
                                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onPokeSender(incomingAvatarId)
+                                        onPokeSender(realIncomingAvatarId)
                                     }
                                 },
-                                onLongClick = if (!multiSelectMode && incomingAvatarId > 0L && !AiAssistantIds.isAiAssistantRoom(incomingAvatarId) && message.title != "匿名") {
+                                onLongClick = if (!multiSelectMode && realIncomingAvatarId > 0L && !AiAssistantIds.isAiAssistantRoom(realIncomingAvatarId) && message.title != "匿名") {
                                     {
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         val bounds = incomingAvatarPressTracker.coords
@@ -7720,7 +7723,7 @@ internal fun MessageRow(
                                         )
                                         onAvatarLongClick(
                                             AvatarMenuAnchor(
-                                                userId = incomingAvatarId,
+                                                userId = realIncomingAvatarId,
                                                 displayName = resolvedSenderName,
                                                 isSelf = false,
                                                 roleHint = message.role ?: senderMember?.role,
@@ -7748,10 +7751,11 @@ internal fun MessageRow(
                             0.dp
                         }
                         ChatAvatar(
-                            id = incomingAvatarId,
+                            id = visualAvatarId,
                             name = resolvedSenderName,
                             isGroup = false,
                             size = 34.dp,
+                            avatarUrl = incomingAvatarUrl.ifBlank { null },
                             modifier = Modifier.padding(bottom = avatarBottomPad),
                         )
                     }
@@ -7868,7 +7872,7 @@ internal fun MessageRow(
                 }
                 BubbleSenderHeader(
                     name = resolvedSenderName,
-                    senderId = message.senderId,
+                    senderId = message.senderVisualId,
                     badge = senderBadge,
                     isMarkdown = useMarkdownHeaderBadge,
                 )
@@ -8296,6 +8300,7 @@ internal fun MessageRow(
                         name = avatarName,
                         isGroup = false,
                         size = 34.dp,
+                        avatarUrl = message.resolveSenderAvatarUrl(fallbackUserId = avatarId).ifBlank { null },
                     )
                 }
             } else {

@@ -34,6 +34,7 @@ import im.yunluo7.hikaria.model.RoomNotifyMode
 import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.model.SystemRequest
 import im.yunluo7.hikaria.model.UserProfile
+import im.yunluo7.hikaria.model.isRealQqSenderId
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -132,7 +133,8 @@ object BridgeJsonMapper {
         val roomId = obj.optNullableLong("roomId") ?: fallbackRoomId
         val senderId = obj.optNullableLong("senderId") ?: 0L
         val username = obj.optCleanString("username")
-        val isSelf = (selfUin != 0L && senderId == selfUin) || username == "You"
+        val isSelf = (selfUin != 0L && isRealQqSenderId(senderId) && senderId == selfUin) || username == "You"
+        val senderAvatarUrl = parseMessageSenderAvatarUrl(obj, serverBaseUrl)
 
         val rawFiles = parseMessageFiles(obj, serverBaseUrl)
         val replyObj = obj.optJSONObject("replyMessage")
@@ -205,7 +207,40 @@ object BridgeJsonMapper {
             hikariaMarkdown = parseHikariaMarkdownFromMirai(obj.optJSONObject("mirai")),
             roomName = obj.optNullableString("_roomName"),
             mention = if (roomId < 0L) parseMentionValue(obj.opt("at")) else MentionType.NONE,
+            senderAvatarUrl = senderAvatarUrl,
         )
+    }
+
+    private fun parseMessageSenderAvatarUrl(obj: JSONObject, serverBaseUrl: String): String? {
+        val raw = obj.optNullableString("head_img")
+            ?: obj.optJSONObject("mirai")?.optJSONObject("eqq")?.optNullableString("avatarUrl")
+            ?: obj.optNullableString("avatar_url")
+            ?: obj.optNullableString("avatarUrl")
+            ?: (obj.opt("senderId") as? String)?.trim()?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }
+            ?: return null
+        val cleaned = raw.trim().replace("&amp;", "&")
+        if (cleaned.isEmpty()) return null
+        val withScheme = if (cleaned.startsWith("//")) "https:$cleaned" else cleaned
+        val upgraded = if (withScheme.startsWith("http://", ignoreCase = true)) {
+            val host = withScheme.substring(7).substringBefore('/').substringBefore('?').substringBefore('#')
+                .substringBefore(':').lowercase(Locale.ROOT)
+            val isQqDomain = host.contains("qlogo.cn") ||
+                host.contains("qpic.cn") ||
+                host.contains("qq.com") ||
+                host.contains("gtimg.cn")
+            if (isQqDomain) "https://" + withScheme.substring(7) else withScheme
+        } else {
+            withScheme
+        }
+        val isAbsolute = upgraded.startsWith("http://", ignoreCase = true) ||
+            upgraded.startsWith("https://", ignoreCase = true) ||
+            upgraded.startsWith("file://", ignoreCase = true) ||
+            upgraded.startsWith("content://", ignoreCase = true) ||
+            upgraded.startsWith("data:", ignoreCase = true)
+        val resolved = if (isAbsolute) upgraded else resolveBridgeAssetUrl(upgraded, serverBaseUrl)
+        return resolved.trim().takeIf { it.isNotEmpty() }
     }
 
     fun parseMentionValue(raw: Any?): MentionType = when {
@@ -706,6 +741,16 @@ object BridgeJsonMapper {
         } else {
             existing.replyTo
         }
+        val nextSenderAvatarUrl = if (
+            partialObj.has("head_img") ||
+            partialObj.has("mirai") ||
+            partialObj.has("avatar_url") ||
+            partialObj.has("avatarUrl")
+        ) {
+            parseMessageSenderAvatarUrl(partialObj, serverBaseUrl) ?: existing.senderAvatarUrl
+        } else {
+            existing.senderAvatarUrl
+        }
         return existing.copy(
             id = nextId,
             deleted = nextDeleted,
@@ -718,6 +763,7 @@ object BridgeJsonMapper {
             buttonRows = nextButtonRows,
             code = nextCode,
             replyTo = nextReplyTo,
+            senderAvatarUrl = nextSenderAvatarUrl,
         )
     }
 

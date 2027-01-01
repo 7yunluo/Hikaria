@@ -336,6 +336,7 @@ object LocalCacheCodec {
         msg.code?.let { put("code", it) }
         if (msg.isMarkdown) put("isMarkdown", true)
         msg.hikariaMarkdown?.takeIf { it.isNotEmpty() }?.let { put("hikariaMarkdown", it) }
+        msg.senderAvatarUrl?.takeIf { it.isNotEmpty() }?.let { put("senderAvatarUrl", it) }
         if (msg.mention != MentionType.NONE) put("mention", msg.mention.name)
         msg.roomName?.let { put("roomName", it) }
         if (msg.buttonRows.isNotEmpty()) {
@@ -580,6 +581,7 @@ object LocalCacheCodec {
             isMarkdown = obj.optBoolean("isMarkdown", false),
             hikariaMarkdown = optNonEmptyString(obj, "hikariaMarkdown"),
             roomName = optNonEmptyString(obj, "roomName"),
+            senderAvatarUrl = optNonEmptyString(obj, "senderAvatarUrl"),
             mention = if (roomId < 0L) {
                 optNonEmptyString(obj, "mention")
                     ?.let { raw ->

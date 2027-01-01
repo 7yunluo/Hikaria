@@ -96,6 +96,27 @@ class ChatBubbleGroupingTest {
     }
 
     @Test
+    fun maskedForwardSendersGroupByAvatarAndNickname() {
+        val maskedId = 1094950020L
+        val a1 = msg("f1", maskedId).copy(username = "甲", senderAvatarUrl = "https://q.example/a.png")
+        val a2 = msg("f2", maskedId).copy(username = "甲", senderAvatarUrl = "https://q.example/a.png")
+        val sameNameDiffAvatar = msg("f3", maskedId).copy(username = "甲", senderAvatarUrl = "https://q.example/b.png")
+        val b = msg("f4", 0L).copy(username = "乙", senderAvatarUrl = "https://q.example/c.png")
+        val empty1 = msg("f5", maskedId).copy(username = "", senderAvatarUrl = null)
+        val empty2 = msg("f6", 0L).copy(username = "", senderAvatarUrl = null)
+
+        val gA1 = computeMessageGrouping(null, a1, a2, { !it.system }, showDateHeader = false, nextShowsDateHeader = false)
+        val gA2 = computeMessageGrouping(a1, a2, sameNameDiffAvatar, { !it.system }, showDateHeader = false, nextShowsDateHeader = false)
+        val gSameName = computeMessageGrouping(a2, sameNameDiffAvatar, b, { !it.system }, showDateHeader = false, nextShowsDateHeader = false)
+        val gEmpty = computeMessageGrouping(empty1, empty2, null, { !it.system }, showDateHeader = false, nextShowsDateHeader = false)
+
+        assertEquals(MessageBubbleGrouping(sameSenderAsPrev = false, sameSenderAsNext = true), gA1)
+        assertEquals(MessageBubbleGrouping(sameSenderAsPrev = true, sameSenderAsNext = false), gA2)
+        assertEquals(MessageBubbleGrouping(sameSenderAsPrev = false, sameSenderAsNext = false), gSameName)
+        assertEquals(MessageBubbleGrouping(sameSenderAsPrev = false, sameSenderAsNext = false), gEmpty)
+    }
+
+    @Test
     fun senderColorIndexIsDeterministicAndInBounds() {
         val ids = listOf(0L, 1L, -1L, 123456789L, -987654321L, Long.MIN_VALUE, Long.MAX_VALUE)
         ids.forEach { id ->

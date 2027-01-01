@@ -7,7 +7,7 @@ import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
-import im.yunluo7.hikaria.model.buildQqAvatarUrl
+import im.yunluo7.hikaria.model.isRealQqSenderId
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -142,10 +142,10 @@ object ChatQuoteFormatter {
         }
 
         for (msg in eligible) {
-            val effectiveSenderId = if (msg.isSelf && msg.senderId <= 0L && selfUin > 0L) {
-                selfUin
-            } else {
-                msg.senderId
+            val effectiveSenderId = when {
+                msg.isSelf && !msg.hasRealSenderId && selfUin > 0L -> selfUin
+                isRealQqSenderId(msg.senderId) -> msg.senderId
+                else -> 0L
             }
             val memberName = groupMembersById[effectiveSenderId]
                 ?.displayName
@@ -161,11 +161,7 @@ object ChatQuoteFormatter {
                     ?: msg.username.trim().takeIf { it.isNotEmpty() }
                     ?: if (effectiveSenderId > 0L) effectiveSenderId.toString() else "未知用户"
             }
-            val avatarUrl = if (effectiveSenderId != 0L) {
-                buildQqAvatarUrl(effectiveSenderId, original = false)
-            } else {
-                ""
-            }
+            val avatarUrl = msg.resolveSenderAvatarUrl(fallbackUserId = effectiveSenderId)
 
             val forwardCard = MessageFormatter.parseForwardCard(msg.content, msg.code)
             val richCard = if (forwardCard == null) {
@@ -294,6 +290,7 @@ object ChatQuoteFormatter {
                 (currentSenderId > 0L && effectiveSenderId > 0L && currentSenderId == effectiveSenderId) ||
                     (currentSenderId <= 0L && effectiveSenderId <= 0L &&
                         currentDisplayName == displayName &&
+                        currentAvatarUrl == avatarUrl &&
                         currentIsSelf == msg.isSelf)
                 )
             if (sameSenderAsCurrent) {

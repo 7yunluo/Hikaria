@@ -536,6 +536,13 @@ data class InlineCommandAction(
     val reply: Boolean = false,
 )
 
+/** QQ 服务端对合并转发中隐私屏蔽发送者返回的固定占位 UIN。 */
+const val QQ_FORWARD_MASKED_SENDER_ID: Long = 1094950020L
+
+/** 判断 senderId 是否为真实有效的 QQ 发送者（排除 0/负数及合并转发脱敏占位号）。 */
+fun isRealQqSenderId(senderId: Long): Boolean =
+    senderId > 0L && senderId != QQ_FORWARD_MASKED_SENDER_ID
+
 @Immutable
 data class Message(
     val id: String,
@@ -562,7 +569,37 @@ data class Message(
     val hikariaMarkdown: String? = null,
     val roomName: String? = null,
     val mention: MentionType = MentionType.NONE,
-)
+    val senderAvatarUrl: String? = null,
+) {
+    val hasRealSenderId: Boolean
+        get() = isRealQqSenderId(senderId)
+
+    fun resolveSenderAvatarUrl(fallbackUserId: Long = 0L): String {
+        val explicit = senderAvatarUrl?.trim().orEmpty()
+        if (explicit.isNotEmpty()) return explicit
+        val targetId = if (hasRealSenderId) senderId else fallbackUserId
+        return buildQqAvatarUrl(targetId)
+    }
+
+    /** 用于昵称配色与兜底头像调色板，避免合并转发脱敏占位号全部显示成同一种颜色。 */
+    val senderVisualId: Long
+        get() {
+            if (hasRealSenderId) return senderId
+            val cleanName = username.trim()
+            val cleanAvatar = senderAvatarUrl?.trim().orEmpty()
+            if (cleanName.isEmpty() && cleanAvatar.isEmpty()) return 0L
+            var hash = -3750763034362895579L
+            for (ch in cleanName) {
+                hash = (hash xor ch.code.toLong()) * 1099511628211L
+            }
+            hash = (hash xor 0x1FL) * 1099511628211L
+            for (ch in cleanAvatar) {
+                hash = (hash xor ch.code.toLong()) * 1099511628211L
+            }
+            val positive = hash and Long.MAX_VALUE
+            return if (positive == 0L) 1L else positive
+        }
+}
 
 @Immutable
 data class NotificationSyncResult(
@@ -1073,7 +1110,7 @@ data class RoomHistoryFetchAck(
 )
 
 fun buildQqAvatarUrl(roomOrUserId: Long, original: Boolean = false): String {
-    if (roomOrUserId == 0L) return ""
+    if (roomOrUserId == 0L || roomOrUserId == QQ_FORWARD_MASKED_SENDER_ID) return ""
     val size = if (original) "0" else "140"
     return if (roomOrUserId < 0L) {
         val gid = -roomOrUserId

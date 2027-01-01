@@ -39,6 +39,23 @@ private val GROUPING_PREV_ONLY = MessageBubbleGrouping(sameSenderAsPrev = true, 
 private val GROUPING_NEXT_ONLY = MessageBubbleGrouping(sameSenderAsPrev = false, sameSenderAsNext = true)
 private val GROUPING_BOTH = MessageBubbleGrouping(sameSenderAsPrev = true, sameSenderAsNext = true)
 
+private fun isSameIncomingSender(a: Message, b: Message): Boolean {
+    if (a.hasRealSenderId || b.hasRealSenderId) {
+        return a.hasRealSenderId && b.hasRealSenderId && a.senderId == b.senderId
+    }
+    // 合并转发中发送者可能是 1094950020 占位号或 0，改按独立头像与昵称区分不同人
+    val aAvatar = a.senderAvatarUrl?.trim().orEmpty()
+    val bAvatar = b.senderAvatarUrl?.trim().orEmpty()
+    val aName = a.username.trim()
+    val bName = b.username.trim()
+    return when {
+        aAvatar.isNotEmpty() && bAvatar.isNotEmpty() ->
+            aAvatar == bAvatar && (aName.isEmpty() || bName.isEmpty() || aName == bName)
+        aAvatar.isNotEmpty() || bAvatar.isNotEmpty() -> false
+        else -> aName.isNotEmpty() && aName == bName
+    }
+}
+
 fun computeMessageGrouping(
     prev: Message?,
     current: Message,
@@ -52,11 +69,11 @@ fun computeMessageGrouping(
     val sameSenderAsPrev = prev != null &&
         !showDateHeader &&
         isBubble(prev) &&
-        ((prev.isSelf && current.isSelf) || (!prev.isSelf && !current.isSelf && prev.senderId == current.senderId))
+        ((prev.isSelf && current.isSelf) || (!prev.isSelf && !current.isSelf && isSameIncomingSender(prev, current)))
     val sameSenderAsNext = next != null &&
         !nextShowsDateHeader &&
         isBubble(next) &&
-        ((next.isSelf && current.isSelf) || (!next.isSelf && !current.isSelf && next.senderId == current.senderId))
+        ((next.isSelf && current.isSelf) || (!next.isSelf && !current.isSelf && isSameIncomingSender(next, current)))
     return when {
         sameSenderAsPrev && sameSenderAsNext -> GROUPING_BOTH
         sameSenderAsPrev -> GROUPING_PREV_ONLY
