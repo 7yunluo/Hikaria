@@ -37,7 +37,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
-import androidx.compose.foundation.text.selection.SelectionContainer
+import im.yunluo7.hikaria.ui.components.SafeSelectionContainer
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
@@ -3622,7 +3622,7 @@ internal fun DesktopRichMessageText(
                     fullTextProvider = { plainTextOnly },
                 )
                 if (selectionState != null) {
-                    SelectionContainer(
+                    SafeSelectionContainer(
                         state = selectionState,
                         modifier = containerModifier,
                     ) {
@@ -3636,7 +3636,7 @@ internal fun DesktopRichMessageText(
                         )
                     }
                 } else {
-                    SelectionContainer(modifier = containerModifier) {
+                    SafeSelectionContainer(modifier = containerModifier) {
                         BasicText(
                             text = plainTextOnly,
                             style = textStyle,
@@ -3718,7 +3718,7 @@ internal fun DesktopRichMessageText(
                 fullTextProvider = { annotated.text },
             )
             if (selectionState != null) {
-                SelectionContainer(
+                SafeSelectionContainer(
                     state = selectionState,
                     modifier = containerModifier,
                 ) {
@@ -3733,7 +3733,7 @@ internal fun DesktopRichMessageText(
                     )
                 }
             } else {
-                SelectionContainer(modifier = containerModifier) {
+                SafeSelectionContainer(modifier = containerModifier) {
                     BasicText(
                         text = annotated,
                         inlineContent = inlineContent,

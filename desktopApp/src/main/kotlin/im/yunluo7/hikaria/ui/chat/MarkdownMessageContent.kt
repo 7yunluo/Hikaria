@@ -29,7 +29,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.selection.SelectionContainer
+import im.yunluo7.hikaria.ui.components.SafeSelectionContainer
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
@@ -245,7 +245,7 @@ internal fun MarkdownMessageContent(
             selectionState = selectionState,
         )
         if (selectionState != null) {
-            SelectionContainer(
+            SafeSelectionContainer(
                 state = selectionState,
                 modifier = selectionModifier,
             ) {
@@ -261,7 +261,7 @@ internal fun MarkdownMessageContent(
                 )
             }
         } else {
-            SelectionContainer(modifier = selectionModifier) {
+            SafeSelectionContainer(modifier = selectionModifier) {
                 MarkdownBlockColumn(
                     blocks = blocks,
                     textColor = textColor,

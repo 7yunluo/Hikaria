@@ -24,7 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import im.yunluo7.hikaria.ui.components.SafeSelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -344,7 +344,7 @@ fun GroupEssenceDialog(
                                 Spacer(modifier = Modifier.height(10.dp))
 
                                 if (inlineSegs.isNotEmpty()) {
-                                    SelectionContainer {
+                                    SafeSelectionContainer {
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                                             verticalArrangement = Arrangement.spacedBy(3.dp),

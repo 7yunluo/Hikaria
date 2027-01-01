@@ -97,7 +97,7 @@ import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.foundation.text.selection.SelectionContainer
+import im.yunluo7.hikaria.ui.components.SafeSelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -5615,7 +5615,7 @@ fun ChatScreen(
                         .verticalScroll(cardSourceScrollState)
                         .padding(10.dp),
                 ) {
-                    SelectionContainer {
+                    SafeSelectionContainer {
                         Text(
                             text = prettySource,
                             fontSize = 11.5.sp,

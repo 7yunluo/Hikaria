@@ -38,7 +38,7 @@ import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMen
 import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
 import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
-import androidx.compose.foundation.text.selection.SelectionContainer
+import im.yunluo7.hikaria.ui.components.SafeSelectionContainer
 import androidx.compose.foundation.text.selection.SelectionState
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
@@ -454,7 +454,7 @@ internal fun FocusedSelectableTextHost(
             LocalTextContextMenuToolbarProvider provides NoOpAndroidTextContextMenuProvider,
             LocalTextContextMenuDropdownProvider provides NoOpAndroidTextContextMenuProvider,
         ) {
-            SelectionContainer(state = selectionState) {
+            SafeSelectionContainer(state = selectionState) {
                 content()
             }
         }

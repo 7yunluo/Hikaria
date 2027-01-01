@@ -27,7 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import im.yunluo7.hikaria.ui.components.SafeSelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -1134,7 +1134,7 @@ fun AndroidAiAssistantInfoDialog(
                                                 color = Color(0xFF8B949E),
                                             )
                                         } else {
-                                            SelectionContainer {
+                                            SafeSelectionContainer {
                                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     termRecords.takeLast(20).forEach { rec ->
                                                         val statusColor = when (rec.status) {

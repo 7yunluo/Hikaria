@@ -29,7 +29,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.selection.SelectionContainer
+import im.yunluo7.hikaria.ui.components.SafeSelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -551,7 +551,7 @@ fun GroupAnnouncementsDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                SelectionContainer {
+                SafeSelectionContainer {
                     Text(
                         text = activeDetail.text,
                         fontSize = 14.sp,
