@@ -56,6 +56,11 @@ import im.yunluo7.hikaria.ai.AiChatSearchEngine
 import im.yunluo7.hikaria.ai.AiChatSearchPhase
 import im.yunluo7.hikaria.ai.AiChatSearchState
 import im.yunluo7.hikaria.ai.AiConfig
+import im.yunluo7.hikaria.ai.AiForwardSummaryEntry
+import im.yunluo7.hikaria.ai.AiForwardSummaryKey
+import im.yunluo7.hikaria.ai.AiForwardSummaryRequest
+import im.yunluo7.hikaria.ai.AiForwardSummaryState
+import im.yunluo7.hikaria.ai.AiForwardSummaryTree
 import im.yunluo7.hikaria.ai.AiMessageJumpRef
 import im.yunluo7.hikaria.ai.AiMessageSummaryEngine
 import im.yunluo7.hikaria.ai.AiModelSlot
@@ -93,6 +98,7 @@ import im.yunluo7.hikaria.data.shouldEmitGroupFileUploadProgress
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.DeviceVerifyChallenge
 import im.yunluo7.hikaria.model.FileUploadProgress
+import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GfsEntry
 import im.yunluo7.hikaria.model.GroupAlbumPage
 import im.yunluo7.hikaria.model.GroupAlbumPhoto
@@ -2578,6 +2584,10 @@ class AppStore(
 
                 override fun onAiSummaryStateUpdated(state: AiSummaryRoomState) = onMain {
                     applyServerAiSummaryState(state)
+                }
+
+                override fun onAiForwardSummaryStateUpdated(state: AiForwardSummaryState) = onMain {
+                    applyServerAiForwardSummaryState(state)
                 }
 
                 override fun onAiSearchProgressUpdated(progress: AiServerSearchProgress) = onMain {
@@ -14069,6 +14079,11 @@ class AppStore(
                     list.forEach { applyServerAiSummaryState(it, isInitialPull = true) }
                 }
             }
+            bridgeClient.fetchBridgeAiForwardSummaryStates().onSuccess { list ->
+                onMain {
+                    list.forEach { applyServerAiForwardSummaryState(it, isInitialPull = true) }
+                }
+            }
         }
     }
 
@@ -14191,6 +14206,45 @@ class AppStore(
                 emitToast("「$resolvedRoomName」消息总结已完成")
             } else if (!serverState.errorMessage.isNullOrBlank()) {
                 emitToast("「$resolvedRoomName」${serverState.errorMessage}")
+            }
+        }
+    }
+
+    private fun applyServerAiForwardSummaryState(
+        serverState: AiForwardSummaryState,
+        isInitialPull: Boolean = false,
+    ) {
+        val key = serverState.summaryKey
+        val prev = aiForwardSummaryStatesByKey[key]
+        val isBackground = key !in openAiForwardSummaryKeys
+        val justFinished = !isInitialPull &&
+            (prev?.isRunning == true) &&
+            (serverState.phase == AiSummaryTaskPhase.COMPLETED || serverState.phase == AiSummaryTaskPhase.FAILED)
+        val nextUnseen = when {
+            !isBackground -> false
+            justFinished -> true
+            else -> prev?.hasUnseenCompletion == true &&
+                (serverState.phase == AiSummaryTaskPhase.COMPLETED || serverState.phase == AiSummaryTaskPhase.FAILED)
+        }
+        val nextNotice = when {
+            !isBackground -> false
+            justFinished -> true
+            else -> prev?.hasRoomListNotice == true &&
+                (serverState.phase == AiSummaryTaskPhase.COMPLETED || serverState.phase == AiSummaryTaskPhase.FAILED)
+        }
+        val resolvedTitle = serverState.title.ifBlank { prev?.title ?: "聊天记录" }
+        aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+            key to serverState.copy(
+                title = resolvedTitle,
+                hasUnseenCompletion = nextUnseen,
+                hasRoomListNotice = nextNotice,
+            )
+            )
+        if (justFinished && isBackground) {
+            if (serverState.phase == AiSummaryTaskPhase.COMPLETED) {
+                emitToast("「$resolvedTitle」合并转发总结已完成")
+            } else if (!serverState.errorMessage.isNullOrBlank()) {
+                emitToast("「$resolvedTitle」${serverState.errorMessage}")
             }
         }
     }
@@ -16568,6 +16622,469 @@ class AppStore(
     private val aiSummaryJobsByRoom = HashMap<Long, Job>()
     private val aiSummaryRunSeqByRoom = HashMap<Long, Long>()
     private val openAiSummaryDialogRooms = HashSet<Long>()
+
+    var aiForwardSummaryStatesByKey by mutableStateOf<Map<String, AiForwardSummaryState>>(emptyMap())
+        private set
+    var activeForwardSummaryDialog by mutableStateOf<AiForwardSummaryRequest?>(null)
+        private set
+    private val aiForwardSummaryJobsByKey = HashMap<String, Job>()
+    private val aiForwardSummaryRunSeqByKey = HashMap<String, Long>()
+    private val openAiForwardSummaryKeys = HashSet<String>()
+
+    fun aiForwardSummaryStateFor(summaryKey: String): AiForwardSummaryState? = aiForwardSummaryStatesByKey[summaryKey]
+
+    fun aiForwardSummaryStateFor(card: ForwardCardInfo): AiForwardSummaryState? =
+        aiForwardSummaryStatesByKey[AiForwardSummaryKey.of(card)]
+
+    fun activeBackgroundForwardSummaryForRoom(roomId: Long): AiForwardSummaryState? {
+        val visible = aiForwardSummaryStatesByKey.values.filter { state ->
+            state.shouldShowStatusBanner && state.summaryKey !in openAiForwardSummaryKeys
+        }
+        return visible
+            .filter { it.sourceRoomId == roomId }
+            .maxByOrNull { it.updatedAtMs }
+            ?: visible.maxByOrNull { it.updatedAtMs }
+    }
+
+    fun openAiForwardSummaryDialog(
+        card: ForwardCardInfo,
+        sourceRoomId: Long = 0L,
+        sourceRoomName: String = "",
+        autoStart: Boolean = false,
+    ) {
+        onMain {
+            val resolvedRoomName = sourceRoomName.ifBlank {
+                if (sourceRoomId != 0L) roomById(sourceRoomId)?.roomName.orEmpty() else ""
+            }
+            activeForwardSummaryDialog = AiForwardSummaryRequest(
+                card = card,
+                sourceRoomId = sourceRoomId,
+                sourceRoomName = resolvedRoomName,
+                autoStart = autoStart,
+            )
+            val key = AiForwardSummaryKey.of(card)
+            dismissAiForwardSummaryRoomListNotice(key)
+        }
+    }
+
+    fun closeAiForwardSummaryDialog() {
+        onMain {
+            activeForwardSummaryDialog = null
+        }
+    }
+
+    fun setAiForwardSummaryDialogVisible(summaryKey: String, visible: Boolean) {
+        onMain {
+            if (visible) {
+                openAiForwardSummaryKeys.add(summaryKey)
+                val existing = aiForwardSummaryStatesByKey[summaryKey]
+                if (existing != null && (existing.hasUnseenCompletion || existing.hasRoomListNotice)) {
+                    aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                        summaryKey to existing.copy(
+                            hasUnseenCompletion = false,
+                            hasRoomListNotice = false,
+                        )
+                        )
+                }
+            } else {
+                openAiForwardSummaryKeys.remove(summaryKey)
+            }
+        }
+    }
+
+    fun dismissAiForwardSummaryBanner(summaryKey: String) {
+        onMain {
+            val existing = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+            if (existing.hasUnseenCompletion || existing.hasRoomListNotice) {
+                aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                    summaryKey to existing.copy(
+                        hasUnseenCompletion = false,
+                        hasRoomListNotice = false,
+                    )
+                    )
+            }
+        }
+    }
+
+    fun dismissAiForwardSummaryRoomListNotice(summaryKey: String) {
+        onMain {
+            val existing = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+            if (existing.hasRoomListNotice) {
+                aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                    summaryKey to existing.copy(hasRoomListNotice = false)
+                    )
+            }
+        }
+    }
+
+    fun stopAiForwardSummary(summaryKey: String) {
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch { bridgeClient.stopAiForwardSummaryOnBridge(summaryKey) }
+            return
+        }
+        onMain {
+            aiForwardSummaryRunSeqByKey[summaryKey] = (aiForwardSummaryRunSeqByKey[summaryKey] ?: 0L) + 1L
+            aiForwardSummaryJobsByKey.remove(summaryKey)?.cancel()
+            val current = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+            if (current.isRunning) {
+                val nextPhase = if (current.hasContent) AiSummaryTaskPhase.STOPPED else AiSummaryTaskPhase.IDLE
+                aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                    summaryKey to current.copy(
+                        phase = nextPhase,
+                        statusDetail = "",
+                        hasUnseenCompletion = false,
+                        hasRoomListNotice = false,
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    )
+            }
+        }
+    }
+
+    fun startAiForwardSummary(
+        card: ForwardCardInfo,
+        sourceRoomId: Long = 0L,
+        sourceRoomName: String = "",
+        detailLevel: AiSummaryDetailLevel = AiSummaryDetailLevel.CONCISE,
+        includeImages: Boolean = false,
+        focusHint: String = "",
+    ) {
+        val cleanResId = card.resId.trim()
+        if (cleanResId.isEmpty()) {
+            emitToast("无效的合并转发标识")
+            return
+        }
+        val cleanCard = card.copy(
+            resId = cleanResId,
+            fileName = card.fileName.trim().ifEmpty { "MultiMsg" },
+            title = card.title.trim().ifEmpty { "聊天记录" },
+        )
+        val summaryKey = AiForwardSummaryKey.of(cleanCard)
+        val cleanFocus = focusHint.trim()
+        val resolvedRoomName = sourceRoomName.ifBlank {
+            if (sourceRoomId != 0L) roomById(sourceRoomId)?.roomName.orEmpty() else ""
+        }
+
+        if (bridgeClient.isConnected && supportsBridgeAiRuntime) {
+            ioScope.launch {
+                bridgeClient.startAiForwardSummaryOnBridge(
+                    card = cleanCard,
+                    sourceRoomId = sourceRoomId,
+                    sourceRoomName = resolvedRoomName,
+                    detailLevel = detailLevel,
+                    includeImages = includeImages,
+                    focusHint = cleanFocus,
+                ).onFailure { err ->
+                    onMain { emitToast(err.message ?: "启动合并转发总结失败") }
+                }
+            }
+            return
+        }
+
+        val modelConfig = prefsState.aiConfig.resolveModel(AiModelSlot.SUMMARY).sanitized()
+        if (!modelConfig.isConfigured) {
+            emitToast("请先前往「设置 → AI」填写 API 信息")
+            return
+        }
+
+        onMain {
+            val seq = (aiForwardSummaryRunSeqByKey[summaryKey] ?: 0L) + 1L
+            aiForwardSummaryRunSeqByKey[summaryKey] = seq
+            aiForwardSummaryJobsByKey.remove(summaryKey)?.cancel()
+            aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                summaryKey to AiForwardSummaryState(
+                    summaryKey = summaryKey,
+                    resId = cleanCard.resId,
+                    fileName = cleanCard.fileName,
+                    nestedFileName = cleanCard.nestedFileName,
+                    fallbackResId = cleanCard.fallbackResId,
+                    title = cleanCard.title,
+                    sourceRoomId = sourceRoomId,
+                    sourceRoomName = resolvedRoomName,
+                    detailLevel = detailLevel,
+                    includeImages = includeImages,
+                    focusHint = cleanFocus,
+                    modelName = modelConfig.model,
+                    phase = AiSummaryTaskPhase.COLLECTING,
+                    statusDetail = "正在递归展开合并转发内容…",
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+                )
+
+            val job = ioScope.launch {
+                fun isCurrentRun(): Boolean = aiForwardSummaryRunSeqByKey[summaryKey] == seq
+                fun updateStatus(detail: String, msgCount: Int? = null, nestedCnt: Int? = null, depth: Int? = null) {
+                    onMain {
+                        if (!isCurrentRun()) return@onMain
+                        val prev = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+                        aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                            summaryKey to prev.copy(
+                                statusDetail = detail,
+                                messageCount = msgCount ?: prev.messageCount,
+                                nestedForwardCount = nestedCnt ?: prev.nestedForwardCount,
+                                maxDepth = depth ?: prev.maxDepth,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                            )
+                    }
+                }
+                try {
+                    val tree = loadForwardTreeRecursively(cleanCard) { cnt, nested, depth ->
+                        val note = if (nested > 0) " · $nested 个嵌套转发" else ""
+                        updateStatus("正在展开合并转发（已收集 $cnt 条$note）…", cnt, nested, depth)
+                    }
+                    val prepared = AiMessageSummaryEngine.prepareForwardTranscript(tree)
+                    if (prepared.refs.isEmpty()) {
+                        onMain {
+                            if (!isCurrentRun()) return@onMain
+                            val isBg = summaryKey !in openAiForwardSummaryKeys
+                            val prev = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+                            aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                                summaryKey to prev.copy(
+                                    phase = AiSummaryTaskPhase.FAILED,
+                                    statusDetail = "",
+                                    errorMessage = "合并转发消息为空或已过期，无法总结",
+                                    hasUnseenCompletion = isBg,
+                                    hasRoomListNotice = isBg,
+                                    updatedAtMs = System.currentTimeMillis(),
+                                )
+                                )
+                        }
+                        return@launch
+                    }
+
+                    onMain {
+                        if (!isCurrentRun()) return@onMain
+                        val prev = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+                        aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                            summaryKey to prev.copy(
+                                phase = AiSummaryTaskPhase.STREAMING,
+                                statusDetail = "已展开 ${prepared.refs.size} 条转发消息，正在生成总结…",
+                                messageCount = prepared.refs.size,
+                                nestedForwardCount = tree.nestedForwardCount,
+                                maxDepth = tree.maxDepth,
+                                timeSpanLabel = prepared.timeSpanLabel,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                            )
+                    }
+
+                    val images = if (includeImages && prepared.imageCandidates.isNotEmpty()) {
+                        updateStatus("正在准备转发内的图片…")
+                        loadVisionAttachmentsForAiSummary(
+                            candidates = prepared.imageCandidates,
+                            maxImages = AiMessageSummaryEngine.MAX_IMAGES_SINGLE_PASS,
+                            onProgress = { done, total -> updateStatus("正在准备转发内的图片（$done/$total）…") },
+                        )
+                    } else {
+                        emptyList()
+                    }
+
+                    val sysPrompt = AiMessageSummaryEngine.buildForwardSystemPrompt(
+                        detailLevel = detailLevel,
+                        nestedForwardCount = tree.nestedForwardCount,
+                        maxDepth = tree.maxDepth,
+                    )
+                    val userPrompt = AiMessageSummaryEngine.buildForwardUserPrompt(
+                        tree = tree,
+                        prepared = prepared,
+                        focusHint = cleanFocus,
+                        attachedImageCount = images.size,
+                    )
+                    val buf = StringBuilder()
+                    var lastEmitNanos = 0L
+                    val result = aiChatClient.streamChatCompletion(
+                        config = modelConfig,
+                        systemPrompt = sysPrompt,
+                        userPrompt = userPrompt,
+                        images = images,
+                        onDelta = { delta ->
+                            buf.append(delta)
+                            val nowNanos = System.nanoTime()
+                            if (nowNanos - lastEmitNanos >= 65_000_000L) {
+                                lastEmitNanos = nowNanos
+                                val snap = buf.toString()
+                                onMain {
+                                    if (!isCurrentRun()) return@onMain
+                                    val prev = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+                                    if (prev.phase == AiSummaryTaskPhase.STREAMING) {
+                                        aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                                            summaryKey to prev.copy(
+                                                rawMarkdown = snap,
+                                                attachedImageCount = images.size,
+                                                updatedAtMs = System.currentTimeMillis(),
+                                            )
+                                            )
+                                    }
+                                }
+                            }
+                        },
+                    )
+                    result.fold(
+                        onSuccess = { finalText ->
+                            onMain {
+                                if (!isCurrentRun()) return@onMain
+                                val isBg = summaryKey !in openAiForwardSummaryKeys
+                                val prev = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+                                aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                                    summaryKey to prev.copy(
+                                        phase = AiSummaryTaskPhase.COMPLETED,
+                                        statusDetail = "",
+                                        rawMarkdown = finalText,
+                                        attachedImageCount = images.size,
+                                        errorMessage = null,
+                                        hasUnseenCompletion = isBg,
+                                        hasRoomListNotice = isBg,
+                                        updatedAtMs = System.currentTimeMillis(),
+                                    )
+                                    )
+                                if (isBg) emitToast("「${cleanCard.title}」合并转发总结已完成")
+                            }
+                        },
+                        onFailure = { err ->
+                            onMain {
+                                if (!isCurrentRun()) return@onMain
+                                val isBg = summaryKey !in openAiForwardSummaryKeys
+                                val prev = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+                                aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                                    summaryKey to prev.copy(
+                                        phase = AiSummaryTaskPhase.FAILED,
+                                        statusDetail = "",
+                                        errorMessage = err.message ?: "合并转发总结失败",
+                                        hasUnseenCompletion = isBg,
+                                        hasRoomListNotice = isBg,
+                                        updatedAtMs = System.currentTimeMillis(),
+                                    )
+                                    )
+                            }
+                        },
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    onMain {
+                        if (!isCurrentRun()) return@onMain
+                        val isBg = summaryKey !in openAiForwardSummaryKeys
+                        val prev = aiForwardSummaryStatesByKey[summaryKey] ?: return@onMain
+                        aiForwardSummaryStatesByKey = aiForwardSummaryStatesByKey + (
+                            summaryKey to prev.copy(
+                                phase = AiSummaryTaskPhase.FAILED,
+                                statusDetail = "",
+                                errorMessage = t.message ?: "合并转发总结失败",
+                                hasUnseenCompletion = isBg,
+                                hasRoomListNotice = isBg,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                            )
+                    }
+                } finally {
+                    onMain {
+                        if (isCurrentRun()) aiForwardSummaryJobsByKey.remove(summaryKey)
+                    }
+                }
+            }
+            aiForwardSummaryJobsByKey[summaryKey] = job
+        }
+    }
+
+    private suspend fun loadForwardTreeRecursively(
+        rootCard: ForwardCardInfo,
+        onProgress: (messageCount: Int, nestedCount: Int, maxDepth: Int) -> Unit,
+    ): AiForwardSummaryTree {
+        val visited = HashSet<String>()
+        val entries = ArrayList<AiForwardSummaryEntry>()
+        var nodeFetches = 0
+        var messageCount = 0
+        var nestedCount = 0
+        var maxDepthReached = 0
+
+        suspend fun fetchWithFallback(card: ForwardCardInfo): Pair<List<Message>, String> {
+            val primary = fetchForwardMessages(card.resId, card.fileName).getOrNull().orEmpty()
+            if (primary.isNotEmpty() && !MessageFormatter.isForwardErrorResult(primary)) {
+                return primary to card.resId
+            }
+            val hasNestedFb = card.fallbackResId.isNotBlank() &&
+                (card.fallbackResId != card.resId || card.fileName != "MultiMsg")
+            if (hasNestedFb) {
+                val fb = fetchForwardMessages(card.fallbackResId, "MultiMsg").getOrNull().orEmpty()
+                if (fb.isNotEmpty() && !MessageFormatter.isForwardErrorResult(fb)) {
+                    return fb to card.fallbackResId
+                }
+            } else if (card.fileName == "MultiMsg" && card.nestedFileName.isNotBlank() && card.nestedFileName != "MultiMsg") {
+                val fb = fetchForwardMessages(card.resId, card.nestedFileName).getOrNull().orEmpty()
+                if (fb.isNotEmpty() && !MessageFormatter.isForwardErrorResult(fb)) {
+                    return fb to card.resId
+                }
+            }
+            return emptyList<Message>() to card.resId
+        }
+
+        suspend fun walk(card: ForwardCardInfo, depth: Int): Boolean {
+            if (messageCount >= 20_000 || nodeFetches >= 120) return false
+            val key = "${card.resId.trim()}|${card.fileName.trim().ifEmpty { "MultiMsg" }}|${card.fallbackResId.trim()}"
+            if (card.resId.isBlank() || !visited.add(key)) return false
+            nodeFetches++
+            val (msgs, resolvedResId) = fetchWithFallback(card)
+            if (msgs.isEmpty()) return false
+            if (depth > maxDepthReached) maxDepthReached = depth
+            val parentCard = card.copy(resId = resolvedResId)
+            for (msg in msgs) {
+                if (msg.deleted || msg.system || messageCount >= 20_000) continue
+                val child = MessageFormatter.parseForwardCard(msg.content, msg.code)
+                if (child != null) {
+                    val sender = msg.username.trim().ifEmpty { msg.senderId.toString() }
+                    val tMs = if (msg.time in 1L..9_999_999_999L) msg.time * 1000L else msg.time
+                    if (depth >= 8) {
+                        entries.add(
+                            AiForwardSummaryEntry.UnexpandedForward(
+                                depth = depth + 1,
+                                title = child.title,
+                                senderName = sender,
+                                timeMs = tMs,
+                                reason = "已达最大嵌套深度（8 层）",
+                            ),
+                        )
+                        continue
+                    }
+                    val resolvedChild = MessageFormatter.resolveNestedForwardCard(parentCard, child)
+                    val startIdx = entries.size
+                    entries.add(AiForwardSummaryEntry.SectionStart(depth + 1, child.title, sender, tMs))
+                    val expanded = walk(resolvedChild, depth + 1)
+                    if (expanded) {
+                        nestedCount++
+                        entries.add(AiForwardSummaryEntry.SectionEnd(depth + 1, child.title))
+                        onProgress(messageCount, nestedCount, maxDepthReached)
+                    } else {
+                        while (entries.size > startIdx) entries.removeAt(entries.lastIndex)
+                        entries.add(
+                            AiForwardSummaryEntry.UnexpandedForward(
+                                depth = depth + 1,
+                                title = child.title,
+                                senderName = sender,
+                                timeMs = tMs,
+                                reason = "嵌套转发内容为空、已过期或存在循环引用",
+                            ),
+                        )
+                    }
+                    continue
+                }
+                entries.add(AiForwardSummaryEntry.Msg(depth, msg))
+                messageCount++
+                if (messageCount % 25 == 0) onProgress(messageCount, nestedCount, maxDepthReached)
+            }
+            onProgress(messageCount, nestedCount, maxDepthReached)
+            return true
+        }
+
+        walk(rootCard, 0)
+        return AiForwardSummaryTree(
+            title = rootCard.title.ifBlank { "聊天记录" },
+            entries = entries,
+            messageCount = messageCount,
+            nestedForwardCount = nestedCount,
+            maxDepth = maxDepthReached,
+        )
+    }
 
     fun aiSummaryStateFor(roomId: Long): AiSummaryRoomState? = aiSummaryStatesByRoom[roomId]
 

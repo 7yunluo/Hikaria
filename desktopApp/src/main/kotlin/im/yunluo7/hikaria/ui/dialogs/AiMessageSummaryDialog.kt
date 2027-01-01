@@ -803,7 +803,7 @@ fun AiMessageSummaryDialog(
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun DesktopAiSummaryActionButton(
+internal fun DesktopAiSummaryActionButton(
     isBusy: Boolean,
     hasExistingSummary: Boolean,
     onStart: () -> Unit,
@@ -1000,7 +1000,7 @@ private fun DesktopAiSummaryActionButton(
 }
 
 @Composable
-private fun DesktopAiSummaryGeneratingState(
+internal fun DesktopAiSummaryGeneratingState(
     statusText: String,
     glowPhase: Float,
 ) {
@@ -1116,7 +1116,7 @@ private fun DesktopAiSummaryGeneratingState(
 }
 
 @Composable
-private fun DesktopAiStreamingIndicator(glowPhase: Float) {
+internal fun DesktopAiStreamingIndicator(glowPhase: Float) {
     val liuli = LocalLiuliPalette.current
     Row(
         modifier = Modifier
@@ -1145,7 +1145,7 @@ private fun DesktopAiStreamingIndicator(glowPhase: Float) {
 }
 
 @Composable
-private fun DesktopSummaryIncludeImagesSwitch(
+internal fun DesktopSummaryIncludeImagesSwitch(
     checked: Boolean,
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -1207,7 +1207,7 @@ private fun DesktopSummaryIncludeImagesSwitch(
 }
 
 @Composable
-private fun DesktopSummaryDetailSlider(
+internal fun DesktopSummaryDetailSlider(
     selected: AiSummaryDetailLevel,
     enabled: Boolean,
     onSelect: (AiSummaryDetailLevel) -> Unit,
@@ -1437,7 +1437,7 @@ fun DesktopAiSummaryStatusPill(
 }
 
 @Composable
-private fun DesktopSummaryRichInlineText(
+internal fun DesktopSummaryRichInlineText(
     parts: List<AiSummaryInlinePart>,
     textColor: Color,
     brandColor: Color,

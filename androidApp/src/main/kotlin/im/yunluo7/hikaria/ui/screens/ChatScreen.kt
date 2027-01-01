@@ -4033,8 +4033,13 @@ fun ChatScreen(
             val aiSummaryState by remember(store, room.roomId) {
                 derivedStateOf { store.aiSummaryStateFor(room.roomId) }
             }
+            val aiForwardSummaryState by remember(store, room.roomId) {
+                derivedStateOf { store.activeBackgroundForwardSummaryForRoom(room.roomId) }
+            }
+            val showRoomSummaryPill = !showAiSummaryDialog && aiSummaryState?.shouldShowStatusBanner == true
+            val showForwardSummaryPill = aiForwardSummaryState != null
             AnimatedVisibility(
-                visible = !showAiSummaryDialog && aiSummaryState?.shouldShowStatusBanner == true,
+                visible = showRoomSummaryPill || showForwardSummaryPill,
                 enter = fadeIn() + slideInVertically { -it / 2 },
                 exit = fadeOut() + slideOutVertically { -it / 2 },
                 modifier = Modifier
@@ -4047,14 +4052,36 @@ fun ChatScreen(
                             if (showVoicePlayerBar) 48.dp else 0.dp,
                     ),
             ) {
-                aiSummaryState?.let { state ->
-                    AndroidAiSummaryStatusPill(
-                        state = state,
-                        backdrop = backdrop,
-                        onOpen = { showAiSummaryDialog = true },
-                        onStop = { store.stopAiSummary(room.roomId) },
-                        onDismissBanner = { store.dismissAiSummaryBanner(room.roomId) },
-                    )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (showRoomSummaryPill) {
+                        aiSummaryState?.let { state ->
+                            AndroidAiSummaryStatusPill(
+                                state = state,
+                                backdrop = backdrop,
+                                onOpen = { showAiSummaryDialog = true },
+                                onStop = { store.stopAiSummary(room.roomId) },
+                                onDismissBanner = { store.dismissAiSummaryBanner(room.roomId) },
+                            )
+                        }
+                    }
+                    if (showForwardSummaryPill) {
+                        aiForwardSummaryState?.let { fwdState ->
+                            AndroidAiForwardSummaryStatusPill(
+                                state = fwdState,
+                                backdrop = backdrop,
+                                onOpen = {
+                                    store.openAiForwardSummaryDialog(
+                                        card = fwdState.toForwardCard(),
+                                        sourceRoomId = fwdState.sourceRoomId,
+                                        sourceRoomName = fwdState.sourceRoomName,
+                                        autoStart = false,
+                                    )
+                                },
+                                onStop = { store.stopAiForwardSummary(fwdState.summaryKey) },
+                                onDismissBanner = { store.dismissAiForwardSummaryBanner(fwdState.summaryKey) },
+                            )
+                        }
+                    }
                 }
             }
 
@@ -6967,6 +6994,15 @@ private fun ChatContextMenusHost(
         onForward = { msg ->
             onRequestForward(msg)
             menuAnchorState.value = null
+        },
+        onSummarizeForward = { card ->
+            menuAnchorState.value = null
+            focusController?.endFocus()
+            store.openAiForwardSummaryDialog(
+                card = card,
+                sourceRoomId = roomId,
+                autoStart = true,
+            )
         },
         onQuote = onRequestQuote?.let { handler ->
             { msg ->

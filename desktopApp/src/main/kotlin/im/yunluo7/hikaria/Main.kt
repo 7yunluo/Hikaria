@@ -183,6 +183,7 @@ import im.yunluo7.hikaria.ui.dialogs.ContactsDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopRoomMediaGalleryDialog
 import im.yunluo7.hikaria.ui.dialogs.DesktopUpdateCheckPanel
+import im.yunluo7.hikaria.ui.dialogs.AiForwardSummaryDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardMessagesDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetDialog
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
@@ -2468,6 +2469,19 @@ fun main() {
                                     forwardTargetRequest = ForwardTargetRequest(msgs, merged = false)
                                 },
                                 onDismiss = { forwardCardDialog = null },
+                            )
+                        }
+
+                        val activeFwdSummary = store.activeForwardSummaryDialog
+                        if (activeFwdSummary != null) {
+                            AiForwardSummaryDialog(
+                                request = activeFwdSummary,
+                                store = store,
+                                onOpenAiSettings = {
+                                    store.closeAiForwardSummaryDialog()
+                                    showSettingsTab = SETTINGS_TAB_AI
+                                },
+                                onDismiss = { store.closeAiForwardSummaryDialog() },
                             )
                         }
 

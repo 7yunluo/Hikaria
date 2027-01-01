@@ -67,6 +67,7 @@ import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import im.yunluo7.hikaria.ui.components.LocalAiAssistantMessageBridge
 import im.yunluo7.hikaria.ui.dialogs.AiMessageSummaryDialog
 import im.yunluo7.hikaria.ui.dialogs.ChatQuoteDialog
+import im.yunluo7.hikaria.ui.dialogs.DesktopAiForwardSummaryStatusPill
 import im.yunluo7.hikaria.ui.dialogs.DesktopAiSummaryStatusPill
 import im.yunluo7.hikaria.ui.dialogs.ChatScreenshotDialog
 import androidx.compose.runtime.Composable
@@ -3751,23 +3752,55 @@ private fun ChatAiSummaryStatusHost(
         derivedStateOf { store.aiSummaryStateFor(roomId) }
     }
     val visible = !isDialogOpen && summaryState?.shouldShowStatusBanner == true
-    ComposerDropletVisibility(
-        visible = visible,
-        resetKey = roomId,
-        style = ComposerDropletStyle.CAPSULE,
-        direction = DropletExpandDirection.DOWN,
-        pivotX = 0.5f,
-        enableBridge = false,
-        panelCornerRadius = 18.dp,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        summaryState?.let { state ->
-            DesktopAiSummaryStatusPill(
-                state = state,
-                onOpen = onOpenDialog,
-                onStop = { store.stopAiSummary(roomId) },
-                onDismissBanner = { store.dismissAiSummaryBanner(roomId) },
-            )
+    val forwardSummaryState by remember(store, roomId) {
+        derivedStateOf { store.activeBackgroundForwardSummaryForRoom(roomId) }
+    }
+    val forwardVisible = forwardSummaryState != null
+    Column(modifier = Modifier.fillMaxWidth()) {
+        ComposerDropletVisibility(
+            visible = visible,
+            resetKey = roomId,
+            style = ComposerDropletStyle.CAPSULE,
+            direction = DropletExpandDirection.DOWN,
+            pivotX = 0.5f,
+            enableBridge = false,
+            panelCornerRadius = 18.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            summaryState?.let { state ->
+                DesktopAiSummaryStatusPill(
+                    state = state,
+                    onOpen = onOpenDialog,
+                    onStop = { store.stopAiSummary(roomId) },
+                    onDismissBanner = { store.dismissAiSummaryBanner(roomId) },
+                )
+            }
+        }
+        ComposerDropletVisibility(
+            visible = forwardVisible,
+            resetKey = forwardSummaryState?.summaryKey ?: roomId,
+            style = ComposerDropletStyle.CAPSULE,
+            direction = DropletExpandDirection.DOWN,
+            pivotX = 0.5f,
+            enableBridge = false,
+            panelCornerRadius = 18.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            forwardSummaryState?.let { fwdState ->
+                DesktopAiForwardSummaryStatusPill(
+                    state = fwdState,
+                    onOpen = {
+                        store.openAiForwardSummaryDialog(
+                            card = fwdState.toForwardCard(),
+                            sourceRoomId = fwdState.sourceRoomId,
+                            sourceRoomName = fwdState.sourceRoomName,
+                            autoStart = false,
+                        )
+                    },
+                    onStop = { store.stopAiForwardSummary(fwdState.summaryKey) },
+                    onDismissBanner = { store.dismissAiForwardSummaryBanner(fwdState.summaryKey) },
+                )
+            }
         }
     }
 }
@@ -4186,6 +4219,14 @@ private fun ChatMessageContextMenuHost(
             menuAnchorState.value = null
             val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
             store.repeatMessage(targetRoomId, msg)
+        },
+        onSummarizeForward = { card ->
+            menuAnchorState.value = null
+            store.openAiForwardSummaryDialog(
+                card = card,
+                sourceRoomId = roomId,
+                autoStart = true,
+            )
         },
         onRegenerateAiMessage = { msg ->
             menuAnchorState.value = null

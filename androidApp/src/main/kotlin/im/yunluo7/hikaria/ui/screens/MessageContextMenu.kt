@@ -96,6 +96,8 @@ import im.yunluo7.hikaria.ui.animation.DropletAdhesionConfig
 import im.yunluo7.hikaria.ui.animation.DropletAdhesionPanelHost
 import im.yunluo7.hikaria.ui.animation.DropletExpandDirection
 import im.yunluo7.hikaria.ui.animation.rememberDropletAdhesionState
+import im.yunluo7.hikaria.ui.components.AiGlowEffect
+import im.yunluo7.hikaria.ui.components.AiSparkleIcon
 import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
 import im.yunluo7.hikaria.ui.components.QuoteIcon
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
@@ -112,6 +114,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
 import im.yunluo7.hikaria.data.canReactToMessage
+import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SendStatus
@@ -693,6 +696,7 @@ internal fun MessageContextMenu(
     onSaveFileToDownloads: (Message) -> Unit,
     onSaveToLocalStickers: ((Message) -> Unit)? = null,
     onForward: (Message) -> Unit,
+    onSummarizeForward: ((ForwardCardInfo) -> Unit)? = null,
     onQuote: ((Message) -> Unit)? = null,
     onMultiSelect: (Message) -> Unit,
     onFilterBySender: (Message) -> Unit,
@@ -1556,6 +1560,17 @@ internal fun MessageContextMenu(
                                 )
                             }
                             if (!msg.deleted) {
+                                val forwardCard = remember(msg.id, msg.content, msg.code) {
+                                    MessageFormatter.parseForwardCard(msg.content, msg.code)
+                                }
+                                if (forwardCard != null && onSummarizeForward != null) {
+                                    MessageMenuRow(
+                                        icon = AiSparkleIcon,
+                                        label = "AI 总结转发内容",
+                                        tint = AiGlowEffect.AccentViolet,
+                                        onClick = { if (anchor != null) onSummarizeForward(forwardCard) },
+                                    )
+                                }
                                 MessageMenuRow(
                                     icon = MiuixIcons.Forward,
                                     label = "转发",

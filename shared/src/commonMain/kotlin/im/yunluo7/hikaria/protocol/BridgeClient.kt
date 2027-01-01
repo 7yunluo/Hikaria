@@ -30,6 +30,8 @@ import im.yunluo7.hikaria.ai.AiPendingFollowUp
 import im.yunluo7.hikaria.ai.AiSearchMatchItem
 import im.yunluo7.hikaria.ai.AiSearchRelevance
 import im.yunluo7.hikaria.ai.AiServerSearchProgress
+import im.yunluo7.hikaria.ai.AiForwardSummaryKey
+import im.yunluo7.hikaria.ai.AiForwardSummaryState
 import im.yunluo7.hikaria.ai.AiSummaryDetailLevel
 import im.yunluo7.hikaria.ai.AiSummaryMessageRef
 import im.yunluo7.hikaria.ai.AiSummaryRange
@@ -65,6 +67,7 @@ import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ContactItem
+import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.GroupProfile
 import im.yunluo7.hikaria.model.HistorySyncAck
@@ -232,6 +235,7 @@ interface BridgeCallbacks {
     fun onAiAssistantRuntimeStateUpdated(state: AiAssistantRuntimeStateSnapshot) = Unit
     fun onAiAssistantNotificationReceived(notification: AiAssistantRuntimeNotification) = Unit
     fun onAiSummaryStateUpdated(state: AiSummaryRoomState) = Unit
+    fun onAiForwardSummaryStateUpdated(state: AiForwardSummaryState) = Unit
     fun onAiSearchProgressUpdated(progress: AiServerSearchProgress) = Unit
     fun onVoiceCallCapabilityChanged(supported: Boolean) = Unit
     fun onVoiceStatusUpdated(status: VoiceSidecarStatus) = Unit
@@ -1185,6 +1189,16 @@ class BridgeClient(
             dispatchInbound(s, gen) {
                 parseAiServerSummaryState(obj)?.let { st ->
                     callbacks.onAiSummaryStateUpdated(st)
+                }
+            }
+        }
+
+        s.on("aiForwardSummaryUpdated") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                parseAiServerForwardSummaryState(obj)?.let { st ->
+                    callbacks.onAiForwardSummaryStateUpdated(st)
                 }
             }
         }
@@ -4833,6 +4847,85 @@ class BridgeClient(
         return Result.success(Unit)
     }
 
+    suspend fun fetchBridgeAiForwardSummaryStates(): Result<List<AiForwardSummaryState>> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val obj = withTimeoutOrNull(10_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiForwardSummaryGetStates",
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("拉取服务端转发总结状态超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "拉取转发总结状态失败")))
+        }
+        val arr = obj.optJSONArray("states")
+        val list = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    parseAiServerForwardSummaryState(arr.optJSONObject(i))?.let(::add)
+                }
+            }
+        }
+        return Result.success(list)
+    }
+
+    suspend fun startAiForwardSummaryOnBridge(
+        card: ForwardCardInfo,
+        sourceRoomId: Long,
+        sourceRoomName: String,
+        detailLevel: AiSummaryDetailLevel,
+        includeImages: Boolean,
+        focusHint: String,
+    ): Result<String> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        val summaryKey = AiForwardSummaryKey.of(card)
+        val payload = JSONObject().apply {
+            put("summaryKey", summaryKey)
+            put("resId", card.resId.trim())
+            put("fileName", card.fileName.trim().ifEmpty { "MultiMsg" })
+            if (card.nestedFileName.isNotBlank()) put("nestedFileName", card.nestedFileName.trim())
+            if (card.fallbackResId.isNotBlank()) put("fallbackResId", card.fallbackResId.trim())
+            put("title", card.title.trim().ifEmpty { "聊天记录" })
+            put("sourceRoomId", sourceRoomId)
+            put("sourceRoomName", sourceRoomName)
+            put("detailLevel", if (detailLevel == AiSummaryDetailLevel.DETAILED) "detailed" else "concise")
+            put("includeImages", includeImages)
+            put("focusHint", focusHint)
+        }
+        val obj = withTimeoutOrNull(12_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiForwardSummaryStart",
+                    payload,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        } ?: return Result.failure(IllegalStateException("启动服务端合并转发总结超时"))
+        if (!obj.optBoolean("ok", false)) {
+            return Result.failure(IllegalStateException(obj.optString("error", "启动合并转发总结失败")))
+        }
+        return Result.success(obj.optString("summaryKey", summaryKey).ifBlank { summaryKey })
+    }
+
+    suspend fun stopAiForwardSummaryOnBridge(summaryKey: String): Result<Unit> {
+        val s = socket?.takeIf { it.connected() } ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!aiRuntime) return Result.failure(IllegalStateException("当前 Bifröst 暂不支持服务端 AI 运行时"))
+        withTimeoutOrNull(8_000L) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                s.emit(
+                    "aiForwardSummaryStop",
+                    summaryKey,
+                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                )
+            }
+        }
+        return Result.success(Unit)
+    }
+
     suspend fun runAiSearchOnBridge(
         searchId: String,
         query: String,
@@ -4980,6 +5073,48 @@ class BridgeClient(
             rawMarkdown = obj.optString("rawMarkdown", ""),
             refByIndex = refMap,
             messageCount = obj.optInt("messageCount", refMap.size),
+            attachedImageCount = obj.optInt("attachedImageCount", 0),
+            timeSpanLabel = obj.optString("timeSpanLabel", ""),
+            errorMessage = errRaw,
+            updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+        )
+    }
+
+    private fun parseAiServerForwardSummaryState(obj: JSONObject?): AiForwardSummaryState? {
+        if (obj == null) return null
+        val resId = obj.optString("resId", "").trim()
+        val fileName = obj.optString("fileName", "MultiMsg").trim().ifEmpty { "MultiMsg" }
+        val summaryKey = obj.optString("summaryKey", "").trim().ifEmpty {
+            if (resId.isEmpty()) "" else AiForwardSummaryKey.of(resId, fileName)
+        }
+        if (summaryKey.isEmpty() || resId.isEmpty()) return null
+        val detail = if (obj.optString("detailLevel", "concise").equals("detailed", ignoreCase = true)) {
+            AiSummaryDetailLevel.DETAILED
+        } else {
+            AiSummaryDetailLevel.CONCISE
+        }
+        val phase = runCatching { AiSummaryTaskPhase.valueOf(obj.optString("phase", "IDLE")) }
+            .getOrDefault(AiSummaryTaskPhase.IDLE)
+        val errRaw = if (obj.isNull("errorMessage")) null else obj.optString("errorMessage", "").takeIf { it.isNotBlank() }
+        return AiForwardSummaryState(
+            summaryKey = summaryKey,
+            resId = resId,
+            fileName = fileName,
+            nestedFileName = obj.optString("nestedFileName", "").trim(),
+            fallbackResId = obj.optString("fallbackResId", "").trim(),
+            title = obj.optString("title", "聊天记录").trim().ifEmpty { "聊天记录" },
+            sourceRoomId = obj.optLong("sourceRoomId", 0L),
+            sourceRoomName = obj.optString("sourceRoomName", ""),
+            detailLevel = detail,
+            includeImages = obj.optBoolean("includeImages", false),
+            focusHint = obj.optString("focusHint", ""),
+            modelName = obj.optString("modelName", ""),
+            phase = phase,
+            statusDetail = obj.optString("statusDetail", ""),
+            rawMarkdown = obj.optString("rawMarkdown", ""),
+            messageCount = obj.optInt("messageCount", 0),
+            nestedForwardCount = obj.optInt("nestedForwardCount", 0),
+            maxDepth = obj.optInt("maxDepth", 0),
             attachedImageCount = obj.optInt("attachedImageCount", 0),
             timeSpanLabel = obj.optString("timeSpanLabel", ""),
             errorMessage = errRaw,

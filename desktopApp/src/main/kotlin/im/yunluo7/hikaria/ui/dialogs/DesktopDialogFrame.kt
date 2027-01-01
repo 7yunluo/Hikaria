@@ -60,19 +60,28 @@ private val DIALOG_FMT_YMD_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("
 private val DIALOG_FMT_YMD: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.getDefault())
 private val DIALOG_FMT_MD_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault())
 
-internal fun formatDialogEpochMsYmdHm(epochMs: Long): String {
+internal fun formatDialogEpochMsYmdHm(
+    epochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
     if (epochMs <= 0L) return ""
-    return Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DIALOG_FMT_YMD_HM)
+    return Instant.ofEpochMilli(epochMs).atZone(zoneId).format(DIALOG_FMT_YMD_HM)
 }
 
-internal fun formatDialogEpochMsYmd(epochMs: Long): String {
+internal fun formatDialogEpochMsYmd(
+    epochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
     if (epochMs <= 0L) return ""
-    return Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DIALOG_FMT_YMD)
+    return Instant.ofEpochMilli(epochMs).atZone(zoneId).format(DIALOG_FMT_YMD)
 }
 
-internal fun formatDialogEpochMsMdHm(epochMs: Long): String {
+internal fun formatDialogEpochMsMdHm(
+    epochMs: Long,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
     if (epochMs <= 0L) return ""
-    return Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(DIALOG_FMT_MD_HM)
+    return Instant.ofEpochMilli(epochMs).atZone(zoneId).format(DIALOG_FMT_MD_HM)
 }
 
 @Composable

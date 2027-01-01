@@ -1018,6 +1018,15 @@ internal fun SenderMessagesSubScreen(
                 forwardMessage = msg
                 menuAnchor = null
             },
+            onSummarizeForward = { card ->
+                menuAnchor = null
+                store.openAiForwardSummaryDialog(
+                    card = card,
+                    sourceRoomId = room.roomId,
+                    sourceRoomName = room.roomName,
+                    autoStart = true,
+                )
+            },
             onMultiSelect = { menuAnchor = null },
             onFilterBySender = { menuAnchor = null },
             onLocateMessage = { msg ->

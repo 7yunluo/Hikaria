@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.data.canReactToMessage
+import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GroupMember
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
@@ -106,6 +107,8 @@ import im.yunluo7.hikaria.ui.components.DesktopContextMenuCustomRow
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuDivider
 import im.yunluo7.hikaria.ui.components.DesktopContextMenuRow
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
+import im.yunluo7.hikaria.ui.components.AiGlowEffect
+import im.yunluo7.hikaria.ui.components.AiSparkleIcon
 import im.yunluo7.hikaria.ui.components.QuoteIcon
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
@@ -511,6 +514,7 @@ internal fun DesktopMessageContextMenu(
     onRevealVideoInFolder: (Message) -> Unit = {},
     isVideoCached: (Message) -> Boolean = { false },
     onForward: (Message) -> Unit,
+    onSummarizeForward: ((ForwardCardInfo) -> Unit)? = null,
     onQuote: ((Message) -> Unit)? = null,
     onMultiSelect: (Message) -> Unit,
     onFilterBySender: (Message) -> Unit,
@@ -1420,6 +1424,18 @@ internal fun DesktopMessageContextMenu(
                             }
                         }
                         if (!msg.deleted) {
+                            val forwardCard = remember(msg.id, msg.content, msg.code) {
+                                MessageFormatter.parseForwardCard(msg.content, msg.code)
+                            }
+                            if (forwardCard != null && onSummarizeForward != null) {
+                                DesktopContextMenuRow(
+                                    icon = AiSparkleIcon,
+                                    label = "AI 总结转发内容",
+                                    textColor = AiGlowEffect.AccentViolet,
+                                    hoverBg = AiGlowEffect.AccentViolet.copy(alpha = 0.12f),
+                                    onClick = { if (anchor != null) onSummarizeForward(forwardCard) },
+                                )
+                            }
                             DesktopContextMenuRow(
                                 icon = MiuixIcons.Forward,
                                 label = "转发",

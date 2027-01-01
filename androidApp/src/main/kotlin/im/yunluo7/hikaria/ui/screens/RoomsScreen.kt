@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.ai.AiAssistantIds
+import im.yunluo7.hikaria.ai.AiForwardSummaryState
 import im.yunluo7.hikaria.ai.AiMessageSummaryEngine
 import im.yunluo7.hikaria.ai.AiSummaryRoomState
 import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
@@ -488,7 +489,12 @@ fun RoomsScreen(
             AiMessageSummaryEngine.activeRoomListNotices(store.aiSummaryStatesByRoom.values)
         }
     }
-    val showAiSummaryNoticeBanner = aiSummaryNotices.isNotEmpty()
+    val aiForwardSummaryNotices by remember(store) {
+        derivedStateOf {
+            AiMessageSummaryEngine.activeForwardSummaryNotices(store.aiForwardSummaryStatesByKey.values)
+        }
+    }
+    val showAiSummaryNoticeBanner = aiSummaryNotices.isNotEmpty() || aiForwardSummaryNotices.isNotEmpty()
     val showVoicePinnedSection = store.supportsVoiceCall && voiceState != null &&
         voiceState.phase != VoiceCallPhase.IDLE && voiceState.phase != VoiceCallPhase.ENDED
     // !isSearchMode && entries.isNotEmpty() 时：search(0), [qq_offline_banner], [history_sync_banner], [ai_summary_notice_banner], filters, [voice_pinned_section], rooms_top_spacer
@@ -666,32 +672,58 @@ fun RoomsScreen(
 
         if (showAiSummaryNoticeBanner) {
             item(key = "ai_summary_notice_banner", contentType = "ai_summary_notice_banner") {
-                val notice = aiSummaryNotices.first()
-                val resolvedRoomName = remember(notice.roomId, notice.roomName, store.rooms) {
-                    store.rooms.firstOrNull { it.roomId == notice.roomId }
-                        ?.roomName
-                        ?.takeIf { it.isNotBlank() }
-                        ?: notice.roomName.ifBlank { "会话" }
+                val totalNotices = aiSummaryNotices.size + aiForwardSummaryNotices.size
+                val roomNotice = aiSummaryNotices.firstOrNull()
+                val fwdNotice = aiForwardSummaryNotices.firstOrNull()
+                val showForwardFirst = fwdNotice != null &&
+                    (roomNotice == null || fwdNotice.updatedAtMs >= roomNotice.updatedAtMs)
+                if (showForwardFirst && fwdNotice != null) {
+                    AiForwardSummaryNoticeBanner(
+                        notice = fwdNotice,
+                        totalNoticeCount = totalNotices,
+                        onOpen = {
+                            store.dismissAiForwardSummaryRoomListNotice(fwdNotice.summaryKey)
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            store.openAiForwardSummaryDialog(
+                                card = fwdNotice.toForwardCard(),
+                                sourceRoomId = fwdNotice.sourceRoomId,
+                                sourceRoomName = fwdNotice.sourceRoomName,
+                                autoStart = false,
+                            )
+                        },
+                        onDismiss = { store.dismissAiForwardSummaryRoomListNotice(fwdNotice.summaryKey) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                } else if (roomNotice != null) {
+                    val resolvedRoomName = remember(roomNotice.roomId, roomNotice.roomName, store.rooms) {
+                        store.rooms.firstOrNull { it.roomId == roomNotice.roomId }
+                            ?.roomName
+                            ?.takeIf { it.isNotBlank() }
+                            ?: roomNotice.roomName.ifBlank { "会话" }
+                    }
+                    AiSummaryNoticeBanner(
+                        notice = roomNotice,
+                        roomName = resolvedRoomName,
+                        totalNoticeCount = totalNotices,
+                        onOpen = {
+                            val alreadySelected = selectedRoomId == roomNotice.roomId
+                            store.dismissAiSummaryRoomListNotice(roomNotice.roomId)
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onOpenRoom(roomNotice.roomId)
+                            if (alreadySelected) {
+                                store.requestOpenAiSummaryDialog(roomNotice.roomId)
+                            }
+                        },
+                        onDismiss = { store.dismissAiSummaryRoomListNotice(roomNotice.roomId) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
                 }
-                AiSummaryNoticeBanner(
-                    notice = notice,
-                    roomName = resolvedRoomName,
-                    totalNoticeCount = aiSummaryNotices.size,
-                    onOpen = {
-                        val alreadySelected = selectedRoomId == notice.roomId
-                        store.dismissAiSummaryRoomListNotice(notice.roomId)
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                        onOpenRoom(notice.roomId)
-                        if (alreadySelected) {
-                            store.requestOpenAiSummaryDialog(notice.roomId)
-                        }
-                    },
-                    onDismiss = { store.dismissAiSummaryRoomListNotice(notice.roomId) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
             }
         }
 
@@ -1228,6 +1260,117 @@ private fun HistorySyncProgressBannerHost(
         onStop = { store.stopHistorySync() },
         modifier = modifier,
     )
+}
+
+@Composable
+private fun AiForwardSummaryNoticeBanner(
+    notice: AiForwardSummaryState,
+    totalNoticeCount: Int,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isFailed = notice.phase == AiSummaryTaskPhase.FAILED
+    val accent = if (isFailed) Color(0xFFE53935) else MiuixTheme.colorScheme.primary
+    val titleLabel = notice.title.ifBlank { "聊天记录" }
+    val titleText = if (isFailed) {
+        "转发「$titleLabel」总结失败"
+    } else {
+        "转发「$titleLabel」总结已完成"
+    }
+    val detailText = if (isFailed) {
+        notice.errorMessage?.ifBlank { null } ?: "点击查看原因"
+    } else if (notice.messageCount > 0) {
+        buildString {
+            append("${notice.messageCount} 条")
+            if (notice.nestedForwardCount > 0) append(" · 含 ${notice.nestedForwardCount} 个嵌套转发")
+            append(" · 点击查看")
+        }
+    } else {
+        "合并转发总结 · 点击查看"
+    }
+    GlassCard(
+        modifier = modifier.clickable(onClick = onOpen),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (isFailed) "!" else "✦",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accent,
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = titleText,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isFailed) accent else MiuixTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = detailText,
+                    fontSize = 11.5.sp,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (totalNoticeCount > 1) {
+                Text(
+                    text = "+${totalNoticeCount - 1}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accent,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+            Text(
+                text = "查看",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.14f))
+                    .padding(horizontal = 9.dp, vertical = 3.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onDismiss),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = MiuixIcons.Close,
+                    contentDescription = "忽略提示",
+                    tint = MiuixTheme.colorScheme.onBackgroundVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
 }
 
 @Composable

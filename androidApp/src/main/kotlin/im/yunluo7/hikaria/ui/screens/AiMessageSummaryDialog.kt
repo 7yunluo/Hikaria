@@ -759,7 +759,7 @@ fun AiMessageSummaryDialog(
 }
 
 @Composable
-private fun AndroidAiSummaryActionButton(
+internal fun AndroidAiSummaryActionButton(
     isBusy: Boolean,
     hasExistingSummary: Boolean,
     onStart: () -> Unit,
@@ -942,7 +942,7 @@ private fun AndroidAiSummaryActionButton(
 }
 
 @Composable
-private fun AndroidAiSummaryGeneratingState(
+internal fun AndroidAiSummaryGeneratingState(
     statusText: String,
     glowPhase: Float,
 ) {
@@ -1049,7 +1049,7 @@ private fun AndroidAiSummaryGeneratingState(
 }
 
 @Composable
-private fun AndroidAiStreamingIndicator(glowPhase: Float) {
+internal fun AndroidAiStreamingIndicator(glowPhase: Float) {
     Row(
         modifier = Modifier
             .clip(CircleShape)
@@ -1076,7 +1076,7 @@ private fun AndroidAiStreamingIndicator(glowPhase: Float) {
 }
 
 @Composable
-private fun AndroidSummaryIncludeImagesSwitch(
+internal fun AndroidSummaryIncludeImagesSwitch(
     checked: Boolean,
     enabled: Boolean,
     onCheckedChange: (Boolean) -> Unit,
@@ -1147,7 +1147,7 @@ private fun AndroidSummaryIncludeImagesSwitch(
 }
 
 @Composable
-private fun AndroidSummaryDetailSlider(
+internal fun AndroidSummaryDetailSlider(
     selected: AiSummaryDetailLevel,
     enabled: Boolean,
     onSelect: (AiSummaryDetailLevel) -> Unit,
@@ -1368,7 +1368,7 @@ fun AndroidAiSummaryStatusPill(
 }
 
 @Composable
-private fun AndroidSummaryRichInlineText(
+internal fun AndroidSummaryRichInlineText(
     parts: List<AiSummaryInlinePart>,
     textColor: Color,
     brandColor: Color,

@@ -629,6 +629,11 @@ fun ForwardMessagesDialog(
                     }
             }
 
+            val effectiveCurrentCard = remember(currentCard, resolvedResId) {
+                currentCard.copy(resId = resolvedResId)
+            }
+            val currentForwardSummaryState = store.aiForwardSummaryStateFor(effectiveCurrentCard)
+
             CompactChatTopBar(
                 insets = parentInsets,
                 backdrop = backdrop,
@@ -642,14 +647,32 @@ fun ForwardMessagesDialog(
                         backdrop = backdrop,
                     )
                 },
-                actions = if (stack.size > 1) {
-                    {
-                        TextButton(
-                            text = "关闭",
-                            onClick = onDismiss,
+                actions = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AndroidForwardAiHeaderButton(
+                            isBusy = currentForwardSummaryState?.isRunning == true,
+                            hasSummary = currentForwardSummaryState?.hasContent == true,
+                            backdrop = backdrop,
+                            onClick = {
+                                menuAnchor = null
+                                store.openAiForwardSummaryDialog(
+                                    card = effectiveCurrentCard,
+                                    sourceRoomId = store.selectedRoomId ?: 0L,
+                                    autoStart = true,
+                                )
+                            },
                         )
+                        if (stack.size > 1) {
+                            TextButton(
+                                text = "关闭",
+                                onClick = onDismiss,
+                            )
+                        }
                     }
-                } else null,
+                },
                 modifier = Modifier.align(Alignment.TopCenter),
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -687,6 +710,18 @@ fun ForwardMessagesDialog(
                 onReact = { _, _ -> menuAnchor = null },
                 onReply = { menuAnchor = null },
                 onRepeat = { menuAnchor = null },
+                onSummarizeForward = { nested ->
+                    menuAnchor = null
+                    val resolvedNested = MessageFormatter.resolveNestedForwardCard(
+                        parent = effectiveCurrentCard,
+                        nested = nested,
+                    )
+                    store.openAiForwardSummaryDialog(
+                        card = resolvedNested,
+                        sourceRoomId = store.selectedRoomId ?: 0L,
+                        autoStart = true,
+                    )
+                },
                 onCopy = { msg, copyText ->
                     val plain = copyText.ifBlank { msg.content }
                     clipboard?.setPrimaryClip(ClipData.newPlainText("message", plain))

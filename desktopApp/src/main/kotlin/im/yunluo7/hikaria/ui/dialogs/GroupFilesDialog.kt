@@ -70,6 +70,7 @@ import top.yukonga.miuix.kmp.icon.extended.Folder
 import top.yukonga.miuix.kmp.icon.extended.MoveFile
 import top.yukonga.miuix.kmp.icon.extended.Rename
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+import java.time.ZoneId
 import kotlin.math.abs
 
 @Composable
@@ -383,8 +384,7 @@ fun GroupFilesDialog(
                     ) { entry ->
                         val dlProg = downloadProgress[entry.fid]
                         val dateText = remember(entry.modifyTime, entry.createTime) {
-                            val ts = (entry.modifyTime.takeIf { it > 0L } ?: entry.createTime) * 1000L
-                            if (ts > 0L) formatDialogEpochMsYmdHm(ts) else ""
+                            formatGfsEntryDateText(entry)
                         }
                         val sub = buildList {
                             if (entry.isDir) {
@@ -622,6 +622,15 @@ fun GroupFilesDialog(
     }
 }
 
+internal fun formatGfsEntryDateText(
+    entry: GfsEntry,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): String {
+    val raw = entry.modifyTime.takeIf { it > 0L } ?: entry.createTime
+    if (raw <= 0L) return ""
+    val epochMs = if (raw < 10_000_000_000L) raw * 1000L else raw
+    return formatDialogEpochMsYmdHm(epochMs, zoneId)
+}
 
 @Composable
 private fun DesktopGfsUploadTaskRow(

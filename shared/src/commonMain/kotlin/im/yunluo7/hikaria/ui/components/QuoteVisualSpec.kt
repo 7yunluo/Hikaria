@@ -106,6 +106,27 @@ val QuoteIcon: ImageVector by lazy {
     }.build()
 }
 
+val AiSparkleIcon: ImageVector by lazy {
+    ImageVector.Builder("AiSparkleIcon", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.White)) {
+            // Primary 4-point star
+            moveTo(11f, 2.8f)
+            curveTo(11.3f, 7.6f, 13.4f, 9.7f, 18.2f, 10f)
+            curveTo(13.4f, 10.3f, 11.3f, 12.4f, 11f, 17.2f)
+            curveTo(10.7f, 12.4f, 8.6f, 10.3f, 3.8f, 10f)
+            curveTo(8.6f, 9.7f, 10.7f, 7.6f, 11f, 2.8f)
+            close()
+            // Secondary accent sparkle (bottom-right)
+            moveTo(17.8f, 14.5f)
+            curveTo(18f, 16.5f, 18.9f, 17.4f, 20.9f, 17.6f)
+            curveTo(18.9f, 17.8f, 18f, 18.7f, 17.8f, 20.7f)
+            curveTo(17.6f, 18.7f, 16.7f, 17.8f, 14.7f, 17.6f)
+            curveTo(16.7f, 17.4f, 17.6f, 16.5f, 17.8f, 14.5f)
+            close()
+        }
+    }.build()
+}
+
 fun DrawScope.drawTransparencyCheckerboard(
     isDark: Boolean,
     tileSizeDp: Dp = 10.dp,

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -192,6 +193,11 @@ fun ForwardMessagesDialog(
         listState.scrollToItem(0)
     }
 
+    val effectiveCurrentCard = remember(currentCard, resolvedResId) {
+        currentCard.copy(resId = resolvedResId)
+    }
+    val currentForwardSummaryState = store.aiForwardSummaryStateFor(effectiveCurrentCard)
+
     DesktopModalDialog(
         title = currentCard.title.ifBlank { "聊天记录" },
         subtitle = if (stack.size > 1) "嵌套第 ${stack.size} 层 · ${currentCard.footer}" else currentCard.footer,
@@ -204,17 +210,34 @@ fun ForwardMessagesDialog(
         },
         width = 680.dp,
         maxHeight = 760.dp,
-        headerActions = if (stack.size > 1) {
-            {
-                TextButton(
-                    text = "返回上一层",
+        headerActions = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DesktopForwardAiHeaderButton(
+                    isBusy = currentForwardSummaryState?.isRunning == true,
+                    hasSummary = currentForwardSummaryState?.hasContent == true,
                     onClick = {
                         menuAnchor = null
-                        stack = stack.dropLast(1)
+                        store.openAiForwardSummaryDialog(
+                            card = effectiveCurrentCard,
+                            sourceRoomId = store.selectedRoomId ?: 0L,
+                            autoStart = true,
+                        )
                     },
                 )
+                if (stack.size > 1) {
+                    TextButton(
+                        text = "返回上一层",
+                        onClick = {
+                            menuAnchor = null
+                            stack = stack.dropLast(1)
+                        },
+                    )
+                }
             }
-        } else null,
+        },
         overlay = {
             DesktopMessageContextMenu(
                 anchor = menuAnchor,
@@ -226,6 +249,18 @@ fun ForwardMessagesDialog(
                 onReact = { _, _ -> menuAnchor = null },
                 onReply = { menuAnchor = null },
                 onRepeat = { menuAnchor = null },
+                onSummarizeForward = { nested ->
+                    menuAnchor = null
+                    val resolvedNested = MessageFormatter.resolveNestedForwardCard(
+                        parent = effectiveCurrentCard,
+                        nested = nested,
+                    )
+                    store.openAiForwardSummaryDialog(
+                        card = resolvedNested,
+                        sourceRoomId = store.selectedRoomId ?: 0L,
+                        autoStart = true,
+                    )
+                },
                 onCopy = { _, text ->
                     menuAnchor = null
                     if (DesktopPlatform.copyTextToClipboard(text)) {

@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.ai
 
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.data.MessageWindowReducer
+import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.ReplyPreview
@@ -150,6 +151,109 @@ data class AiSummaryRoomState(
     val shouldShowRoomListNotice: Boolean
         get() = hasRoomListNotice && (phase == AiSummaryTaskPhase.COMPLETED || phase == AiSummaryTaskPhase.FAILED)
 }
+
+object AiForwardSummaryKey {
+    fun of(resId: String, fileName: String = "MultiMsg"): String {
+        val cleanRes = resId.trim()
+        val cleanFile = fileName.trim().ifEmpty { "MultiMsg" }
+        return "$cleanRes|$cleanFile"
+    }
+
+    fun of(card: ForwardCardInfo): String = of(card.resId, card.fileName)
+}
+
+@Immutable
+data class AiForwardSummaryState(
+    val summaryKey: String,
+    val resId: String,
+    val fileName: String = "MultiMsg",
+    val nestedFileName: String = "",
+    val fallbackResId: String = "",
+    val title: String = "聊天记录",
+    val sourceRoomId: Long = 0L,
+    val sourceRoomName: String = "",
+    val detailLevel: AiSummaryDetailLevel = AiSummaryDetailLevel.CONCISE,
+    val includeImages: Boolean = false,
+    val focusHint: String = "",
+    val modelName: String = "",
+    val phase: AiSummaryTaskPhase = AiSummaryTaskPhase.IDLE,
+    val statusDetail: String = "",
+    val rawMarkdown: String = "",
+    val messageCount: Int = 0,
+    val nestedForwardCount: Int = 0,
+    val maxDepth: Int = 0,
+    val attachedImageCount: Int = 0,
+    val timeSpanLabel: String = "",
+    val errorMessage: String? = null,
+    val hasUnseenCompletion: Boolean = false,
+    val hasRoomListNotice: Boolean = false,
+    val updatedAtMs: Long = 0L,
+) {
+    val isRunning: Boolean
+        get() = phase == AiSummaryTaskPhase.COLLECTING || phase == AiSummaryTaskPhase.STREAMING
+
+    val hasContent: Boolean
+        get() = rawMarkdown.isNotBlank()
+
+    val shouldShowStatusBanner: Boolean
+        get() = isRunning || (hasUnseenCompletion && (phase == AiSummaryTaskPhase.COMPLETED || phase == AiSummaryTaskPhase.FAILED))
+
+    val shouldShowRoomListNotice: Boolean
+        get() = hasRoomListNotice && (phase == AiSummaryTaskPhase.COMPLETED || phase == AiSummaryTaskPhase.FAILED)
+
+    fun toForwardCard(): ForwardCardInfo = ForwardCardInfo(
+        resId = resId,
+        fileName = fileName.ifBlank { "MultiMsg" },
+        nestedFileName = nestedFileName,
+        fallbackResId = fallbackResId,
+        title = title.ifBlank { "聊天记录" },
+    )
+}
+
+@Immutable
+data class AiForwardSummaryRequest(
+    val card: ForwardCardInfo,
+    val sourceRoomId: Long = 0L,
+    val sourceRoomName: String = "",
+    val autoStart: Boolean = false,
+)
+
+sealed interface AiForwardSummaryEntry {
+    val depth: Int
+
+    data class SectionStart(
+        override val depth: Int,
+        val title: String,
+        val senderName: String,
+        val timeMs: Long,
+    ) : AiForwardSummaryEntry
+
+    data class SectionEnd(
+        override val depth: Int,
+        val title: String,
+    ) : AiForwardSummaryEntry
+
+    data class Msg(
+        override val depth: Int,
+        val message: Message,
+    ) : AiForwardSummaryEntry
+
+    data class UnexpandedForward(
+        override val depth: Int,
+        val title: String,
+        val senderName: String,
+        val timeMs: Long,
+        val reason: String,
+    ) : AiForwardSummaryEntry
+}
+
+data class AiForwardSummaryTree(
+    val title: String,
+    val entries: List<AiForwardSummaryEntry>,
+    val messageCount: Int,
+    val nestedForwardCount: Int,
+    val maxDepth: Int,
+)
 
 sealed interface AiSummaryInlinePart {
     @Immutable
@@ -331,6 +435,207 @@ object AiMessageSummaryEngine {
         states
             .filter { it.shouldShowRoomListNotice }
             .sortedByDescending { it.updatedAtMs }
+
+    fun activeForwardSummaryNotices(states: Collection<AiForwardSummaryState>): List<AiForwardSummaryState> =
+        states
+            .filter { it.shouldShowRoomListNotice }
+            .sortedByDescending { it.updatedAtMs }
+
+    fun prepareForwardTranscript(
+        tree: AiForwardSummaryTree,
+        chunkMaxChars: Int = DEFAULT_CHUNK_MAX_CHARS,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): AiSummaryPreparedInput {
+        val refs = ArrayList<AiSummaryMessageRef>()
+        val refByIndex = LinkedHashMap<Int, AiSummaryMessageRef>()
+        val allImageCandidates = ArrayList<AiSummaryImageCandidate>()
+        data class ForwardLine(
+            val refIndex: Int,
+            val text: String,
+            val timeMs: Long,
+            val images: List<AiSummaryImageCandidate>,
+        )
+        val lines = ArrayList<ForwardLine>()
+        var idx = 1
+
+        fun fmtShortEpoch(raw: Long): String {
+            val ms = if (raw in 1L..9_999_999_999L) raw * 1000L else raw
+            if (ms <= 0L) return ""
+            return Instant.ofEpochMilli(ms).atZone(zoneId).format(FMT_MD_HM)
+        }
+
+        for (entry in tree.entries) {
+            val indent = if (entry.depth > 0) "  ".repeat(entry.depth.coerceAtMost(6)) else ""
+            when (entry) {
+                is AiForwardSummaryEntry.SectionStart -> {
+                    val tStr = fmtShortEpoch(entry.timeMs).let { if (it.isNotEmpty()) " $it" else "" }
+                    lines.add(
+                        ForwardLine(
+                            refIndex = 0,
+                            text = "${indent}━━ [嵌套转发 L${entry.depth}] 《${entry.title}》（由 ${entry.senderName}$tStr 转发）━━",
+                            timeMs = entry.timeMs,
+                            images = emptyList(),
+                        ),
+                    )
+                }
+
+                is AiForwardSummaryEntry.SectionEnd -> {
+                    lines.add(
+                        ForwardLine(
+                            refIndex = 0,
+                            text = "${indent}━━ [嵌套转发 L${entry.depth} 结束] ━━",
+                            timeMs = 0L,
+                            images = emptyList(),
+                        ),
+                    )
+                }
+
+                is AiForwardSummaryEntry.UnexpandedForward -> {
+                    val tStr = fmtShortEpoch(entry.timeMs).let { if (it.isNotEmpty()) "$it " else "" }
+                    lines.add(
+                        ForwardLine(
+                            refIndex = 0,
+                            text = "${indent}$tStr${entry.senderName}: [嵌套转发 《${entry.title}》 · ${entry.reason}]",
+                            timeMs = entry.timeMs,
+                            images = emptyList(),
+                        ),
+                    )
+                }
+
+                is AiForwardSummaryEntry.Msg -> {
+                    val msg = entry.message
+                    if (msg.deleted || msg.system) continue
+                    val body = formatMessageBodyForPrompt(msg)
+                    if (body.isBlank()) continue
+                    val sender = resolveSenderLabel(msg)
+                    val timeMs = if (msg.time in 1L..9_999_999_999L) msg.time * 1000L else msg.time
+                    val timeText = fmtShortEpoch(timeMs).ifEmpty { msg.timestamp.trim() }
+                    val snippet = buildMessageSnippet(msg, body)
+                    val ref = AiSummaryMessageRef(
+                        index = idx,
+                        messageId = msg.id.ifBlank { "fwd_$idx" },
+                        senderName = sender,
+                        timeText = timeText,
+                        snippet = snippet,
+                        timeMs = timeMs,
+                    )
+                    refs.add(ref)
+                    refByIndex[idx] = ref
+
+                    val msgImages = collectNonStickerImages(msg, idx, sender, timeText)
+                    allImageCandidates.addAll(msgImages)
+
+                    lines.add(
+                        ForwardLine(
+                            refIndex = idx,
+                            text = "${indent}[#$idx] ${if (timeText.isNotEmpty()) "$timeText " else ""}$sender: $body",
+                            timeMs = timeMs,
+                            images = msgImages,
+                        ),
+                    )
+                    idx++
+                }
+            }
+        }
+
+        val validTimes = refs.mapNotNull { it.timeMs.takeIf { t -> t > 0L } }
+        val timeSpanLabel = if (validTimes.isNotEmpty()) {
+            "${fmtShortEpoch(validTimes.min())} ~ ${fmtShortEpoch(validTimes.max())}"
+        } else {
+            ""
+        }
+
+        val safeChunkLimit = chunkMaxChars.coerceAtLeast(4_000)
+        val rawChunks = ArrayList<List<ForwardLine>>()
+        var cur = ArrayList<ForwardLine>()
+        var curChars = 0
+        for (line in lines) {
+            val len = line.text.length + 1
+            if (cur.isNotEmpty() && curChars + len > safeChunkLimit) {
+                rawChunks.add(cur)
+                cur = ArrayList()
+                curChars = 0
+            }
+            cur.add(line)
+            curChars += len
+        }
+        if (cur.isNotEmpty()) rawChunks.add(cur)
+
+        val chunks = rawChunks.mapIndexed { ci, chunkLines ->
+            val ts = chunkLines.mapNotNull { it.timeMs.takeIf { t -> t > 0L } }
+            val span = if (ts.isNotEmpty()) {
+                "${fmtShortEpoch(ts.min())} ~ ${fmtShortEpoch(ts.max())}"
+            } else {
+                ""
+            }
+            AiSummaryChunk(
+                chunkIndex = ci + 1,
+                totalChunks = rawChunks.size,
+                transcript = chunkLines.joinToString("\n") { it.text },
+                messageCount = chunkLines.count { it.refIndex > 0 },
+                timeSpanLabel = span,
+                imageCandidates = chunkLines.flatMap { it.images },
+            )
+        }
+
+        return AiSummaryPreparedInput(
+            roomName = tree.title.ifBlank { "聊天记录" },
+            isGroup = true,
+            range = AiSummaryRange.TODAY,
+            refs = refs,
+            refByIndex = refByIndex,
+            chunks = chunks,
+            transcript = lines.joinToString("\n") { it.text },
+            timeSpanLabel = timeSpanLabel,
+            totalCandidates = tree.messageCount,
+            imageCandidates = allImageCandidates,
+        )
+    }
+
+    fun buildForwardSystemPrompt(
+        detailLevel: AiSummaryDetailLevel = AiSummaryDetailLevel.CONCISE,
+        nestedForwardCount: Int = 0,
+        maxDepth: Int = 0,
+    ): String {
+        val densityRule = if (detailLevel == AiSummaryDetailLevel.DETAILED) {
+            "详细模式：充分梳理各方发言脉络、核心论据、嵌套转发中的关键上下文、资源链接与最终结论，跳过纯水群寒暄。"
+        } else {
+            "精简模式：高度凝练，每个要点用 1~2 句直击核心结论与关键信息，过滤无意义寒暄。"
+        }
+        val hierarchyRule = if (nestedForwardCount > 0) {
+            "输入包含 $nestedForwardCount 个多级嵌套合并转发（最深 $maxDepth 层，已用缩进和「━━ [嵌套转发 Lx] ━━」标明层级），请理清外层讨论与内层转发内容的因果/引用关系，不要混淆层级。"
+        } else {
+            "输入是一条合并转发的聊天记录，请客观准确地提炼讨论主线。"
+        }
+        return listOf(
+            "你是 Hikaria 的合并转发记录总结助手，请将给定合并转发内容整理为清晰易读的中文 Markdown 总结。",
+            "1. $densityRule",
+            "2. $hierarchyRule",
+            "3. 推荐结构：`## 总体概览`、`## 主要内容`（按话题或脉络分点）、如有明确结论/待办/资源补充 `## 结论与链接`。",
+            "4. 正文中不要输出 `[#编号]` 样式的标签，也不要编造输入中未出现的事实。",
+        ).joinToString("\n")
+    }
+
+    fun buildForwardUserPrompt(
+        tree: AiForwardSummaryTree,
+        prepared: AiSummaryPreparedInput,
+        focusHint: String = "",
+        attachedImageCount: Int = 0,
+    ): String {
+        val nestedLabel = if (tree.nestedForwardCount > 0) {
+            "，包含 ${tree.nestedForwardCount} 个嵌套转发（共 ${tree.maxDepth + 1} 层）"
+        } else {
+            ""
+        }
+        return buildList {
+            add("合并转发标题：${tree.title.ifBlank { "聊天记录" }}")
+            if (prepared.timeSpanLabel.isNotBlank()) add("记录时间范围：${prepared.timeSpanLabel}")
+            add("共 ${prepared.refs.size} 条消息$nestedLabel${if (attachedImageCount > 0) "，附带 $attachedImageCount 张图片" else ""}")
+            if (focusHint.isNotBlank()) add("特别关注点：${focusHint.trim()}")
+            add("")
+            add(prepared.transcript)
+        }.joinToString("\n")
+    }
 
     fun selectImageCandidatesForRequest(
         candidates: List<AiSummaryImageCandidate>,

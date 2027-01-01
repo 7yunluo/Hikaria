@@ -1352,6 +1352,7 @@ fun MainScreen(store: AppStore) {
         onDismissSystemRequests = { showSystemRequestsFromNotification = false },
         showAddAccountDialog = showAddAccountDialog,
         onDismissAddAccount = { showAddAccountDialog = false },
+        onOpenAiSettings = onOpenAiSettings,
     )
 }
 
@@ -1553,6 +1554,7 @@ private fun MainScreenDialogs(
     onDismissSystemRequests: () -> Unit,
     showAddAccountDialog: Boolean,
     onDismissAddAccount: () -> Unit,
+    onOpenAiSettings: () -> Unit = {},
 ) {
     val setupState = store.activeLoginDialogState
     if (store.showLoginDialog && setupState != null) {
@@ -1635,6 +1637,18 @@ private fun MainScreenDialogs(
                 onDismissAddAccount()
                 app.addAccount(serverUrl, privateKey, label, activate = true)
             },
+        )
+    }
+
+    store.activeForwardSummaryDialog?.let { fwdReq ->
+        AiForwardSummaryDialog(
+            request = fwdReq,
+            store = store,
+            onOpenAiSettings = {
+                store.closeAiForwardSummaryDialog()
+                onOpenAiSettings()
+            },
+            onDismiss = { store.closeAiForwardSummaryDialog() },
         )
     }
 }

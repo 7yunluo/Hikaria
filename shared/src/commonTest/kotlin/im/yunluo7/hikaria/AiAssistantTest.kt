@@ -19,7 +19,13 @@ import im.yunluo7.hikaria.ai.AiChatTurnRole
 import im.yunluo7.hikaria.ai.AiConfig
 import im.yunluo7.hikaria.ai.AiConfigCodec
 import im.yunluo7.hikaria.ai.AiFollowUpMode
+import im.yunluo7.hikaria.ai.AiForwardSummaryEntry
+import im.yunluo7.hikaria.ai.AiForwardSummaryKey
+import im.yunluo7.hikaria.ai.AiForwardSummaryState
+import im.yunluo7.hikaria.ai.AiForwardSummaryTree
 import im.yunluo7.hikaria.ai.AiMessageJumpRef
+import im.yunluo7.hikaria.ai.AiMessageSummaryEngine
+import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
 import im.yunluo7.hikaria.ai.AiModelConfig
 import im.yunluo7.hikaria.ai.AiModelProfile
 import im.yunluo7.hikaria.ai.AiModelSlot
@@ -680,5 +686,76 @@ class AiAssistantTest {
         )
         assertNotNull(disabledProfile)
         assertFalse(disabledProfile.allowWebSearchTool)
+    }
+
+    @Test
+    fun forwardSummaryTranscriptAndNoticeStateHandleMultiLevelHierarchy() {
+        val tree = AiForwardSummaryTree(
+            title = "项目评审记录",
+            entries = listOf(
+                AiForwardSummaryEntry.Msg(
+                    depth = 0,
+                    message = im.yunluo7.hikaria.model.Message(
+                        id = "f1",
+                        roomId = -10086L,
+                        senderId = 101L,
+                        username = "Alice",
+                        content = "先看下面合并转发的需求评审",
+                        timestamp = "09:00",
+                        time = 1_700_000_000_000L,
+                    ),
+                ),
+                AiForwardSummaryEntry.SectionStart(
+                    depth = 1,
+                    title = "子讨论",
+                    senderName = "Bob",
+                    timeMs = 1_700_000_060_000L,
+                ),
+                AiForwardSummaryEntry.Msg(
+                    depth = 1,
+                    message = im.yunluo7.hikaria.model.Message(
+                        id = "f2",
+                        roomId = -10086L,
+                        senderId = 102L,
+                        username = "Carol",
+                        content = "二层结论：支持后台总结与多级嵌套",
+                        timestamp = "09:01",
+                        time = 1_700_000_120_000L,
+                    ),
+                ),
+                AiForwardSummaryEntry.SectionEnd(depth = 1, title = "子讨论"),
+            ),
+            messageCount = 2,
+            nestedForwardCount = 1,
+            maxDepth = 1,
+        )
+        val prepared = AiMessageSummaryEngine.prepareForwardTranscript(tree)
+        assertEquals(2, prepared.refs.size)
+        assertTrue(prepared.transcript.contains("[嵌套转发 L1] 《子讨论》"))
+        assertTrue(prepared.transcript.contains("二层结论：支持后台总结与多级嵌套"))
+
+        val card = im.yunluo7.hikaria.model.ForwardCardInfo(
+            resId = "res_abc",
+            fileName = "sub_1",
+            title = "项目评审记录",
+        )
+        val key = AiForwardSummaryKey.of(card)
+        assertEquals("res_abc|sub_1", key)
+        val state = AiForwardSummaryState(
+            summaryKey = key,
+            resId = "res_abc",
+            fileName = "sub_1",
+            title = "项目评审记录",
+            phase = AiSummaryTaskPhase.COMPLETED,
+            rawMarkdown = "## 总体概览\n测试完成",
+            hasUnseenCompletion = true,
+            hasRoomListNotice = true,
+            updatedAtMs = 12345L,
+        )
+        assertEquals(card.resId, state.toForwardCard().resId)
+        assertEquals(card.fileName, state.toForwardCard().fileName)
+        assertTrue(state.shouldShowStatusBanner)
+        assertTrue(state.shouldShowRoomListNotice)
+        assertEquals(1, AiMessageSummaryEngine.activeForwardSummaryNotices(listOf(state)).size)
     }
 }
