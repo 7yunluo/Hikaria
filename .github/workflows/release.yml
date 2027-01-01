@@ -40,6 +40,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download all release artifacts
         uses: actions/download-artifact@v4
@@ -71,8 +73,37 @@ jobs:
           if gh release view "${TAG_NAME}" >/dev/null 2>&1; then
             gh release upload "${TAG_NAME}" release-assets/* --clobber
           else
-            gh release create "${TAG_NAME}" release-assets/* \
-              --target "${GITHUB_SHA}" \
-              --title "Hikaria ${TAG_NAME}" \
-              --generate-notes
+            NOTES_FILE="$(mktemp)"
+            python3 - "${TAG_NAME}" "${NOTES_FILE}" "${GITHUB_REPOSITORY}" <<'PY' || true
+          import pathlib, re, subprocess, sys
+
+          tag, out_path, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+          readme = pathlib.Path("README.md").read_text(encoding="utf-8") if pathlib.Path("README.md").exists() else ""
+          pattern = re.compile(rf"^###\s+{re.escape(tag)}(?:\s|\(|$).*?\n(.*?)(?=^###\s+|^##\s+|\Z)", re.M | re.S)
+          m = pattern.search(readme)
+          if not m:
+              sys.exit(0)
+          body = m.group(1).strip()
+          if not body:
+              sys.exit(0)
+          body = re.sub(r"^####\s+", "### ", body, flags=re.M)
+          prev = subprocess.run(
+              ["git", "describe", "--tags", "--abbrev=0", "--match", "v*", f"{tag}^"],
+              capture_output=True, text=True,
+          )
+          if prev.returncode == 0 and prev.stdout.strip():
+              body += f"\n\n**Full Changelog**: https://github.com/{repo}/compare/{prev.stdout.strip()}...{tag}\n"
+          pathlib.Path(out_path).write_text(body + "\n", encoding="utf-8")
+          PY
+            if [[ -s "${NOTES_FILE}" ]]; then
+              gh release create "${TAG_NAME}" release-assets/* \
+                --target "${GITHUB_SHA}" \
+                --title "Hikaria ${TAG_NAME}" \
+                --notes-file "${NOTES_FILE}"
+            else
+              gh release create "${TAG_NAME}" release-assets/* \
+                --target "${GITHUB_SHA}" \
+                --title "Hikaria ${TAG_NAME}" \
+                --generate-notes
+            fi
           fi
