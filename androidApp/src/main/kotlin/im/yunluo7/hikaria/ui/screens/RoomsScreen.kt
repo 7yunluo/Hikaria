@@ -335,9 +335,6 @@ fun RoomsScreen(
     val notifyPriority by remember(store) {
         derivedStateOf { store.prefsState.notifyPriority.coerceIn(1, 5) }
     }
-    val disableAtAll by remember(store) {
-        derivedStateOf { store.prefsState.disableAtAll }
-    }
     val includeMutedInUnread by remember(store) {
         derivedStateOf { store.prefsState.includeMutedInUnread }
     }
@@ -350,7 +347,6 @@ fun RoomsScreen(
         store.chatGroups,
         notificationMode,
         notifyPriority,
-        disableAtAll,
         includeMutedInUnread,
     ) {
         store.filteredRooms()
@@ -361,7 +357,6 @@ fun RoomsScreen(
         store.roomQuery,
         notificationMode,
         notifyPriority,
-        disableAtAll,
         includeMutedInUnread,
     ) {
         if (notificationMode == NotificationMode.QQ_NATIVE &&
@@ -376,7 +371,6 @@ fun RoomsScreen(
                             it.isCountedAsUnreadIn(
                                 mode = notificationMode,
                                 notifyPriority = notifyPriority,
-                                disableAtAll = disableAtAll,
                                 includeMutedInUnread = includeMutedInUnread,
                                 requireUnreadCount = false,
                             )
@@ -1146,7 +1140,6 @@ fun RoomsScreen(
         entryStartLazyIndex = entryStartLazyIndex,
         isSearchMode = isSearchMode || isAiSearchMode,
         selectedFilter = store.selectedFilter,
-        disableAtAll = disableAtAll,
         notificationMode = notificationMode,
         notifyPriority = notifyPriority,
         includeMutedInUnread = includeMutedInUnread,
@@ -1886,7 +1879,6 @@ private fun RoomsNotificationJumpOverlay(
     entryStartLazyIndex: Int,
     isSearchMode: Boolean,
     selectedFilter: String,
-    disableAtAll: Boolean,
     notificationMode: NotificationMode,
     notifyPriority: Int,
     includeMutedInUnread: Boolean,
@@ -1936,7 +1928,6 @@ private fun RoomsNotificationJumpOverlay(
     var trackerRevision by remember(selectedFilter) { mutableIntStateOf(0) }
     LaunchedEffect(
         entries,
-        disableAtAll,
         notificationMode,
         notifyPriority,
         includeMutedInUnread,
@@ -1946,7 +1937,6 @@ private fun RoomsNotificationJumpOverlay(
     ) {
         if (notificationTracker.observe(
                 entries = entries,
-                disableAtAll = disableAtAll,
                 visibleRange = visibleEntryRange,
                 searchActive = isSearchMode,
                 notificationMode = notificationMode,
@@ -1959,7 +1949,6 @@ private fun RoomsNotificationJumpOverlay(
     }
     val notificationBanner = remember(
         entries,
-        disableAtAll,
         notificationMode,
         notifyPriority,
         includeMutedInUnread,
@@ -1970,7 +1959,6 @@ private fun RoomsNotificationJumpOverlay(
     ) {
         notificationTracker.resolve(
             entries = entries,
-            disableAtAll = disableAtAll,
             visibleRange = visibleEntryRange,
             searchActive = isSearchMode,
             notificationMode = notificationMode,

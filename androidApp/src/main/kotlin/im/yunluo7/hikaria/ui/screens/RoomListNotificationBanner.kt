@@ -43,14 +43,12 @@ private val TargetOrder: Comparator<NotifiableEntry> =
 
 internal fun isRoomNotifiableUnread(
     room: Room,
-    disableAtAll: Boolean,
     notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     notifyPriority: Int = 3,
     includeMutedInUnread: Boolean = false,
 ): Boolean = room.isCountedAsUnreadIn(
     mode = notificationMode,
     notifyPriority = notifyPriority,
-    disableAtAll = disableAtAll,
     includeMutedInUnread = includeMutedInUnread,
     requireUnreadCount = true,
 )
@@ -61,7 +59,6 @@ internal fun isRoomNotifiableUnread(
     notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
 ): Boolean = isRoomNotifiableUnread(
     room = room,
-    disableAtAll = prefs.disableAtAll,
     notificationMode = notificationMode,
     notifyPriority = prefs.notifyPriority,
     includeMutedInUnread = prefs.includeMutedInUnread,
@@ -78,7 +75,6 @@ internal class RoomListNotificationTracker {
     private val dismissed = HashMap<String, RoomUnreadSignature>()
 
     private var cachedEntriesRef: List<RoomListEntry>? = null
-    private var cachedDisableAtAll: Boolean = false
     private var cachedNotificationMode: NotificationMode = NotificationMode.QQ_NATIVE
     private var cachedNotifyPriority: Int = 3
     private var cachedIncludeMutedInUnread: Boolean = false
@@ -86,23 +82,20 @@ internal class RoomListNotificationTracker {
 
     private fun candidatesFor(
         entries: List<RoomListEntry>,
-        disableAtAll: Boolean,
         notificationMode: NotificationMode,
         notifyPriority: Int,
         includeMutedInUnread: Boolean,
     ): List<NotifiableEntry> {
         val normPriority = notifyPriority.coerceIn(1, 5)
         if (cachedEntriesRef === entries &&
-            cachedDisableAtAll == disableAtAll &&
             cachedNotificationMode == notificationMode &&
             cachedNotifyPriority == normPriority &&
             cachedIncludeMutedInUnread == includeMutedInUnread
         ) {
             return cachedCandidates
         }
-        val fresh = collect(entries, disableAtAll, notificationMode, normPriority, includeMutedInUnread)
+        val fresh = collect(entries, notificationMode, normPriority, includeMutedInUnread)
         cachedEntriesRef = entries
-        cachedDisableAtAll = disableAtAll
         cachedNotificationMode = notificationMode
         cachedNotifyPriority = normPriority
         cachedIncludeMutedInUnread = includeMutedInUnread
@@ -119,7 +112,6 @@ internal class RoomListNotificationTracker {
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ): Boolean = observe(
         entries = entries,
-        disableAtAll = prefs.disableAtAll,
         visibleRange = visibleRange,
         searchActive = searchActive,
         notificationMode = notificationMode,
@@ -129,7 +121,6 @@ internal class RoomListNotificationTracker {
 
     fun observe(
         entries: List<RoomListEntry>,
-        disableAtAll: Boolean,
         visibleRange: IntRange,
         searchActive: Boolean,
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
@@ -137,7 +128,7 @@ internal class RoomListNotificationTracker {
         includeMutedInUnread: Boolean = false,
     ): Boolean {
         if (searchActive) return false
-        val candidates = candidatesFor(entries, disableAtAll, notificationMode, notifyPriority, includeMutedInUnread)
+        val candidates = candidatesFor(entries, notificationMode, notifyPriority, includeMutedInUnread)
         val byKey = if (dismissed.isNotEmpty() || pendingBelow.isNotEmpty()) {
             candidates.associateBy { it.key }
         } else {
@@ -204,7 +195,6 @@ internal class RoomListNotificationTracker {
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     ): RoomListNotificationBanner? = resolve(
         entries = entries,
-        disableAtAll = prefs.disableAtAll,
         visibleRange = visibleRange,
         searchActive = searchActive,
         notificationMode = notificationMode,
@@ -214,7 +204,6 @@ internal class RoomListNotificationTracker {
 
     fun resolve(
         entries: List<RoomListEntry>,
-        disableAtAll: Boolean,
         visibleRange: IntRange,
         searchActive: Boolean,
         notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
@@ -222,7 +211,7 @@ internal class RoomListNotificationTracker {
         includeMutedInUnread: Boolean = false,
     ): RoomListNotificationBanner? {
         if (searchActive || visibleRange.isEmpty() || entries.isEmpty()) return null
-        val candidates = candidatesFor(entries, disableAtAll, notificationMode, notifyPriority, includeMutedInUnread)
+        val candidates = candidatesFor(entries, notificationMode, notifyPriority, includeMutedInUnread)
         if (candidates.isEmpty()) return null
 
         var above: ArrayList<NotifiableEntry>? = null
@@ -297,7 +286,6 @@ internal class RoomListNotificationTracker {
 
     private fun collect(
         entries: List<RoomListEntry>,
-        disableAtAll: Boolean,
         notificationMode: NotificationMode,
         notifyPriority: Int,
         includeMutedInUnread: Boolean,
@@ -307,7 +295,7 @@ internal class RoomListNotificationTracker {
             when (val entry = entries[index]) {
                 is RoomListEntry.Conversation -> {
                     val room = entry.room
-                    if (isRoomNotifiableUnread(room, disableAtAll, notificationMode, notifyPriority, includeMutedInUnread)) {
+                    if (isRoomNotifiableUnread(room, notificationMode, notifyPriority, includeMutedInUnread)) {
                         result.add(
                             NotifiableEntry(
                                 key = entry.key,
@@ -329,7 +317,7 @@ internal class RoomListNotificationTracker {
                     var hasAll = false
                     for (rIdx in entry.rooms.indices) {
                         val r = entry.rooms[rIdx]
-                        if (isRoomNotifiableUnread(r, disableAtAll, notificationMode, notifyPriority, includeMutedInUnread)) {
+                        if (isRoomNotifiableUnread(r, notificationMode, notifyPriority, includeMutedInUnread)) {
                             matchedCount += 1
                             if (matchedCount == 1) singleMatched = r
                             unreadSum += r.unreadCount

@@ -144,24 +144,22 @@ data class Room(
     fun isNotifiableUnreadIn(
         mode: NotificationMode,
         notifyPriority: Int,
-        disableAtAll: Boolean,
         requireUnreadCount: Boolean = true,
     ): Boolean {
         if (isBlockedIn(mode)) return false
-        val mention = effectiveMention
-        val hasEffectiveMention = mention == MentionType.ME || (mention == MentionType.ALL && !disableAtAll)
+        // 未读与强提醒筛选器仅保留 @我 穿透免打扰，@全体成员 不再视为强提醒
+        val hasStrongMention = effectiveMention == MentionType.ME
         if (requireUnreadCount) {
             if (unreadCount <= 0) return false
-        } else if (unreadCount <= 0 && !hasEffectiveMention) {
+        } else if (unreadCount <= 0 && !hasStrongMention) {
             return false
         }
-        return if (!isMutedIn(mode, notifyPriority)) true else hasEffectiveMention
+        return if (!isMutedIn(mode, notifyPriority)) true else hasStrongMention
     }
 
     fun isCountedAsUnreadIn(
         mode: NotificationMode,
         notifyPriority: Int,
-        disableAtAll: Boolean,
         includeMutedInUnread: Boolean,
         requireUnreadCount: Boolean = true,
     ): Boolean {
@@ -169,7 +167,7 @@ data class Room(
         return if (includeMutedInUnread) {
             if (requireUnreadCount) unreadCount > 0 else (unreadCount > 0 || effectiveMention != MentionType.NONE)
         } else {
-            isNotifiableUnreadIn(mode, notifyPriority, disableAtAll, requireUnreadCount)
+            isNotifiableUnreadIn(mode, notifyPriority, requireUnreadCount)
         }
     }
 }

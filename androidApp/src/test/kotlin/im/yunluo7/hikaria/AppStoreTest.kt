@@ -1313,13 +1313,13 @@ class AppStoreTest {
         store.setNotificationMode(NotificationMode.QQ_NATIVE)
         store.selectFilter("未读")
 
-        // QQ 原生模式 + 默认不统计免打扰
-        assertEquals(6, store.totalUnreadCount()) // 2 + 1 + 3
-        assertEquals(3, store.notifyUnreadSessionCount())
-        assertEquals(listOf(-204L, -203L, -201L), store.filteredRooms().map { it.roomId })
-        assertEquals(-204L, store.firstFilteredRoomId())
+        // QQ 原生模式 + 默认不统计免打扰：排除 mutedAtAllGroup，仅保留 @我
+        store.setDisableAtAll(false)
+        assertEquals(3, store.totalUnreadCount()) // 2 + 1
+        assertEquals(2, store.notifyUnreadSessionCount())
+        assertEquals(listOf(-203L, -201L), store.filteredRooms().map { it.roomId })
+        assertEquals(-203L, store.firstFilteredRoomId())
 
-        // 屏蔽 @全体 后排除 mutedAtAllGroup
         store.setDisableAtAll(true)
         assertEquals(3, store.totalUnreadCount()) // 2 + 1
         assertEquals(2, store.notifyUnreadSessionCount())
@@ -1333,21 +1333,21 @@ class AppStoreTest {
         assertEquals(listOf(-202L, -204L, -203L, -201L), store.filteredRooms().map { it.roomId })
         assertEquals(-202L, store.firstFilteredRoomId())
 
-        // 优先级模式（阈值 3）
+        // 优先级模式（阈值 3）：排除 mutedAtAllGroup(p=2,@all)
         store.setNotificationMode(NotificationMode.PRIORITY)
         store.setNotifyPriority(3)
         store.setDisableAtAll(false)
         store.setIncludeMutedInUnread(false)
-        assertEquals(13, store.totalUnreadCount()) // 7 + 3 + 1 + 2
-        assertEquals(4, store.notifyUnreadSessionCount())
-        assertEquals(listOf(-205L, -204L, -203L, -201L), store.filteredRooms().map { it.roomId })
+        assertEquals(10, store.totalUnreadCount()) // 7 + 1 + 2
+        assertEquals(3, store.notifyUnreadSessionCount())
+        assertEquals(listOf(-205L, -203L, -201L), store.filteredRooms().map { it.roomId })
         assertEquals(-205L, store.firstFilteredRoomId())
 
-        // 阈值调到 5：仅保留带 @ 的会话
+        // 阈值调到 5：仅保留带 @我 的会话
         store.setNotifyPriority(5)
-        assertEquals(11, store.totalUnreadCount()) // 7 + 3 + 1
-        assertEquals(3, store.notifyUnreadSessionCount())
-        assertEquals(listOf(-205L, -204L, -203L), store.filteredRooms().map { it.roomId })
+        assertEquals(8, store.totalUnreadCount()) // 7 + 1
+        assertEquals(2, store.notifyUnreadSessionCount())
+        assertEquals(listOf(-205L, -203L), store.filteredRooms().map { it.roomId })
         assertEquals(-205L, store.firstFilteredRoomId())
 
         // 开启统计免打扰：包含所有会话

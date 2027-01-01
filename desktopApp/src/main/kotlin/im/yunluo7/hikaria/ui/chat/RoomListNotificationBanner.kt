@@ -174,7 +174,6 @@ class RoomListNotificationTracker {
                     if (!room.isCountedAsUnreadIn(
                             mode = notificationMode,
                             notifyPriority = prefs.notifyPriority,
-                            disableAtAll = prefs.disableAtAll,
                             includeMutedInUnread = prefs.includeMutedInUnread,
                             requireUnreadCount = true,
                         )
@@ -196,7 +195,6 @@ class RoomListNotificationTracker {
                         it.isCountedAsUnreadIn(
                             mode = notificationMode,
                             notifyPriority = prefs.notifyPriority,
-                            disableAtAll = prefs.disableAtAll,
                             includeMutedInUnread = prefs.includeMutedInUnread,
                             requireUnreadCount = true,
                         )

@@ -33,29 +33,28 @@ class UnreadCountPolicyTest {
             mention = MentionType.ME,
         )
 
-        // includeMutedInUnread = false（默认）：仅通知开启 + 免打扰 @我 / 未屏蔽 @全体
-        assertTrue(notifyUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false))
-        assertFalse(notifyRead.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false))
-        assertFalse(notifyMentionOnly.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false, requireUnreadCount = true))
-        assertTrue(notifyMentionOnly.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false, requireUnreadCount = false))
-        assertFalse(mutedUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false))
-        assertTrue(mutedAtMe.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false))
-        assertTrue(mutedAtAll.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false))
-        assertFalse(mutedAtAll.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, disableAtAll = true, includeMutedInUnread = false))
-        assertFalse(mutedAtMeZeroUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false, requireUnreadCount = true))
-        assertTrue(mutedAtMeZeroUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false, requireUnreadCount = false))
-        assertFalse(assistantUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false))
-        assertTrue(assistantAtMe.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false))
-        assertFalse(blockedUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false))
+        // includeMutedInUnread = false（默认）：仅通知开启 + 免打扰 @我（@全体成员 不穿透免打扰）
+        assertTrue(notifyUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false))
+        assertFalse(notifyRead.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false))
+        assertFalse(notifyMentionOnly.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false, requireUnreadCount = true))
+        assertTrue(notifyMentionOnly.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false, requireUnreadCount = false))
+        assertFalse(mutedUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false))
+        assertTrue(mutedAtMe.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false))
+        assertFalse(mutedAtAll.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false))
+        assertFalse(mutedAtMeZeroUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false, requireUnreadCount = true))
+        assertTrue(mutedAtMeZeroUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false, requireUnreadCount = false))
+        assertFalse(assistantUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false))
+        assertTrue(assistantAtMe.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false))
+        assertFalse(blockedUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false))
         // 私聊 effectiveMention 恒为 NONE，脏 mention 不绕过免打扰
-        assertFalse(privateMutedDirtyMention.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = false))
+        assertFalse(privateMutedDirtyMention.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = false))
 
         // includeMutedInUnread = true：含免打扰/群助手，仍排除屏蔽群
-        assertTrue(mutedUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, true, includeMutedInUnread = true))
-        assertTrue(mutedAtAll.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, true, includeMutedInUnread = true))
-        assertTrue(assistantUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, true, includeMutedInUnread = true))
-        assertTrue(privateMutedDirtyMention.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = true))
-        assertFalse(blockedUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, false, includeMutedInUnread = true))
+        assertTrue(mutedUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = true))
+        assertTrue(mutedAtAll.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = true))
+        assertTrue(assistantUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = true))
+        assertTrue(privateMutedDirtyMention.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = true))
+        assertFalse(blockedUnread.isCountedAsUnreadIn(NotificationMode.QQ_NATIVE, 3, includeMutedInUnread = true))
     }
 
     @Test
@@ -73,22 +72,22 @@ class UnreadCountPolicyTest {
             mention = MentionType.ME,
         )
 
-        // 阈值 3，includeMutedInUnread = false
-        assertFalse(lowPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, false, includeMutedInUnread = false))
-        assertTrue(highPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, false, includeMutedInUnread = false))
-        assertTrue(lowAtMe.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, false, includeMutedInUnread = false))
-        assertTrue(lowAtAll.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, false, includeMutedInUnread = false))
-        assertFalse(lowAtAll.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, disableAtAll = true, includeMutedInUnread = false))
-        assertFalse(lowPrivateDirtyMention.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, false, includeMutedInUnread = false))
+        // 阈值 3，includeMutedInUnread = false：低优先级仅 @我 穿透免打扰
+        assertFalse(lowPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, includeMutedInUnread = false))
+        assertTrue(highPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, includeMutedInUnread = false))
+        assertTrue(lowAtMe.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, includeMutedInUnread = false))
+        assertFalse(lowAtAll.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, includeMutedInUnread = false))
+        assertFalse(lowPrivateDirtyMention.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, includeMutedInUnread = false))
 
         // 阈值降到 2 后 lowPriority 变为通知开启
-        assertTrue(lowPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 2, false, includeMutedInUnread = false))
+        assertTrue(lowPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 2, includeMutedInUnread = false))
 
-        // includeMutedInUnread = true 时低优先级未读也计入
-        assertTrue(lowPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, true, includeMutedInUnread = true))
-        assertTrue(lowPrivateDirtyMention.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, true, includeMutedInUnread = true))
+        // includeMutedInUnread = true 时低优先级未读（含 @全体）也计入
+        assertTrue(lowPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, includeMutedInUnread = true))
+        assertTrue(lowAtAll.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, includeMutedInUnread = true))
+        assertTrue(lowPrivateDirtyMention.isCountedAsUnreadIn(NotificationMode.PRIORITY, 3, includeMutedInUnread = true))
         // 阈值钳位到 1..5
-        assertFalse(highPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 99, false, includeMutedInUnread = false))
-        assertTrue(lowPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 0, false, includeMutedInUnread = false))
+        assertFalse(highPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 99, includeMutedInUnread = false))
+        assertTrue(lowPriority.isCountedAsUnreadIn(NotificationMode.PRIORITY, 0, includeMutedInUnread = false))
     }
 }

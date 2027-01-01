@@ -41,7 +41,6 @@ fun filterAssistantRoomsForList(
     roomQuery: String,
     notificationMode: NotificationMode = NotificationMode.QQ_NATIVE,
     notifyPriority: Int = 3,
-    disableAtAll: Boolean = false,
     includeMutedInUnread: Boolean = false,
 ): List<Room> {
     if (assistantRooms.isEmpty() || roomQuery.isNotBlank() || (selectedFilter != "全部" && selectedFilter != "未读")) {
@@ -54,7 +53,6 @@ fun filterAssistantRoomsForList(
         if (!unreadOnly || room.isCountedAsUnreadIn(
                 mode = notificationMode,
                 notifyPriority = notifyPriority,
-                disableAtAll = disableAtAll,
                 includeMutedInUnread = includeMutedInUnread,
                 requireUnreadCount = false,
             )

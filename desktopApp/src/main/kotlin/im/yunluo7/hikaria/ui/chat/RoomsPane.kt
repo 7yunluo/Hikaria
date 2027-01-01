@@ -307,7 +307,6 @@ fun WindowScope.RoomsPane(
                 roomQuery = store.roomQuery,
                 notificationMode = store.effectiveNotificationMode,
                 notifyPriority = store.prefsState.notifyPriority,
-                disableAtAll = store.prefsState.disableAtAll,
                 includeMutedInUnread = store.prefsState.includeMutedInUnread,
             )
             buildRoomListEntries(filteredRooms, assistantRooms)

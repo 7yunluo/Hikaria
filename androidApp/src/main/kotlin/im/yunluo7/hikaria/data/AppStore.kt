@@ -564,7 +564,6 @@ class AppStore(
         val query: String,
         val mode: NotificationMode,
         val notifyPriority: Int,
-        val disableAtAll: Boolean,
         val includeMutedInUnread: Boolean,
         val result: List<Room>,
     )
@@ -577,7 +576,6 @@ class AppStore(
         val query: String,
         val mode: NotificationMode,
         val notifyPriority: Int,
-        val disableAtAll: Boolean,
         val includeMutedInUnread: Boolean,
         val result: Long?,
     )
@@ -592,7 +590,6 @@ class AppStore(
         val roomsRef: List<Room>,
         val mode: NotificationMode,
         val notifyPriority: Int,
-        val disableAtAll: Boolean,
         val includeMutedInUnread: Boolean,
         val count: Int,
     )
@@ -601,7 +598,6 @@ class AppStore(
         val roomsRef: List<Room>,
         val mode: NotificationMode,
         val threshold: Int,
-        val disableAtAll: Boolean,
         val includeMutedInUnread: Boolean,
         val count: Int,
     )
@@ -5452,7 +5448,6 @@ class AppStore(
         val rawQuery = roomQuery
         val mode = effectiveNotificationMode
         val threshold = prefsState.notifyPriority.coerceIn(1, 5)
-        val disableAtAll = prefsState.disableAtAll
         val includeMutedInUnread = prefsState.includeMutedInUnread
         val cached = filteredRoomsCache
         if (cached != null &&
@@ -5463,7 +5458,6 @@ class AppStore(
             cached.query == rawQuery &&
             cached.mode == mode &&
             cached.notifyPriority == threshold &&
-            cached.disableAtAll == disableAtAll &&
             cached.includeMutedInUnread == includeMutedInUnread
         ) {
             return cached.result
@@ -5489,7 +5483,6 @@ class AppStore(
                 curFilter == "未读" -> room.isCountedAsUnreadIn(
                     mode = mode,
                     notifyPriority = threshold,
-                    disableAtAll = disableAtAll,
                     includeMutedInUnread = includeMutedInUnread,
                     requireUnreadCount = false,
                 )
@@ -5519,7 +5512,6 @@ class AppStore(
             query = rawQuery,
             mode = mode,
             notifyPriority = threshold,
-            disableAtAll = disableAtAll,
             includeMutedInUnread = includeMutedInUnread,
             result = filtered,
         )
@@ -5534,7 +5526,6 @@ class AppStore(
         val rawQuery = roomQuery
         val mode = effectiveNotificationMode
         val threshold = prefsState.notifyPriority.coerceIn(1, 5)
-        val disableAtAll = prefsState.disableAtAll
         val includeMutedInUnread = prefsState.includeMutedInUnread
         val fullCached = filteredRoomsCache
         if (fullCached != null &&
@@ -5545,7 +5536,6 @@ class AppStore(
             fullCached.query == rawQuery &&
             fullCached.mode == mode &&
             fullCached.notifyPriority == threshold &&
-            fullCached.disableAtAll == disableAtAll &&
             fullCached.includeMutedInUnread == includeMutedInUnread
         ) {
             return fullCached.result.firstOrNull()?.roomId
@@ -5559,7 +5549,6 @@ class AppStore(
             cached.query == rawQuery &&
             cached.mode == mode &&
             cached.notifyPriority == threshold &&
-            cached.disableAtAll == disableAtAll &&
             cached.includeMutedInUnread == includeMutedInUnread
         ) {
             return cached.result
@@ -5585,7 +5574,6 @@ class AppStore(
                 curFilter == "未读" -> room.isCountedAsUnreadIn(
                     mode = mode,
                     notifyPriority = threshold,
-                    disableAtAll = disableAtAll,
                     includeMutedInUnread = includeMutedInUnread,
                     requireUnreadCount = false,
                 )
@@ -5620,7 +5608,6 @@ class AppStore(
             query = rawQuery,
             mode = mode,
             notifyPriority = threshold,
-            disableAtAll = disableAtAll,
             includeMutedInUnread = includeMutedInUnread,
             result = bestId,
         )
@@ -5652,14 +5639,12 @@ class AppStore(
         val curRooms = rooms
         val mode = effectiveNotificationMode
         val threshold = prefsState.notifyPriority.coerceIn(1, 5)
-        val disableAtAll = prefsState.disableAtAll
         val includeMutedInUnread = prefsState.includeMutedInUnread
         val cached = totalUnreadCountCache
         if (cached != null &&
             cached.roomsRef === curRooms &&
             cached.mode == mode &&
             cached.notifyPriority == threshold &&
-            cached.disableAtAll == disableAtAll &&
             cached.includeMutedInUnread == includeMutedInUnread
         ) {
             return cached.count
@@ -5669,7 +5654,6 @@ class AppStore(
             if (room.isCountedAsUnreadIn(
                     mode = mode,
                     notifyPriority = threshold,
-                    disableAtAll = disableAtAll,
                     includeMutedInUnread = includeMutedInUnread,
                     requireUnreadCount = true,
                 )
@@ -5681,7 +5665,6 @@ class AppStore(
             roomsRef = curRooms,
             mode = mode,
             notifyPriority = threshold,
-            disableAtAll = disableAtAll,
             includeMutedInUnread = includeMutedInUnread,
             count = sum,
         )
@@ -5693,14 +5676,12 @@ class AppStore(
         val curRooms = rooms
         val mode = effectiveNotificationMode
         val threshold = prefsState.notifyPriority.coerceIn(1, 5)
-        val disableAtAll = prefsState.disableAtAll
         val includeMutedInUnread = prefsState.includeMutedInUnread
         val cached = notifyUnreadSessionCache
         if (cached != null &&
             cached.roomsRef === curRooms &&
             cached.mode == mode &&
             cached.threshold == threshold &&
-            cached.disableAtAll == disableAtAll &&
             cached.includeMutedInUnread == includeMutedInUnread
         ) {
             return cached.count
@@ -5710,7 +5691,6 @@ class AppStore(
             if (room.isCountedAsUnreadIn(
                     mode = mode,
                     notifyPriority = threshold,
-                    disableAtAll = disableAtAll,
                     includeMutedInUnread = includeMutedInUnread,
                     requireUnreadCount = true,
                 )
@@ -5722,7 +5702,6 @@ class AppStore(
             roomsRef = curRooms,
             mode = mode,
             threshold = threshold,
-            disableAtAll = disableAtAll,
             includeMutedInUnread = includeMutedInUnread,
             count = count,
         )

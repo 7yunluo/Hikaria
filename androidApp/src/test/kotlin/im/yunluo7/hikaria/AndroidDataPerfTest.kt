@@ -93,7 +93,6 @@ class AndroidDataPerfTest {
             if (room.isCountedAsUnreadIn(
                     mode = store.effectiveNotificationMode,
                     notifyPriority = store.prefsState.notifyPriority,
-                    disableAtAll = store.prefsState.disableAtAll,
                     includeMutedInUnread = store.prefsState.includeMutedInUnread,
                     requireUnreadCount = true,
                 )

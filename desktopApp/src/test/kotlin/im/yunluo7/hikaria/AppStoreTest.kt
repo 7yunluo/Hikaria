@@ -1394,11 +1394,11 @@ class AppStoreTest {
         store.setNotificationMode(NotificationMode.QQ_NATIVE)
         store.selectFilter("未读")
 
-        // QQ 原生模式 + 默认不统计免打扰：排除 mutedGroup/assistantMuted/blockedGroup，保留 @我 与 @全体
-        assertEquals(6, store.totalUnreadCount()) // 2 + 1 + 3
-        assertEquals(listOf(-101L, -103L, -104L), store.filteredRooms().map { it.roomId })
+        // QQ 原生模式 + 默认不统计免打扰：排除 mutedGroup/mutedAtAllGroup/assistantMuted/blockedGroup，仅保留 @我
+        store.setDisableAtAll(false)
+        assertEquals(3, store.totalUnreadCount()) // 2 + 1
+        assertEquals(listOf(-101L, -103L), store.filteredRooms().map { it.roomId })
 
-        // 屏蔽 @全体 后排除 mutedAtAllGroup，缓存应立即失效
         store.setDisableAtAll(true)
         assertEquals(3, store.totalUnreadCount()) // 2 + 1
         assertEquals(listOf(-101L, -103L), store.filteredRooms().map { it.roomId })
@@ -1413,14 +1413,14 @@ class AppStoreTest {
         store.setNotifyPriority(3)
         store.setDisableAtAll(false)
         store.setIncludeMutedInUnread(false)
-        // notifyGroup(p=4) + blockedGroup(p=4) + mutedAtMeGroup(p=2,@me) + mutedAtAllGroup(p=2,@all)
-        assertEquals(13, store.totalUnreadCount()) // 2 + 7 + 1 + 3
-        assertEquals(listOf(-101L, -103L, -104L, -105L), store.filteredRooms().map { it.roomId })
+        // notifyGroup(p=4) + blockedGroup(p=4) + mutedAtMeGroup(p=2,@me)；排除 mutedAtAllGroup(p=2,@all)
+        assertEquals(10, store.totalUnreadCount()) // 2 + 7 + 1
+        assertEquals(listOf(-101L, -103L, -105L), store.filteredRooms().map { it.roomId })
 
         // 阈值提高到 5 后普通 p=4 会话也算免打扰
         store.setNotifyPriority(5)
-        assertEquals(11, store.totalUnreadCount()) // 7(blockedGroup has @me) + 1 + 3
-        assertEquals(listOf(-103L, -104L, -105L), store.filteredRooms().map { it.roomId })
+        assertEquals(8, store.totalUnreadCount()) // 7(blockedGroup has @me) + 1
+        assertEquals(listOf(-103L, -105L), store.filteredRooms().map { it.roomId })
 
         // 开启统计免打扰后包含所有低优先级会话
         store.setIncludeMutedInUnread(true)

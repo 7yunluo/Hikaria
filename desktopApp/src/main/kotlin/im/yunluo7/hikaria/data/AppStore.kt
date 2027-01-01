@@ -336,7 +336,6 @@ class AppStore(
         val query: String,
         val mode: NotificationMode,
         val notifyPriority: Int,
-        val disableAtAll: Boolean,
         val includeMutedInUnread: Boolean,
         val result: List<Room>,
     )
@@ -351,7 +350,6 @@ class AppStore(
         val roomsRef: List<Room>,
         val mode: NotificationMode,
         val notifyPriority: Int,
-        val disableAtAll: Boolean,
         val includeMutedInUnread: Boolean,
         val count: Int,
     )
@@ -4628,7 +4626,6 @@ class AppStore(
         val q = roomQuery.trim().lowercase()
         val mode = effectiveNotificationMode
         val threshold = prefsState.notifyPriority.coerceIn(1, 5)
-        val disableAtAll = prefsState.disableAtAll
         val includeMutedInUnread = prefsState.includeMutedInUnread
         val currentContacts = if (q.isNotEmpty()) contacts else null
         val cached = filteredRoomsCache
@@ -4639,7 +4636,6 @@ class AppStore(
             cached.query == q &&
             cached.mode == mode &&
             cached.notifyPriority == threshold &&
-            cached.disableAtAll == disableAtAll &&
             cached.includeMutedInUnread == includeMutedInUnread &&
             (q.isEmpty() || cached.contactsRef === currentContacts)
         ) {
@@ -4665,7 +4661,6 @@ class AppStore(
                 filter == "未读" -> room.isCountedAsUnreadIn(
                     mode = mode,
                     notifyPriority = threshold,
-                    disableAtAll = disableAtAll,
                     includeMutedInUnread = includeMutedInUnread,
                     requireUnreadCount = false,
                 )
@@ -4699,7 +4694,6 @@ class AppStore(
             query = q,
             mode = mode,
             notifyPriority = threshold,
-            disableAtAll = disableAtAll,
             includeMutedInUnread = includeMutedInUnread,
             result = filtered,
         )
@@ -4733,14 +4727,12 @@ class AppStore(
         val currentRooms = rooms
         val mode = effectiveNotificationMode
         val threshold = prefsState.notifyPriority.coerceIn(1, 5)
-        val disableAtAll = prefsState.disableAtAll
         val includeMutedInUnread = prefsState.includeMutedInUnread
         val cached = totalUnreadCache
         if (cached != null &&
             cached.roomsRef === currentRooms &&
             cached.mode == mode &&
             cached.notifyPriority == threshold &&
-            cached.disableAtAll == disableAtAll &&
             cached.includeMutedInUnread == includeMutedInUnread
         ) {
             return cached.count
@@ -4750,7 +4742,6 @@ class AppStore(
             if (room.isCountedAsUnreadIn(
                     mode = mode,
                     notifyPriority = threshold,
-                    disableAtAll = disableAtAll,
                     includeMutedInUnread = includeMutedInUnread,
                     requireUnreadCount = true,
                 )
@@ -4762,7 +4753,6 @@ class AppStore(
             roomsRef = currentRooms,
             mode = mode,
             notifyPriority = threshold,
-            disableAtAll = disableAtAll,
             includeMutedInUnread = includeMutedInUnread,
             count = total,
         )

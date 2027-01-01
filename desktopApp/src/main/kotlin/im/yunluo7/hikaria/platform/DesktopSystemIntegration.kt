@@ -130,7 +130,6 @@ object DesktopNotificationPolicy {
     ): Boolean = room.isNotifiableUnreadIn(
         mode = notificationMode,
         notifyPriority = prefs.notifyPriority,
-        disableAtAll = prefs.disableAtAll,
         requireUnreadCount = true,
     )
 }

@@ -143,8 +143,8 @@ class DesktopTrayTest {
         assertEquals("短消息", snapshot.unreadRooms[2].previewText)
         assertTrue(snapshot.titleBarHidden)
 
-        // When disableAtAll = false, muted/assistant rooms with @all are included in tray
-        val atAllIncluded = DesktopTrayMenuBuilder.buildSnapshot(
+        // 即使 disableAtAll = false，免打扰群的 @全体成员 也不再纳入托盘强提醒筛选
+        val withAtAllEnabled = DesktopTrayMenuBuilder.buildSnapshot(
             accountNick = "北原七七",
             accountUin = 762300446L,
             rooms = rooms,
@@ -152,8 +152,8 @@ class DesktopTrayTest {
             isBridgeConnected = true,
             onlineStatus = QqOnlineStatus.AWAY,
         )
-        assertEquals(11, atAllIncluded.totalUnread)
-        assertEquals(listOf(-1007L, -1006L, -1002L, -1001L), atAllIncluded.unreadRooms.map { it.roomId })
+        assertEquals(8, withAtAllEnabled.totalUnread)
+        assertEquals(listOf(-1007L, -1002L, -1001L), withAtAllEnabled.unreadRooms.map { it.roomId })
 
         // includeMutedInUnread only affects in-app stats; tray must stay notification-only
         val withIncludeMuted = DesktopTrayMenuBuilder.buildSnapshot(

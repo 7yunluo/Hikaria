@@ -130,8 +130,10 @@ class RoomListNotificationBannerTest {
         val mutedAtAll = listOf(
             conv(room(-1, unread = 3, utime = 1, mode = RoomNotifyMode.RECEIVE_NO_NOTIFY, mention = MentionType.ALL)),
         ) + filler
+        // @全体成员 不再穿透免打扰，无论 disableAtAll 取值如何均不触发胶囊
         assertNull(tracker.resolve(mutedAtAll, prefs.copy(disableAtAll = true), 1..4, false))
-        assertNotNull(tracker.resolve(mutedAtAll, prefs.copy(disableAtAll = false), 1..4, false))
+        assertNull(tracker.resolve(mutedAtAll, prefs.copy(disableAtAll = false), 1..4, false))
+        assertNotNull(tracker.resolve(mutedAtAll, prefs.copy(includeMutedInUnread = true), 1..4, false))
     }
 
     @Test
@@ -155,8 +157,9 @@ class RoomListNotificationBannerTest {
 
         assertNull(tracker.resolve(lowPriority, priorityPrefs, 1..4, false, NotificationMode.PRIORITY))
         assertTrue(tracker.resolve(lowAtMe, priorityPrefs, 1..4, false, NotificationMode.PRIORITY)!!.hasMentionMe)
-        assertNotNull(tracker.resolve(lowAtAll, priorityPrefs, 1..4, false, NotificationMode.PRIORITY))
+        assertNull(tracker.resolve(lowAtAll, priorityPrefs.copy(disableAtAll = false), 1..4, false, NotificationMode.PRIORITY))
         assertNull(tracker.resolve(lowAtAll, priorityPrefs.copy(disableAtAll = true), 1..4, false, NotificationMode.PRIORITY))
+        assertNotNull(tracker.resolve(lowAtAll, priorityPrefs.copy(includeMutedInUnread = true), 1..4, false, NotificationMode.PRIORITY))
         assertNotNull(tracker.resolve(lowPriority, priorityPrefs.copy(includeMutedInUnread = true), 1..4, false, NotificationMode.PRIORITY))
         assertNotNull(tracker.resolve(lowPriority, priorityPrefs.copy(notifyPriority = 2), 1..4, false, NotificationMode.PRIORITY))
     }
