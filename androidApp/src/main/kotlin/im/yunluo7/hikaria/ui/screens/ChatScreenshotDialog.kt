@@ -537,6 +537,7 @@ fun ChatScreenshotDialog(
                                         showSelfAvatar = showSelfAvatarInChat && msg.isSelf,
                                         showSelfAvatarImage = showSelfAvatarInChat && msg.isSelf && !grouping.sameSenderAsNext,
                                         antiRecallEnabled = antiRecallEnabled,
+                                        showRawMarkdown = store.isMessageShowingRawMarkdown(msg.roomId, msg.id),
                                         selfUin = model.effectiveSelfUin,
                                         selfNick = model.effectiveSelfNick,
                                         isHighlighted = false,

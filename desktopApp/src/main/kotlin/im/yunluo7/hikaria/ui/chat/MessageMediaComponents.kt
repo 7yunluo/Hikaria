@@ -140,6 +140,7 @@ import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.ImageVisualKind
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -666,6 +667,7 @@ internal fun classifyMessageVisualMode(
     hasCard: Boolean,
     standaloneFace: StandaloneFaceContent?,
     displayBody: String = MessageFormatter.stripForwardMarkers(RecallInfoFormatter.sanitizePreservedBody(message)),
+    useMarkdown: Boolean = message.isMarkdown,
     isEffectiveStickerFn: (Int, MessageFile) -> Boolean = { _, f ->
         MessageVisualClassifier.isEffectiveSticker(f, MediaCacheKey.forMessageFile(message.roomId, message.id, f))
     },
@@ -673,7 +675,7 @@ internal fun classifyMessageVisualMode(
     if (message.deleted && !RecallInfoFormatter.hasPreservedContent(message)) {
         return MessageVisualMode.STANDARD_BUBBLE
     }
-    val hasSpecialBubbleContent = hasCard || message.buttonRows.isNotEmpty() || message.isMarkdown
+    val hasSpecialBubbleContent = hasCard || message.buttonRows.isNotEmpty() || useMarkdown
     val allImages = message.files.isNotEmpty() && message.files.all { it.isImage }
     val allVideos = message.files.isNotEmpty() && message.files.all { it.isVideo }
     val allEffectiveStickers = allImages && message.files.indices.all { idx ->
@@ -979,6 +981,7 @@ fun DesktopMessageRow(
     stableKey: String = message.id,
     transitionController: MessageEnterTransitionController? = null,
     rowPrefs: DesktopChatRowRenderPrefs? = null,
+    showRawMarkdown: Boolean = false,
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current
@@ -1108,8 +1111,42 @@ fun DesktopMessageRow(
         message.replyTo?.let { ReplyPreviewFormatter.enrich(it, originalReplyMessage) }
     }
     val animatedEmojiEnabled = LocalAnimatedEmojiEnabled.current
-    val standaloneFace = remember(displayBody, message.files.size, forwardCard, message.isMarkdown, animatedEmojiEnabled) {
-        if (!message.isMarkdown && message.files.isEmpty() && forwardCard == null) {
+    val effectiveTextBody = remember(
+        message.id,
+        message.hikariaMarkdown,
+        message.system,
+        message.deleted,
+        displayBody,
+        showAsRecalledBubble,
+    ) {
+        MessageMarkdownParser.resolveEffectiveMarkdownBody(
+            message = message,
+            displayBody = displayBody,
+            antiRecallEnabled = showAsRecalledBubble,
+        )
+    }
+    val isMarkdownCandidate = remember(
+        message.id,
+        message.isMarkdown,
+        message.hikariaMarkdown,
+        message.system,
+        message.deleted,
+        message.code,
+        message.files,
+        displayBody,
+        richCard,
+        showAsRecalledBubble,
+    ) {
+        MessageMarkdownParser.canRenderMessageAsMarkdown(
+            message = message,
+            displayBody = displayBody,
+            richCard = richCard,
+            antiRecallEnabled = showAsRecalledBubble,
+        )
+    }
+    val useMarkdown = isMarkdownCandidate && effectiveRowPrefs.markdownEnabled && !showRawMarkdown
+    val standaloneFace = remember(displayBody, message.files.size, forwardCard, useMarkdown, animatedEmojiEnabled) {
+        if (!useMarkdown && message.files.isEmpty() && forwardCard == null) {
             MessageFormatter.parseStandaloneFaceContent(
                 displayBody,
                 allowUnicodeEmoji = animatedEmojiEnabled,
@@ -1123,6 +1160,7 @@ fun DesktopMessageRow(
         hasCard = forwardCard != null || richCard != null,
         standaloneFace = standaloneFace,
         displayBody = displayBody,
+        useMarkdown = useMarkdown,
         isEffectiveStickerFn = mediaVisualState::isEffectiveSticker,
     )
 
@@ -1205,7 +1243,6 @@ fun DesktopMessageRow(
     val showRightAvatar = message.isSelf && showSelfAvatarInChat
     val showRightAvatarImage = showRightAvatar && !grouping.isBottomNear
     val showSenderHeader = isGroup && !message.isSelf && !grouping.isTopNear
-    val useMarkdown = message.isMarkdown && effectiveRowPrefs.markdownEnabled
     val senderHeader = if (showSenderHeader) {
         BubbleSenderHeader(
             name = resolvedSenderName,
@@ -1219,7 +1256,7 @@ fun DesktopMessageRow(
 
     val coordsHolder = remember(message.id) { RowLayoutCoordsHolder() }
     val needsTextSelection = !selectionMode &&
-        displayBody.isNotBlank() &&
+        effectiveTextBody.isNotBlank() &&
         (visualMode == MessageVisualMode.STANDARD_BUBBLE || visualMode == MessageVisualMode.MEDIA_WITH_CAPTION)
     val textSelectionState = if (needsTextSelection) {
         remember(message.id, visualMode, useMarkdown) { SelectionState() }
@@ -1678,7 +1715,9 @@ fun DesktopMessageRow(
                     senderHeader = senderHeader,
                     forwardCard = forwardCard,
                     richCard = richCard,
-                    displayBody = displayBody,
+                    displayBody = effectiveTextBody,
+                    rawContentBody = displayBody,
+                    useMarkdown = useMarkdown,
                     resolvedReplyTo = resolvedReplyTo,
                     standaloneFace = standaloneFace,
                     isHighlighted = highlighted,
@@ -1966,6 +2005,8 @@ private fun DesktopMessageVisualContent(
     forwardCard: ForwardCardInfo?,
     richCard: RichCardInfo?,
     displayBody: String,
+    rawContentBody: String = displayBody,
+    useMarkdown: Boolean,
     resolvedReplyTo: ReplyPreview?,
     standaloneFace: StandaloneFaceContent?,
     isHighlighted: Boolean,
@@ -2714,10 +2755,10 @@ private fun DesktopMessageVisualContent(
 
         MessageVisualMode.STANDARD_BUBBLE -> {
             val isRedundantVideoCaption = message.files.any { it.isVideo } &&
-                OutgoingMediaPolicy.isRedundantVideoFileNameContent(displayBody, message.files)
+                OutgoingMediaPolicy.isRedundantVideoFileNameContent(rawContentBody, message.files)
             val showTextBody = displayBody.isNotBlank() &&
                 !isRedundantVideoCaption &&
-                (richCard == null || !MessageFormatter.isRedundantCardContent(displayBody, richCard, message.code))
+                (richCard == null || !MessageFormatter.isRedundantCardContent(rawContentBody, richCard, message.code))
             val indexedVisibleFiles = remember(message.files, richCard) {
                 if (message.files.isEmpty()) {
                     emptyList()
@@ -2734,7 +2775,6 @@ private fun DesktopMessageVisualContent(
                 }
             }
             val hasVisibleButtons = message.buttonRows.isNotEmpty() && !message.deleted
-            val useMarkdown = message.isMarkdown && rowPrefs.markdownEnabled
             val useInlineTimestamp = showTextBody && !useMarkdown && !hasVisibleButtons
             val isPureVoiceMessage = !showTextBody &&
                 indexedVisibleFiles.size == 1 &&
@@ -2988,17 +3028,37 @@ private fun DesktopMessageVisualContent(
                     attachmentsSlot?.invoke()
 
                     if (showTextBody) {
-                        CompositionLocalProvider(LocalTextSelectionColors provides bubbleSelectionColors) {
-                            MarkdownMessageContent(
-                                content = displayBody,
+                        if (useMarkdown) {
+                            CompositionLocalProvider(LocalTextSelectionColors provides bubbleSelectionColors) {
+                                MarkdownMessageContent(
+                                    content = displayBody,
+                                    textColor = fsBodyColor,
+                                    selfUin = selfUin,
+                                    roomId = message.roomId,
+                                    onOpenUserProfile = onOpenUserProfile,
+                                    selectable = !selectionMode,
+                                    selectionState = textSelectionState,
+                                    onSelectionContainerPositioned = onSelectionContainerPositioned,
+                                    onLinkClick = { url -> if (selectionMode) onToggleSelect() else onHandleActionUrl(url) },
+                                    onImageClick = { url, _ ->
+                                        if (selectionMode) onToggleSelect() else onOpenImageUrls(listOf(url), 0)
+                                    },
+                                )
+                            }
+                        } else {
+                            DesktopRichMessageText(
+                                displayBody = displayBody,
                                 textColor = fsBodyColor,
-                                selectable = !selectionMode,
+                                linkColor = linkColor,
+                                selectionColors = bubbleSelectionColors,
                                 selectionState = textSelectionState,
                                 onSelectionContainerPositioned = onSelectionContainerPositioned,
-                                onLinkClick = { url -> if (selectionMode) onToggleSelect() else onHandleActionUrl(url) },
-                                onImageClick = { url, _ ->
-                                    if (selectionMode) onToggleSelect() else onOpenImageUrls(listOf(url), 0)
-                                },
+                                selfUin = selfUin,
+                                roomId = message.roomId,
+                                selectionMode = selectionMode,
+                                onToggleSelect = onToggleSelect,
+                                onOpenLink = onHandleActionUrl,
+                                onOpenUserProfile = onOpenUserProfile,
                             )
                         }
                     }
@@ -3108,6 +3168,10 @@ private fun DesktopMessageVisualContent(
                                         MarkdownMessageContent(
                                             content = displayBody,
                                             textColor = bubbleFg,
+                                            linkColor = linkColor,
+                                            selfUin = selfUin,
+                                            roomId = message.roomId,
+                                            onOpenUserProfile = onOpenUserProfile,
                                             selectable = !selectionMode,
                                             selectionState = textSelectionState,
                                             onSelectionContainerPositioned = onSelectionContainerPositioned,

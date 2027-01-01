@@ -252,6 +252,8 @@ object MessageTextPostProcessor {
             is MarkdownInline.Code,
             is MarkdownInline.Image,
             is MarkdownInline.InlineMath,
+            is MarkdownInline.Mention,
+            is MarkdownInline.Face,
             -> inline
         }
     }

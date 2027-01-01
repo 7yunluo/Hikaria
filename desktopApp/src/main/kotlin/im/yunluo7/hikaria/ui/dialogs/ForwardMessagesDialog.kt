@@ -128,6 +128,7 @@ fun ForwardMessagesDialog(
     var errorMsg by remember(currentCard) { mutableStateOf<String?>(null) }
     var messages by remember(currentCard) { mutableStateOf<List<Message>>(emptyList()) }
     var menuAnchor by remember(currentCard) { mutableStateOf<DesktopMessageMenuAnchor?>(null) }
+    var rawMarkdownMessageIds by remember(currentCard) { mutableStateOf<Set<String>>(emptySet()) }
     var viewingCardSource by remember { mutableStateOf<String?>(null) }
     var pendingSaveStickerTarget by remember { mutableStateOf<Triple<String, String?, File?>?>(null) }
     var preferPrependOnSave by remember { mutableStateOf(true) }
@@ -272,6 +273,16 @@ fun ForwardMessagesDialog(
                     if (DesktopPlatform.copyTextToClipboard(text)) {
                         store.emitLocalToast("已复制选中文本")
                     }
+                },
+                markdownEnabled = store.prefsState.markdownEnabled,
+                isShowingRawMarkdown = { msg -> msg.id in rawMarkdownMessageIds },
+                onToggleRawMarkdown = { msg ->
+                    rawMarkdownMessageIds = if (msg.id in rawMarkdownMessageIds) {
+                        rawMarkdownMessageIds - msg.id
+                    } else {
+                        rawMarkdownMessageIds + msg.id
+                    }
+                    menuAnchor = null
                 },
                 onCopyImage = { msg ->
                     menuAnchor = null
@@ -617,6 +628,7 @@ fun ForwardMessagesDialog(
                                 DesktopMessageRow(
                                     store = store,
                                     message = msg,
+                                    showRawMarkdown = msg.id in rawMarkdownMessageIds,
                                     originalReplyMessage = msg.replyTo?.messageId?.takeIf { it.isNotBlank() }?.let { messagesById[it] },
                                     prevMessage = prev,
                                     nextMessage = next,

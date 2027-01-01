@@ -4,6 +4,8 @@
 package im.yunluo7.hikaria.protocol
 
 import androidx.compose.runtime.Immutable
+import im.yunluo7.hikaria.model.Message
+import im.yunluo7.hikaria.model.RichCardInfo
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
@@ -115,6 +117,18 @@ sealed interface MarkdownInline {
         val nodes: List<MarkdownTexNode>,
         val rawExpression: String,
     ) : MarkdownInline
+
+    @Immutable
+    data class Mention(
+        val qq: Long,
+        val display: String,
+    ) : MarkdownInline
+
+    @Immutable
+    data class Face(
+        val id: Int,
+        val label: String,
+    ) : MarkdownInline
 }
 
 @Immutable
@@ -137,9 +151,19 @@ sealed interface MarkdownTexNode {
 object MessageMarkdownParser {
 
     private const val MAX_CACHEABLE_SOURCE_LEN = 8192
+    const val HIKARIA_MIRAI_PROTOCOL_VERSION = 1
+    const val HIKARIA_MIRAI_MAX_MARKDOWN_CHARS = 8000
+    const val HIKARIA_MIRAI_MAX_JSON_BYTES = 12288
+
+    @Immutable
+    data class OutgoingHikariaMarkdownPayload(
+        val fallbackContent: String,
+        val hikariaMarkdown: String,
+    )
 
     private val parseCache = BoundedLruCache<String, List<MarkdownBlock>>(512)
     private val plainTextCache = BoundedLruCache<String, String>(512)
+    private val markdownDetectCache = BoundedLruCache<String, Boolean>(1024)
 
     private val ALLOWED_LINK_SCHEMES = hashSetOf("http", "https", "mqqapi", "qqapi", "icalingua", "hikaria")
     private val ALLOWED_IMAGE_SCHEMES = hashSetOf("http", "https")
@@ -153,6 +177,13 @@ object MessageMarkdownParser {
     private val TEX_COLOR_CMD_REGEX = Regex("""\\(colorbox|textcolor)\b\s*""")
     private val TEX_COMMAND_REGEX = Regex("""\\([a-zA-Z]+|[^a-zA-Z\s])""")
     private val TEX_BEGIN_END_REGEX = Regex("""\\(begin|end)\s*\{([^}]*)\}""")
+    private val ICA_AT_REGEX = Regex("""<IcaAt\s+qq=["']?(\d+|all)["']?>([^<]*)</IcaAt>""", RegexOption.IGNORE_CASE)
+    private val LEGACY_AT_REGEX = Regex("""<IcalinguaAt\s+qq=["']?(\d+|all)["']?>([\s\S]*?)</IcalinguaAt>""", RegexOption.IGNORE_CASE)
+    private val FACE_REGEX = Regex("""\[Face:\s*(\d+)]""")
+    private val QLOTTIE_REGEX = Regex("""\[QLottie:\s*\d+\s*,\s*(\d+)(?:\s*,\s*\d+)?]""")
+    private val BARE_URL_REGEX = Regex("""https?://[^\s<>"'\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+""", RegexOption.IGNORE_CASE)
+    private val ASCII_DUNDER_IDENTIFIER_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9]*$""")
+    private const val EMOTICON_ADJACENT_CHARS = "=^<>~"
 
     private val INLINE_FORMATS = listOf(
         FormatDelimiter("***") { children -> MarkdownInline.BoldItalic(children) },
@@ -319,6 +350,529 @@ object MessageMarkdownParser {
         return parseUncached(source)
     }
 
+    /**
+     * Conservatively detects whether a normal chat message contains intentional Markdown
+     * or LaTeX formatting while avoiding common chat false positives (dates, currency,
+     * emoticons, snake_case / dunder identifiers, multiplication, bare URLs, QQ faces/mentions).
+     */
+    fun hasMarkdownSyntax(source: String): Boolean {
+        if (source.length < 2) return false
+        if (!hasPotentialMarkdownTrigger(source)) return false
+        if (source.length <= MAX_CACHEABLE_SOURCE_LEN) {
+            return markdownDetectCache.getOrPut(source) { hasMarkdownSyntaxUncached(source) }
+        }
+        return hasMarkdownSyntaxUncached(source)
+    }
+
+    fun resolveEffectiveMarkdownBody(
+        message: Message,
+        displayBody: String,
+        antiRecallEnabled: Boolean = false,
+    ): String {
+        if (message.system) return displayBody
+        if (message.deleted && !(antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message))) {
+            return displayBody
+        }
+        return message.hikariaMarkdown?.takeIf { it.isNotBlank() } ?: displayBody
+    }
+
+    fun isMarkdownRenderable(
+        explicitMarkdown: Boolean,
+        displayBody: String,
+        hikariaMarkdown: String? = null,
+    ): Boolean = !hikariaMarkdown.isNullOrBlank() ||
+        (displayBody.isNotBlank() && (explicitMarkdown || hasMarkdownSyntax(displayBody)))
+
+    fun canRenderMessageAsMarkdown(
+        message: Message,
+        displayBody: String,
+        richCard: RichCardInfo? = null,
+        antiRecallEnabled: Boolean = false,
+    ): Boolean {
+        if (message.system) return false
+        if (message.deleted && !(antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message))) {
+            return false
+        }
+        val effectiveBody = resolveEffectiveMarkdownBody(message, displayBody, antiRecallEnabled)
+        if (effectiveBody.isBlank()) return false
+        if (message.files.any { it.isVideo } &&
+            OutgoingMediaPolicy.isRedundantVideoFileNameContent(displayBody, message.files)
+        ) {
+            return false
+        }
+        if (richCard != null && MessageFormatter.isRedundantCardContent(displayBody, richCard, message.code)) {
+            return false
+        }
+        return isMarkdownRenderable(
+            explicitMarkdown = message.isMarkdown,
+            displayBody = effectiveBody,
+            hikariaMarkdown = message.hikariaMarkdown,
+        )
+    }
+
+    fun canRenderMessageAsMarkdown(
+        message: Message,
+        antiRecallEnabled: Boolean = false,
+    ): Boolean {
+        if (message.system) return false
+        if (message.deleted && !(antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message))) {
+            return false
+        }
+        val sanitized = RecallInfoFormatter.sanitizePreservedBody(message)
+        if (sanitized.isBlank() && message.hikariaMarkdown.isNullOrBlank()) return false
+        val forwardCard = MessageFormatter.parseForwardCard(sanitized, message.code)
+        val richCard = if (forwardCard == null) MessageFormatter.parseRichCard(sanitized, message.code) else null
+        val displayBody = if (forwardCard != null) MessageFormatter.stripForwardMarkers(sanitized) else sanitized
+        return canRenderMessageAsMarkdown(
+            message = message,
+            displayBody = displayBody,
+            richCard = richCard,
+            antiRecallEnabled = antiRecallEnabled,
+        )
+    }
+
+    /**
+     * Converts Markdown source into a clean plain-text fallback for official QQ and legacy clients:
+     * strips Markdown syntax markers while preserving clickable http(s) URLs, @mention display texts,
+     * and `[Face: N]` tokens so the Bridge adapter still emits real QQ mentions and faces.
+     */
+    fun toFallbackPlainText(source: String): String {
+        if (source.isEmpty()) return ""
+        val blocks = parse(source)
+        if (blocks.isEmpty()) return source.trim()
+        return blocksToFallbackText(blocks).trim()
+    }
+
+    /**
+     * Prepares an outgoing Hikaria private protocol payload (`mirai.hikaria`) when the connected
+     * Bridge supports OICQ `mirai` sideband segments and [rawContent] contains Markdown syntax.
+     * Returns `null` when private protocol should not be used (unsupported Bridge, non-Markdown text,
+     * inline mid-text media offsets, oversized payload, or identical fallback).
+     */
+    fun buildOutgoingHikariaMarkdown(
+        rawContent: String,
+        supportsPrivateProtocol: Boolean,
+        hasInlineMidTextMedia: Boolean = false,
+    ): OutgoingHikariaMarkdownPayload? {
+        if (!supportsPrivateProtocol || hasInlineMidTextMedia) return null
+        if (rawContent.isBlank() || rawContent.length > HIKARIA_MIRAI_MAX_MARKDOWN_CHARS) return null
+        if (!hasMarkdownSyntax(rawContent)) return null
+        val wireJson = JSONObject()
+            .put(
+                "hikaria",
+                JSONObject()
+                    .put("v", HIKARIA_MIRAI_PROTOCOL_VERSION)
+                    .put("markdown", rawContent),
+            )
+            .toString()
+        if (wireJson.toByteArray(Charsets.UTF_8).size > HIKARIA_MIRAI_MAX_JSON_BYTES) return null
+        val fallback = toFallbackPlainText(rawContent)
+        if (fallback.isBlank() || fallback == rawContent.trim()) return null
+        return OutgoingHikariaMarkdownPayload(
+            fallbackContent = fallback,
+            hikariaMarkdown = rawContent,
+        )
+    }
+
+    private fun blocksToFallbackText(blocks: List<MarkdownBlock>): String {
+        val parts = mutableListOf<String>()
+        for (block in blocks) {
+            when (block) {
+                is MarkdownBlock.Heading -> {
+                    val text = inlinesToFallbackText(block.inlines).trim()
+                    if (text.isNotEmpty()) parts.add(text)
+                }
+                is MarkdownBlock.Paragraph -> {
+                    val text = block.lines.joinToString("\n") { inlinesToFallbackText(it) }
+                    if (text.isNotBlank()) parts.add(text)
+                }
+                is MarkdownBlock.BlockQuote -> {
+                    val quoted = blocksToFallbackText(block.blocks)
+                    if (quoted.isNotEmpty()) parts.add(quoted)
+                }
+                is MarkdownBlock.BulletList -> {
+                    val itemsText = listToFallbackText(block)
+                    if (itemsText.isNotEmpty()) parts.add(itemsText)
+                }
+                is MarkdownBlock.CodeBlock -> {
+                    if (block.code.isNotEmpty()) parts.add(block.code)
+                }
+                is MarkdownBlock.HorizontalRule -> Unit
+                is MarkdownBlock.Spacer -> Unit
+                is MarkdownBlock.DisplayMath -> {
+                    val mathText = texNodesToPlainText(block.nodes).trim()
+                    if (mathText.isNotEmpty()) parts.add(mathText)
+                }
+                is MarkdownBlock.Table -> {
+                    val rows = mutableListOf<String>()
+                    if (block.headers.isNotEmpty()) {
+                        rows.add(block.headers.joinToString(" | ") { inlinesToFallbackText(it) })
+                    }
+                    block.rows.forEach { row ->
+                        rows.add(row.joinToString(" | ") { inlinesToFallbackText(it) })
+                    }
+                    val tableText = rows.filter { it.isNotBlank() }.joinToString("\n")
+                    if (tableText.isNotEmpty()) parts.add(tableText)
+                }
+            }
+        }
+        return parts.filter { it.isNotBlank() }.joinToString("\n")
+    }
+
+    private fun listToFallbackText(list: MarkdownBlock.BulletList): String {
+        val lines = mutableListOf<String>()
+        list.items.forEachIndexed { idx, item ->
+            val prefix = when {
+                item.checked == true -> "☑ "
+                item.checked == false -> "☐ "
+                list.ordered -> "${list.startNumber + idx}. "
+                else -> "• "
+            }
+            val body = item.lines.joinToString(" ") { inlinesToFallbackText(it) }.trim()
+            if (body.isNotEmpty()) lines.add("$prefix$body")
+            item.nestedLists.forEach { nested ->
+                val nestedText = listToFallbackText(nested)
+                if (nestedText.isNotEmpty()) lines.add(nestedText)
+            }
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun inlinesToFallbackText(inlines: List<MarkdownInline>): String = buildString {
+        inlines.forEach { inline ->
+            when (inline) {
+                is MarkdownInline.Text -> append(inline.text)
+                is MarkdownInline.Code -> append(inline.code)
+                is MarkdownInline.Bold -> append(inlinesToFallbackText(inline.children))
+                is MarkdownInline.BoldUnderline -> append(inlinesToFallbackText(inline.children))
+                is MarkdownInline.Italic -> append(inlinesToFallbackText(inline.children))
+                is MarkdownInline.BoldItalic -> append(inlinesToFallbackText(inline.children))
+                is MarkdownInline.Strikethrough -> append(inlinesToFallbackText(inline.children))
+                is MarkdownInline.Link -> {
+                    val labelPlain = inlinesToFallbackText(inline.label).trim()
+                    val isHttp = inline.url.startsWith("http://", ignoreCase = true) ||
+                        inline.url.startsWith("https://", ignoreCase = true)
+                    when {
+                        labelPlain.isEmpty() -> append(inline.url)
+                        labelPlain == inline.url -> append(inline.url)
+                        isHttp -> append("$labelPlain (${inline.url})")
+                        else -> append(labelPlain)
+                    }
+                }
+                is MarkdownInline.Image -> {
+                    val alt = inline.alt.trim()
+                    if (alt.isNotEmpty() && !alt.equals("img", ignoreCase = true)) {
+                        append("[$alt] (${inline.url})")
+                    } else {
+                        append("[图片] (${inline.url})")
+                    }
+                }
+                is MarkdownInline.InlineMath -> append(texNodesToPlainText(inline.nodes))
+                is MarkdownInline.Mention -> append(inline.display)
+                is MarkdownInline.Face -> append("[Face: ${inline.id}]")
+            }
+        }
+    }
+
+    private fun hasPotentialMarkdownTrigger(source: String): Boolean {
+        for (i in 0 until source.length) {
+            when (source[i]) {
+                '#', '`', '*', '_', '~', '[', '>', '|', '$', '\\', '-', '+', '.', '<' -> return true
+            }
+        }
+        return false
+    }
+
+    private fun hasMarkdownSyntaxUncached(source: String): Boolean {
+        val normalized = normalizeSource(source)
+        val lines = normalized.split('\n')
+
+        var sawContentBeforeHr = false
+        var sawHrAfterContent = false
+        var consecutiveListCount = 0
+        var lastListOrdered: Boolean? = null
+        var i = 0
+
+        while (i < lines.size) {
+            val line = lines[i]
+            val firstNonWs = firstNonWhitespaceIndex(line)
+            if (firstNonWs < 0) {
+                i++
+                continue
+            }
+            val firstChar = line[firstNonWs]
+            val trimmed = if (firstNonWs == 0 && !line[line.lastIndex].isWhitespace()) line else line.trim()
+
+            if (firstChar == '[' && isMetadataLine(trimmed)) {
+                i++
+                continue
+            }
+
+            if (firstChar == '$' || firstChar == '\\') {
+                val displayMath = readDisplayMathBlock(lines, i)
+                if (displayMath != null && displayMath.first.isNotBlank()) {
+                    return true
+                }
+            }
+
+            if (firstChar == '#' && firstNonWs <= 3) {
+                val heading = HEADING_REGEX.matchEntire(line)
+                if (heading != null && heading.groupValues[2].trim().isNotEmpty()) {
+                    return true
+                }
+            }
+
+            if ((firstChar == '`' || firstChar == '~') && firstNonWs <= 3) {
+                val fence = matchCodeFence(line)
+                if (fence != null) {
+                    var closingIdx = -1
+                    var hasNonBlankBody = false
+                    for (j in (i + 1) until lines.size) {
+                        if (isClosingCodeFence(lines[j], fence)) {
+                            closingIdx = j
+                            break
+                        }
+                        if (lines[j].isNotBlank()) hasNonBlankBody = true
+                    }
+                    if (closingIdx >= 0) {
+                        if (fence.character == '`' || hasNonBlankBody) {
+                            return true
+                        }
+                        i = closingIdx + 1
+                        continue
+                    }
+                }
+            }
+
+            if ((firstChar == '-' || firstChar == '_' || firstChar == '*') &&
+                firstNonWs <= 3 &&
+                HORIZONTAL_RULE_REGEX.matches(line)
+            ) {
+                val isBareAsteriskCensorship = firstChar == '*' && trimmed.all { it == '*' }
+                if (!isBareAsteriskCensorship && sawContentBeforeHr) {
+                    sawHrAfterContent = true
+                }
+                consecutiveListCount = 0
+                lastListOrdered = null
+                i++
+                continue
+            }
+
+            if (sawHrAfterContent) {
+                return true
+            }
+            sawContentBeforeHr = true
+
+            if (i + 1 < lines.size && '|' in line) {
+                val table = tryParseTable(lines, i)
+                if (table != null) {
+                    val delimLine = lines[i + 1]
+                    if (table.first.headers.size >= 2 || ("---" in delimLine && '|' in delimLine)) {
+                        return true
+                    }
+                }
+            }
+
+            if (firstChar == '>' &&
+                firstNonWs <= 3 &&
+                firstNonWs + 1 < line.length &&
+                line[firstNonWs + 1].isWhitespace()
+            ) {
+                val quoteBody = line.substring(firstNonWs + 1).trim()
+                if (isMeaningfulBlockQuoteBody(quoteBody)) {
+                    return true
+                }
+            }
+
+            val listMatch = if (firstChar == '-' || firstChar == '+' || firstChar == '*' || firstChar in '0'..'9') {
+                matchListLine(line)
+            } else {
+                null
+            }
+            if (listMatch != null) {
+                if (!listMatch.ordered && TASK_LIST_PREFIX_REGEX.matches(listMatch.content)) {
+                    return true
+                }
+                val isNumericPlusExpression = !listMatch.ordered &&
+                    firstChar == '+' &&
+                    listMatch.content.trim().all { it.isDigit() || it == '.' || it == '%' }
+                if (!isNumericPlusExpression) {
+                    if (lastListOrdered == listMatch.ordered) {
+                        consecutiveListCount++
+                    } else {
+                        consecutiveListCount = 1
+                        lastListOrdered = listMatch.ordered
+                    }
+                    if (consecutiveListCount >= 2) {
+                        return true
+                    }
+                } else {
+                    consecutiveListCount = 0
+                    lastListOrdered = null
+                }
+                if (hasInlineMarkdownSyntax(listMatch.content)) {
+                    return true
+                }
+                i++
+                continue
+            }
+
+            consecutiveListCount = 0
+            lastListOrdered = null
+
+            if (hasInlineMarkdownSyntax(trimmed)) {
+                return true
+            }
+            i++
+        }
+
+        return false
+    }
+
+    private fun isMeaningfulBlockQuoteBody(quoteBody: String): Boolean {
+        if (quoteBody.isEmpty()) return false
+        if (quoteBody.endsWith('<') && quoteBody.length <= 6) return false
+        if (quoteBody.startsWith('>') || quoteBody.startsWith('#')) return true
+        return quoteBody.any { it.isLetterOrDigit() }
+    }
+
+    private fun hasInlineMarkdownSyntax(line: String): Boolean {
+        var index = 0
+        val len = line.length
+        while (index < len) {
+            when (val ch = line[index]) {
+                '\\' -> {
+                    if (index + 1 < len) {
+                        if (line[index + 1] == '(') {
+                            val parenMath = readParenthesizedLatexMath(line, index)
+                            if (parenMath != null && parenMath.expression.isNotBlank()) return true
+                        }
+                        index += 2
+                        continue
+                    }
+                }
+                '<' -> {
+                    val mention = readMention(line, index)
+                    if (mention != null) {
+                        index = mention.second
+                        continue
+                    }
+                    val end = line.indexOf('>', index + 1)
+                    if (end > index + 1) {
+                        val dest = line.substring(index + 1, end)
+                        if (sanitizeUrl(dest, imageOnly = false) != null) return true
+                    }
+                }
+                'h', 'H' -> {
+                    val bareUrl = readBareUrl(line, index)
+                    if (bareUrl != null) {
+                        index += bareUrl.length
+                        continue
+                    }
+                    if (line.regionMatches(index, "https://", 0, 8, ignoreCase = true) ||
+                        line.regionMatches(index, "http://", 0, 7, ignoreCase = true)
+                    ) {
+                        val rawUrlMatch = BARE_URL_REGEX.matchAt(line, index)
+                        if (rawUrlMatch != null) {
+                            index = rawUrlMatch.range.last + 1
+                            continue
+                        }
+                    }
+                }
+                '[' -> {
+                    val face = readFace(line, index)
+                    if (face != null) {
+                        index = face.second
+                        continue
+                    }
+                    val link = readMarkdownLink(line, index, isImage = false)
+                    if (link != null) {
+                        if (link.label.isNotBlank() && sanitizeUrl(link.destination, imageOnly = false) != null) {
+                            return true
+                        }
+                        index = link.end
+                        continue
+                    }
+                }
+                '!' -> {
+                    if (index + 1 < len && line[index + 1] == '[') {
+                        val img = readMarkdownLink(line, index, isImage = true)
+                        if (img != null) {
+                            if (sanitizeUrl(img.destination, imageOnly = true) != null) {
+                                return true
+                            }
+                            index = img.end
+                            continue
+                        }
+                    }
+                }
+                '`' -> {
+                    val code = readInlineCode(line, index)
+                    if (code != null && code.first.isNotBlank()) return true
+                }
+                '$' -> {
+                    val inlineMath = readInlineLatexMath(line, index)
+                    if (inlineMath != null) {
+                        val isDoubleDollar = line.startsWith("$$", index)
+                        if (isDoubleDollar) {
+                            if (inlineMath.expression.isNotBlank()) return true
+                        } else if (looksLikeInlineLatex(inlineMath.expression)) {
+                            return true
+                        }
+                        index = inlineMath.end
+                        continue
+                    }
+                    if (index + 1 < len && line[index + 1] == '$') {
+                        index += 2
+                        continue
+                    }
+                }
+                '*', '_', '~' -> {
+                    val matched = matchFormattingRaw(line, index)
+                    if (matched != null) {
+                        if (isStrongFormattingDetectionMatch(matched.delimiter, matched.inner)) {
+                            return true
+                        }
+                        index = matched.end
+                        continue
+                    }
+                }
+            }
+            index++
+        }
+        return false
+    }
+
+    private fun looksLikeInlineLatex(expression: String): Boolean {
+        val trimmed = expression.trim()
+        if (trimmed.isEmpty()) return false
+        if ('\\' in trimmed) return true
+        var hasMathOperator = false
+        var hasCjk = false
+        for (ch in trimmed) {
+            when {
+                ch == '^' || ch == '_' || ch == '=' || ch == '+' || ch == '-' ||
+                    ch == '*' || ch == '/' || ch == '<' || ch == '>' || ch == '{' ||
+                    ch == '}' || ch == '|' -> hasMathOperator = true
+                ch.code in 0x4E00..0x9FFF || ch.code in 0x3000..0x303F || ch.code in 0xFF00..0xFFEF -> hasCjk = true
+            }
+        }
+        return hasMathOperator && !hasCjk
+    }
+
+    private fun isStrongFormattingDetectionMatch(delimiter: String, inner: String): Boolean {
+        val trimmed = inner.trim()
+        if (trimmed.isEmpty()) return false
+        val delimChar = delimiter[0]
+        if (trimmed.all { it == delimChar }) return false
+        return when (delimiter) {
+            "__" -> !ASCII_DUNDER_IDENTIFIER_REGEX.matches(trimmed)
+            "*" -> trimmed.any { it.isLetterOrDigit() }
+            "_" -> trimmed.any { it.isLetter() }
+            else -> true
+        }
+    }
+
     private fun parseUncached(source: String): List<MarkdownBlock> {
         val normalized = normalizeSource(source)
         val rawBlocks = parseBlocks(normalized.split('\n'))
@@ -471,6 +1025,8 @@ object MessageMarkdownParser {
                     append(if (alt.isNotEmpty() && !alt.equals("img", ignoreCase = true)) "[$alt]" else "[图片]")
                 }
                 is MarkdownInline.InlineMath -> append(texNodesToPlainText(inline.nodes))
+                is MarkdownInline.Mention -> append(inline.display)
+                is MarkdownInline.Face -> append("[${inline.label}]")
             }
         }
     }
@@ -754,6 +1310,10 @@ object MessageMarkdownParser {
         for (i in 0 until source.length) {
             when (source[i]) {
                 '$', '\\', '`', '!', '[', '<', '*', '_', '~' -> return true
+                ':' -> {
+                    if (i >= 4 && source.regionMatches(i - 4, "http://", 0, 7, ignoreCase = true)) return true
+                    if (i >= 5 && source.regionMatches(i - 5, "https://", 0, 8, ignoreCase = true)) return true
+                }
             }
         }
         return false
@@ -865,6 +1425,13 @@ object MessageMarkdownParser {
                     }
                 }
                 '[' -> {
+                    val face = readFace(source, index)
+                    if (face != null) {
+                        flushText()
+                        result.add(face.first)
+                        index = face.second
+                        continue
+                    }
                     val link = readMarkdownLink(source, index, isImage = false)
                     if (link != null) {
                         flushText()
@@ -880,6 +1447,13 @@ object MessageMarkdownParser {
                     }
                 }
                 '<' -> {
+                    val mention = readMention(source, index)
+                    if (mention != null) {
+                        flushText()
+                        result.add(mention.first)
+                        index = mention.second
+                        continue
+                    }
                     val end = source.indexOf('>', index + 1)
                     if (end > index + 1) {
                         val dest = source.substring(index + 1, end)
@@ -895,6 +1469,20 @@ object MessageMarkdownParser {
                             index = end + 1
                             continue
                         }
+                    }
+                }
+                'h', 'H' -> {
+                    val bareUrl = readBareUrl(source, index)
+                    if (bareUrl != null) {
+                        flushText()
+                        result.add(
+                            MarkdownInline.Link(
+                                label = listOf(MarkdownInline.Text(bareUrl)),
+                                url = bareUrl,
+                            ),
+                        )
+                        index += bareUrl.length
+                        continue
                     }
                 }
                 '*', '_', '~' -> {
@@ -927,28 +1515,145 @@ object MessageMarkdownParser {
         }
     }
 
+    private data class RawFormatMatch(
+        val format: FormatDelimiter,
+        val delimiter: String,
+        val inner: String,
+        val end: Int,
+    )
+
+    private fun isAsciiAlphaNum(ch: Char): Boolean =
+        ch in '0'..'9' || ch in 'a'..'z' || ch in 'A'..'Z'
+
     private fun matchFormatting(source: String, index: Int): Pair<MarkdownInline, Int>? {
+        val raw = matchFormattingRaw(source, index) ?: return null
+        return raw.format.wrap(parseInlines(raw.inner)) to raw.end
+    }
+
+    private fun matchFormattingRaw(source: String, index: Int): RawFormatMatch? {
         for (format in INLINE_FORMATS) {
-            if (!source.startsWith(format.delimiter, index)) continue
-            val isUnderscore = format.delimiter[0] == '_'
-            if (isUnderscore && index > 0 && (source[index - 1].isLetterOrDigit() || source[index - 1] == '_')) {
-                continue
+            val delim = format.delimiter
+            if (!source.startsWith(delim, index)) continue
+            val delimChar = delim[0]
+            val contentStart = index + delim.length
+            if (contentStart >= source.length) continue
+            // CommonMark flanking rule: opening delimiter cannot be immediately followed by whitespace.
+            if (source[contentStart].isWhitespace()) continue
+
+            if (delimChar == '_') {
+                if (index > 0 && (source[index - 1].isLetterOrDigit() || source[index - 1] == '_' || source[index - 1] in EMOTICON_ADJACENT_CHARS)) {
+                    continue
+                }
+                if (source[contentStart] == '_') continue
+            } else if (delimChar == '~') {
+                // Only exact `~~...~~` matches strikethrough; 3+ tildes (`~~~`) remain literal waves.
+                if ((index > 0 && source[index - 1] == '~') || source[contentStart] == '~') continue
+            } else if (delim == "*") {
+                if (source[contentStart] == '*') continue
             }
-            val contentStart = index + format.delimiter.length
+
             var searchFrom = contentStart
             while (searchFrom < source.length) {
-                val contentEnd = source.indexOf(format.delimiter, searchFrom)
+                val contentEnd = source.indexOf(delim, searchFrom)
                 if (contentEnd <= contentStart) break
-                val afterEnd = contentEnd + format.delimiter.length
-                if (isUnderscore && afterEnd < source.length && (source[afterEnd].isLetterOrDigit() || source[afterEnd] == '_')) {
+                val afterEnd = contentEnd + delim.length
+                // Closing delimiter cannot be immediately preceded by whitespace.
+                if (source[contentEnd - 1].isWhitespace()) {
                     searchFrom = afterEnd
                     continue
                 }
+                if (delimChar == '_') {
+                    if (afterEnd < source.length && (source[afterEnd].isLetterOrDigit() || source[afterEnd] == '_' || source[afterEnd] in EMOTICON_ADJACENT_CHARS)) {
+                        searchFrom = afterEnd
+                        continue
+                    }
+                    if (source[contentEnd - 1] == '_') {
+                        searchFrom = afterEnd
+                        continue
+                    }
+                } else if (delimChar == '~') {
+                    if (source[contentEnd - 1] == '~' || (afterEnd < source.length && source[afterEnd] == '~')) {
+                        searchFrom = afterEnd
+                        continue
+                    }
+                } else if (delim == "*") {
+                    // Protect numeric/algebraic multiplication like `2*3*4`, `1920*1080*60`, `a*b*c`.
+                    val prevIsAsciiAlnum = index > 0 && isAsciiAlphaNum(source[index - 1])
+                    val nextIsAsciiAlnum = afterEnd < source.length && isAsciiAlphaNum(source[afterEnd])
+                    if (prevIsAsciiAlnum && (nextIsAsciiAlnum || source[contentStart].isDigit())) {
+                        searchFrom = afterEnd
+                        continue
+                    }
+                }
                 val inner = source.substring(contentStart, contentEnd)
-                return format.wrap(parseInlines(inner)) to afterEnd
+                if (inner.all { it == delimChar }) {
+                    searchFrom = afterEnd
+                    continue
+                }
+                return RawFormatMatch(format = format, delimiter = delim, inner = inner, end = afterEnd)
             }
         }
         return null
+    }
+
+    private fun readMention(source: String, start: Int): Pair<MarkdownInline.Mention, Int>? {
+        if (source.regionMatches(start, "<IcaAt", 0, 6, ignoreCase = true)) {
+            val match = ICA_AT_REGEX.matchAt(source, start) ?: return null
+            val rawQq = match.groupValues[1]
+            val qq = if (MessageFormatter.isAllMentionToken(rawQq)) 0L else (rawQq.toLongOrNull() ?: 0L)
+            val display = MessageFormatter.normalizeAtDisplay(MessageFormatter.decodeXmlEntities(match.groupValues[2]))
+            return MarkdownInline.Mention(qq = qq, display = display) to (match.range.last + 1)
+        }
+        if (source.regionMatches(start, "<IcalinguaAt", 0, 12, ignoreCase = true)) {
+            val match = LEGACY_AT_REGEX.matchAt(source, start) ?: return null
+            val rawQq = match.groupValues[1]
+            val qq = if (MessageFormatter.isAllMentionToken(rawQq)) 0L else (rawQq.toLongOrNull() ?: 0L)
+            val decoded = runCatching { URLDecoder.decode(match.groupValues[2], "UTF-8") }
+                .getOrDefault(match.groupValues[2])
+            val display = MessageFormatter.normalizeAtDisplay(decoded)
+            return MarkdownInline.Mention(qq = qq, display = display) to (match.range.last + 1)
+        }
+        return null
+    }
+
+    private fun readFace(source: String, start: Int): Pair<MarkdownInline.Face, Int>? {
+        if (source.regionMatches(start, "[Face:", 0, 6)) {
+            val match = FACE_REGEX.matchAt(source, start) ?: return null
+            val faceId = match.groupValues[1].toIntOrNull() ?: return null
+            return MarkdownInline.Face(id = faceId, label = QqFaceCatalog.displayName(faceId)) to (match.range.last + 1)
+        }
+        if (source.regionMatches(start, "[QLottie:", 0, 9)) {
+            val match = QLOTTIE_REGEX.matchAt(source, start) ?: return null
+            val faceId = match.groupValues[1].toIntOrNull() ?: return null
+            return MarkdownInline.Face(id = faceId, label = QqFaceCatalog.displayName(faceId)) to (match.range.last + 1)
+        }
+        return null
+    }
+
+    private fun readBareUrl(source: String, start: Int): String? {
+        if (start > 0) {
+            val prev = source[start - 1]
+            if (prev.isLetterOrDigit() || prev == '_') return null
+        }
+        if (!source.regionMatches(start, "https://", 0, 8, ignoreCase = true) &&
+            !source.regionMatches(start, "http://", 0, 7, ignoreCase = true)
+        ) {
+            return null
+        }
+        val match = BARE_URL_REGEX.matchAt(source, start) ?: return null
+        var clean = match.value
+        while (clean.isNotEmpty()) {
+            val last = clean[clean.lastIndex]
+            if (last == '.' || last == ',' || last == ';' || last == ':' || last == '!' || last == '?' || last == ']' || last == '}') {
+                clean = clean.substring(0, clean.length - 1)
+            } else if (last == ')' && clean.count { it == ')' } > clean.count { it == '(' }) {
+                clean = clean.substring(0, clean.length - 1)
+            } else {
+                break
+            }
+        }
+        if (clean.length <= 8) return null
+        return sanitizeUrl(clean, imageOnly = false)
     }
 
     private fun readInlineCode(source: String, start: Int): Pair<String, Int>? {
@@ -1065,10 +1770,17 @@ object MessageMarkdownParser {
     }
 
     private fun readInlineLatexMath(source: String, start: Int): InlineLatexMatch? {
-        val delimiter = if (source.startsWith("$$", start)) "$$" else "$"
+        val isDouble = source.startsWith("$$", start)
+        val delimiter = if (isDouble) "$$" else "$"
         val contentStart = start + delimiter.length
+        if (contentStart >= source.length) return null
+        if (!isDouble && source[contentStart].isWhitespace()) return null
         val end = findLatexDelimiter(source, contentStart, delimiter)
         if (end <= contentStart) return null
+        if (!isDouble) {
+            if (source[end - 1].isWhitespace()) return null
+            if (end + 1 < source.length && source[end + 1].isDigit()) return null
+        }
         return InlineLatexMatch(
             expression = source.substring(contentStart, end),
             end = end + delimiter.length,

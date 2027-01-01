@@ -406,4 +406,115 @@ class BridgeJsonMapperPayloadTest {
         val refreshPayload = BridgeJsonMapper.buildLoginPayload(form, forceRefreshQr = true)
         assertTrue(refreshPayload.getBoolean("forceRefreshQr"))
     }
+
+    @Test
+    fun parsesAndBuildsHikariaMiraiPrivateProtocolPayloads() {
+        val incomingObj = JSONObject(
+            """
+            {
+              "_id": "m-hikaria-1",
+              "senderId": 10001,
+              "username": "Alice",
+              "content": "标题\n加粗文字",
+              "timestamp": "12:00:00",
+              "time": 1700000000000,
+              "mirai": {
+                "hikaria": {
+                  "v": 1,
+                  "markdown": "# 标题\n**加粗文字**"
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsed = BridgeJsonMapper.parseMessage(
+            obj = incomingObj,
+            fallbackRoomId = -1001L,
+            selfUin = 999L,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertEquals("标题\n加粗文字", parsed.content)
+        assertFalse(parsed.isMarkdown)
+        assertEquals("# 标题\n**加粗文字**", parsed.hikariaMarkdown)
+
+        // Alias `hikari` is also accepted on receive
+        val aliasObj = JSONObject(
+            """
+            {
+              "_id": "m-hikaria-2",
+              "senderId": 10001,
+              "username": "Alice",
+              "content": "hello",
+              "timestamp": "12:01:00",
+              "time": 1700000001000,
+              "mirai": {
+                "hikari": {
+                  "v": 1,
+                  "markdown": "`hello`"
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsedAlias = BridgeJsonMapper.parseMessage(
+            obj = aliasObj,
+            fallbackRoomId = -1001L,
+            selfUin = 999L,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertEquals("`hello`", parsedAlias.hikariaMarkdown)
+
+        // Unknown mirai payloads are ignored safely without touching content
+        val unknownMirai = JSONObject(
+            """
+            {
+              "_id": "m-unknown-mirai",
+              "senderId": 10001,
+              "username": "Alice",
+              "content": "纯文本",
+              "timestamp": "12:02:00",
+              "time": 1700000002000,
+              "mirai": {
+                "other": {"foo": "bar"}
+              }
+            }
+            """.trimIndent(),
+        )
+        val parsedUnknown = BridgeJsonMapper.parseMessage(
+            obj = unknownMirai,
+            fallbackRoomId = -1001L,
+            selfUin = 999L,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertEquals("纯文本", parsedUnknown.content)
+        assertEquals(null, parsedUnknown.hikariaMarkdown)
+
+        // Outgoing sendMessage payload embeds `hikaria` object when provided
+        val sendPayload = BridgeJsonMapper.buildSendMessagePayload(
+            roomId = -1001L,
+            content = "标题\n加粗文字",
+            hikariaMarkdown = "# 标题\n**加粗文字**",
+        )
+        assertEquals("标题\n加粗文字", sendPayload.getString("content"))
+        val hikariaObj = sendPayload.getJSONObject("hikaria")
+        assertEquals(1, hikariaObj.getInt("v"))
+        assertEquals("# 标题\n**加粗文字**", hikariaObj.getString("markdown"))
+
+        // +1 repeat preserves hikaria payload when bridge supports private protocol and falls back to raw markdown otherwise
+        val plusOneSupported = BridgeJsonMapper.buildPlusOnePayload(
+            roomId = -1001L,
+            message = parsed,
+            supportsHikariaPrivateProtocol = true,
+        )
+        assertEquals("标题\n加粗文字", plusOneSupported.getString("content"))
+        assertEquals("# 标题\n**加粗文字**", plusOneSupported.getJSONObject("hikaria").getString("markdown"))
+
+        val plusOneLegacy = BridgeJsonMapper.buildPlusOnePayload(
+            roomId = -1001L,
+            message = parsed,
+            supportsHikariaPrivateProtocol = false,
+        )
+        assertEquals("# 标题\n**加粗文字**", plusOneLegacy.getString("content"))
+        assertFalse(plusOneLegacy.has("hikaria"))
+    }
 }

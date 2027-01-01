@@ -85,6 +85,18 @@ class RoomsAndChatPerfTest {
             ),
         )
         assertEquals("markdown", classifyMessageRowContentType(sampleMessage("m3", isMarkdown = true), antiRecallEnabled = false))
+        assertEquals(
+            "markdown",
+            classifyMessageRowContentType(sampleMessage("m3_auto", content = "# 标题\n**重点**"), antiRecallEnabled = false),
+        )
+        assertEquals(
+            "text",
+            classifyMessageRowContentType(
+                sampleMessage("m3_raw", content = "# 标题\n**重点**"),
+                antiRecallEnabled = false,
+                showRawMarkdown = true,
+            ),
+        )
         assertEquals("system", classifyMessageRowContentType(sampleMessage("m4", system = true), antiRecallEnabled = false))
         assertEquals("system", classifyMessageRowContentType(sampleMessage("m5", deleted = true), antiRecallEnabled = false))
         assertEquals(

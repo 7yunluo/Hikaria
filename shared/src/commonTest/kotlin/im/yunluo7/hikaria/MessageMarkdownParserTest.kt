@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria
 
+import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.MarkdownBlock
 import im.yunluo7.hikaria.protocol.MarkdownCodeHighlighter
 import im.yunluo7.hikaria.protocol.MarkdownCodeTokenKind
@@ -393,5 +394,190 @@ class MessageMarkdownParserTest {
         assertTrue(jsonTokens.any { it.kind == MarkdownCodeTokenKind.STRING })
         assertTrue(jsonTokens.any { it.kind == MarkdownCodeTokenKind.KEYWORD })
         assertTrue(jsonTokens.any { it.kind == MarkdownCodeTokenKind.NUMBER })
+    }
+
+    @Test
+    fun detectsTrueMarkdownSyntaxAndRejectsCommonChatFalsePositives() {
+        val truePositives = listOf(
+            "# 标题",
+            "## 二级标题\n正文内容",
+            "```kotlin\nval x = 1\n```",
+            "~~~\nhello()\n~~~",
+            "请运行 `npm test`",
+            "这是 **加粗** 文字",
+            "***加粗斜体***",
+            "这是 ~~删除线~~ 测试",
+            "这是 __下划线加粗__ 测试",
+            "这是 *斜体* 文字",
+            "hello _world_!",
+            "查看 [文档](https://example.com)",
+            "![封面](https://example.com/a.png)",
+            "<https://example.com>",
+            "> 这是一段引用内容",
+            "- 第一项\n- 第二项",
+            "1. 第一步\n2. 第二步",
+            "- [ ] 待办事项",
+            "- [x] 已完成",
+            "| 名称 | 值 |\n| --- | --- |\n| A | 1 |",
+            "$$ E = mc^2 $$",
+            """行内公式 $\frac{a}{b}$""",
+            """公式 \(x^2 + y^2\)""",
+            "上半段\n---\n下半段",
+            "<IcaAt qq=12345>@小明</IcaAt> 请看 **重点** [Face: 178]",
+        )
+        for (sample in truePositives) {
+            assertTrue("Expected Markdown detection for: $sample", MessageMarkdownParser.hasMarkdownSyntax(sample))
+        }
+
+        val falsePositives = listOf(
+            "",
+            "你好呀，今天吃什么？",
+            "Hello world! How are you?",
+            "2026-01-01",
+            "snake_case_variable",
+            "foo_bar_baz",
+            "__init__",
+            "__main__",
+            "foo__bar__baz",
+            """C:\Users\demo\file.txt""",
+            "v1.2.3",
+            "2 * 3 * 4 = 24",
+            "1920*1080*60",
+            "a*b*c",
+            "a * b + c * d",
+            "+ 1",
+            "- 5",
+            "* 2",
+            "1. 好的",
+            "- 没什么",
+            "这件衣服 \$50，那件 \$80",
+            "预算 \$100 - \$200",
+            "花了\$100，还剩\$50",
+            "状态:\$\$未完成",
+            "好的~~~",
+            "~~~~",
+            "~~~",
+            "~~",
+            "好啦~~",
+            "***",
+            "****",
+            "---",
+            "___",
+            ">_<",
+            ">w<",
+            "> <",
+            "> _ <",
+            "> 3 <",
+            ">>>",
+            ">= 10",
+            "=_= 真的吗 =_=",
+            "^_^ 开心 ^_^",
+            "T_T 呜呜 T_T",
+            "*_*",
+            "** **",
+            "#日常# 今天天气真好",
+            "#123",
+            "###",
+            "https://example.com/a_b_c/d*e*f",
+            "https://example.com/_foo_bar_",
+            "看看这个 https://github.com/user/repo",
+            "<IcaAt qq=12345>@user_a_b</IcaAt> 你好",
+            "<IcaAt qq=12345>@*star*</IcaAt> 你好",
+            "[Face: 178] 哈哈 [Face: 179]",
+            "[](%7B%22version%22%3A2%7D)\n普通文字",
+            "```",
+            "[没有链接](not a url)",
+            """\*转义星号\*""",
+        )
+        for (sample in falsePositives) {
+            assertFalse("Unexpected Markdown false positive for: $sample", MessageMarkdownParser.hasMarkdownSyntax(sample))
+        }
+    }
+
+    @Test
+    fun parsesQqMentionsFacesAndBareUrlsInsideMarkdownWhileKeepingCurrencyAndMathSafe() {
+        val source = "<IcaAt qq=12345>@小明</IcaAt> **账单** \$50 和 \$80，尺寸 2 * 3 * 4，看 https://example.com/a_b [Face: 178]"
+        val blocks = MessageMarkdownParser.parse(source)
+        val line = (blocks.single() as MarkdownBlock.Paragraph).lines.single()
+
+        assertTrue(line.any { it is MarkdownInline.Mention && it.qq == 12345L && it.display == "@小明" })
+        assertTrue(line.any { it is MarkdownInline.Bold && it.children == listOf(MarkdownInline.Text("账单")) })
+        assertTrue(line.any { it is MarkdownInline.Link && it.url == "https://example.com/a_b" })
+        assertTrue(line.any { it is MarkdownInline.Face && it.id == 178 })
+        assertTrue(line.none { it is MarkdownInline.InlineMath })
+        assertTrue(line.none { it is MarkdownInline.Italic })
+
+        val plain = MessageMarkdownParser.toPlainText(source)
+        assertTrue(plain.contains("@小明"))
+        assertTrue(plain.contains("\$50"))
+        assertTrue(plain.contains("2 * 3 * 4"))
+        assertTrue(plain.contains("https://example.com/a_b"))
+    }
+
+    @Test
+    fun buildsFallbackPlainTextAndOutgoingHikariaMarkdownPayload() {
+        val md = "<IcaAt qq=12345>@小明</IcaAt> 请看\n# 周报\n- **完成** [文档](https://example.com/doc) [Face: 178]\n- 运行 `npm test`"
+
+        val fallback = MessageMarkdownParser.toFallbackPlainText(md)
+        assertFalse(fallback.contains("**"))
+        assertFalse(fallback.contains("# 周报"))
+        assertFalse(fallback.contains("`"))
+        assertTrue(fallback.contains("@小明"))
+        assertTrue(fallback.contains("周报"))
+        assertTrue(fallback.contains("文档 (https://example.com/doc)"))
+        assertTrue(fallback.contains("[Face: 178]"))
+        assertTrue(fallback.contains("npm test"))
+
+        // Supported OICQ bridge generates both fallback plain text and private markdown source
+        val outgoing = MessageMarkdownParser.buildOutgoingHikariaMarkdown(
+            rawContent = md,
+            supportsPrivateProtocol = true,
+        )
+        assertTrue(outgoing != null)
+        assertEquals(fallback, outgoing!!.fallbackContent)
+        assertEquals(md, outgoing.hikariaMarkdown)
+
+        // Legacy / unsupported bridge does not strip Markdown
+        assertNull(
+            MessageMarkdownParser.buildOutgoingHikariaMarkdown(
+                rawContent = md,
+                supportsPrivateProtocol = false,
+            ),
+        )
+
+        // Plain non-Markdown messages never attach private protocol payload
+        assertNull(
+            MessageMarkdownParser.buildOutgoingHikariaMarkdown(
+                rawContent = "普通聊天消息 2026-01-01",
+                supportsPrivateProtocol = true,
+            ),
+        )
+
+        // Inline mid-text media offsets skip fallback rewrite to avoid shifting image orders
+        assertNull(
+            MessageMarkdownParser.buildOutgoingHikariaMarkdown(
+                rawContent = md,
+                supportsPrivateProtocol = true,
+                hasInlineMidTextMedia = true,
+            ),
+        )
+
+        // Message with mirai.hikaria markdown resolves effective markdown body & renderability
+        val hikariaMsg = Message(
+            id = "m-hikaria-1",
+            roomId = -1001L,
+            senderId = 10001L,
+            username = "Alice",
+            content = "周报\n完成",
+            hikariaMarkdown = "# 周报\n**完成**",
+            timestamp = "12:00",
+            time = 1000L,
+            isMarkdown = false,
+        )
+        assertTrue(MessageMarkdownParser.canRenderMessageAsMarkdown(hikariaMsg))
+        assertEquals(
+            "# 周报\n**完成**",
+            MessageMarkdownParser.resolveEffectiveMarkdownBody(hikariaMsg, hikariaMsg.content),
+        )
     }
 }

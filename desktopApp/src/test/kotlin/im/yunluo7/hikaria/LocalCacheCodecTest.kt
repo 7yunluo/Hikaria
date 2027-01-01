@@ -87,6 +87,7 @@ class LocalCacheCodecTest {
                     listOf(MessageButton(label = "确定", visitedLabel = "已确认", url = "https://example.com")),
                 ),
                 isMarkdown = true,
+                hikariaMarkdown = "# 缓存标题\n**缓存正文**",
                 roomName = "测试群",
             ),
         )

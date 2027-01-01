@@ -561,6 +561,7 @@ data class Message(
     val sendStatus: SendStatus = SendStatus.SENT,
     val buttonRows: List<List<MessageButton>> = emptyList(),
     val isMarkdown: Boolean = false,
+    val hikariaMarkdown: String? = null,
     val roomName: String? = null,
     val mention: MentionType = MentionType.NONE,
 )

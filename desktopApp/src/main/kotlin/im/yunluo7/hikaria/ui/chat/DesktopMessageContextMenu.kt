@@ -89,6 +89,7 @@ import im.yunluo7.hikaria.protocol.GroupManagementPolicy
 import im.yunluo7.hikaria.protocol.GroupRoleRank
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.QqReactionCatalog
@@ -142,9 +143,11 @@ import top.yukonga.miuix.kmp.icon.extended.Folder
 import top.yukonga.miuix.kmp.icon.extended.Forward
 import top.yukonga.miuix.kmp.icon.extended.Info
 import top.yukonga.miuix.kmp.icon.extended.Messages
+import top.yukonga.miuix.kmp.icon.extended.Notes
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.SelectAll
+import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.icon.extended.Undo
 import top.yukonga.miuix.kmp.icon.extended.Unpin
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -499,6 +502,9 @@ internal fun DesktopMessageContextMenu(
     onResendAiMessage: ((Message) -> Unit)? = null,
     onCopy: (Message, String) -> Unit,
     onCopySelectedText: (String) -> Unit = {},
+    markdownEnabled: Boolean = true,
+    isShowingRawMarkdown: (Message) -> Boolean = { false },
+    onToggleRawMarkdown: ((Message) -> Unit)? = null,
     onCopyImage: (Message) -> Unit,
     onSaveImage: (Message) -> Unit,
     onSaveToLocalStickers: (Message) -> Unit,
@@ -654,18 +660,41 @@ internal fun DesktopMessageContextMenu(
     } else {
         MentionDisplayLookup.Empty
     }
-    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown, textOptions, mentionLookup) {
-        val sanitized = RecallInfoFormatter.sanitizePreservedBody(msg)
-        val resolvedBody = if (mentionLookup.isEmpty) {
-            sanitized
+    val canToggleRawMarkdown = remember(
+        msg.id,
+        msg.content,
+        msg.code,
+        msg.deleted,
+        msg.system,
+        msg.isMarkdown,
+        msg.hikariaMarkdown,
+        msg.files,
+        antiRecallEnabled,
+        markdownEnabled,
+        onToggleRawMarkdown,
+    ) {
+        markdownEnabled &&
+            onToggleRawMarkdown != null &&
+            MessageMarkdownParser.canRenderMessageAsMarkdown(msg, antiRecallEnabled)
+    }
+    val showingRawMarkdown = canToggleRawMarkdown && isShowingRawMarkdown(msg)
+    val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown, msg.hikariaMarkdown, showingRawMarkdown, textOptions, mentionLookup) {
+        val hikariaMd = msg.hikariaMarkdown
+        val rawBody = if (showingRawMarkdown && !hikariaMd.isNullOrBlank()) {
+            hikariaMd
         } else {
-            MessageFormatter.resolvePlaceholderMentions(sanitized, mentionLookup::resolve)
+            RecallInfoFormatter.sanitizePreservedBody(msg)
+        }
+        val resolvedBody = if (mentionLookup.isEmpty) {
+            rawBody
+        } else {
+            MessageFormatter.resolvePlaceholderMentions(rawBody, mentionLookup::resolve)
         }
         MessageTextPostProcessor.processPlainPreviewText(
             MessageFormatter.toPlainPreviewText(
                 resolvedBody,
                 msg.code,
-                isMarkdown = msg.isMarkdown,
+                isMarkdown = msg.isMarkdown && !showingRawMarkdown,
             ),
             textOptions,
         ).trim()
@@ -1266,6 +1295,15 @@ internal fun DesktopMessageContextMenu(
                                     onClick = { if (anchor != null) onCopy(msg, rawMarkdown) },
                                 )
                             }
+                            if (canToggleRawMarkdown && msg.sendStatus != SendStatus.SENDING) {
+                                DesktopContextMenuRow(
+                                    icon = if (showingRawMarkdown) MiuixIcons.Tune else MiuixIcons.Notes,
+                                    label = if (showingRawMarkdown) "渲染 Markdown" else "显示原文",
+                                    textColor = liuli.onGlass,
+                                    hoverBg = liuli.hoverOverlay,
+                                    onClick = { if (anchor != null) onToggleRawMarkdown?.invoke(msg) },
+                                )
+                            }
                             if (canCopyImage) {
                                 DesktopContextMenuRow(
                                     icon = MiuixIcons.Copy,
@@ -1364,6 +1402,15 @@ internal fun DesktopMessageContextMenu(
                                 textColor = liuli.onGlass,
                                 hoverBg = liuli.hoverOverlay,
                                 onClick = { if (anchor != null) onCopy(msg, copyText) },
+                            )
+                        }
+                        if (canToggleRawMarkdown) {
+                            DesktopContextMenuRow(
+                                icon = if (showingRawMarkdown) MiuixIcons.Tune else MiuixIcons.Notes,
+                                label = if (showingRawMarkdown) "渲染 Markdown" else "显示原文",
+                                textColor = liuli.onGlass,
+                                hoverBg = liuli.hoverOverlay,
+                                onClick = { if (anchor != null) onToggleRawMarkdown?.invoke(msg) },
                             )
                         }
                         if (canCopyImage) {

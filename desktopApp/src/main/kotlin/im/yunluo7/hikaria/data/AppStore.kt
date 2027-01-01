@@ -178,6 +178,7 @@ import im.yunluo7.hikaria.protocol.MediaContentHashCache
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
+import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
@@ -258,6 +259,23 @@ class AppStore(
 ) {
     var prefsState by mutableStateOf(initialPrefsState ?: prefs?.load() ?: AppPreferencesState())
         private set
+
+    var rawMarkdownMessageKeys by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    fun rawMarkdownMessageKey(roomId: Long, messageId: String): String = "$roomId:$messageId"
+
+    fun isMessageShowingRawMarkdown(roomId: Long, messageId: String): Boolean =
+        rawMarkdownMessageKey(roomId, messageId) in rawMarkdownMessageKeys
+
+    fun toggleMessageRawMarkdown(roomId: Long, messageId: String) {
+        val key = rawMarkdownMessageKey(roomId, messageId)
+        rawMarkdownMessageKeys = if (key in rawMarkdownMessageKeys) {
+            rawMarkdownMessageKeys - key
+        } else {
+            rawMarkdownMessageKeys + key
+        }
+    }
 
     var rooms by mutableStateOf<List<Room>>(emptyList())
         private set
@@ -1240,12 +1258,24 @@ class AppStore(
         }
     }
 
+    private fun prepareOutgoingHikariaMarkdown(
+        text: String,
+        mentions: List<AtMention>,
+    ): MessageMarkdownParser.OutgoingHikariaMarkdownPayload? {
+        val formattedWithMentions = MessageFormatter.formatOutgoingWithMentions(text, mentions)
+        return MessageMarkdownParser.buildOutgoingHikariaMarkdown(
+            rawContent = formattedWithMentions,
+            supportsPrivateProtocol = bridgeClient.supportsHikariaPrivateProtocolCapability,
+        )
+    }
+
     private fun sendTextViaBridge(
         roomId: Long,
         content: String,
         replyTo: Message?,
         atMentions: List<AtMention>,
         clientMsgId: String? = null,
+        hikariaMarkdown: String? = null,
         onAck: ((BridgeSendAck) -> Unit)? = null,
         onRejected: (() -> Unit)? = null,
     ): Boolean {
@@ -1257,6 +1287,7 @@ class AppStore(
                 replyTo = replyTo,
                 atMentions = atMentions,
                 clientMsgId = clientMsgId,
+                hikariaMarkdown = hikariaMarkdown,
                 onAck = onAck,
                 onRejected = onRejected,
             )
@@ -1320,11 +1351,16 @@ class AppStore(
         onHttpPostStarted: (() -> Unit)? = null,
     ): Result<Unit> {
         lastSentClientMsgIdForTest = clientMsgId
+        val outgoingMd = if (!sticker && caption.isNotBlank()) {
+            prepareOutgoingHikariaMarkdown(caption, atMentions)
+        } else {
+            null
+        }
         return imageMessageSenderForTest?.invoke(
             roomId,
             imageBytes,
             mimeType,
-            caption,
+            outgoingMd?.fallbackContent ?: caption,
             replyTo,
             atMentions,
             sticker,
@@ -1336,13 +1372,14 @@ class AppStore(
             roomId = roomId,
             imageBytes = imageBytes,
             mimeType = mimeType,
-            caption = caption,
+            caption = outgoingMd?.fallbackContent ?: caption,
             replyTo = replyTo,
             atMentions = atMentions,
             sticker = sticker,
             imageSummary = imageSummary,
             original = original,
             clientMsgId = clientMsgId,
+            hikariaMarkdown = outgoingMd?.hikariaMarkdown,
             onAck = onAck,
             onFileHashReady = onFileHashReady,
             onHttpPostStarted = onHttpPostStarted,
@@ -6113,13 +6150,20 @@ class AppStore(
         val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, activeMentions)
         val isConnectedNow = isBridgeReadyForOutgoing()
+        val outgoingMd = if (isConnectedNow) {
+            prepareOutgoingHikariaMarkdown(text, activeMentions)
+        } else {
+            null
+        }
+        val wireContent = outgoingMd?.fallbackContent ?: text
         val sentOk = if (isConnectedNow) {
             sendTextViaBridge(
                 roomId = roomId,
-                content = text,
+                content = wireContent,
                 replyTo = replyMsg,
                 atMentions = activeMentions,
                 clientMsgId = pendingId,
+                hikariaMarkdown = outgoingMd?.hikariaMarkdown,
                 onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                 onRejected = {
                     onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，消息发送失败")
@@ -6133,13 +6177,14 @@ class AppStore(
         } else {
             outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
         }
-        val optimisticContent = MessageFormatter.formatOutgoingWithMentions(text, activeMentions)
+        val optimisticContent = MessageFormatter.formatOutgoingWithMentions(wireContent, activeMentions)
         val pendingMsg = Message(
             id = pendingId,
             roomId = roomId,
             senderId = selfAccount?.uin ?: 0L,
             username = selfAccount?.nick?.ifBlank { "我" } ?: "我",
             content = optimisticContent,
+            hikariaMarkdown = outgoingMd?.hikariaMarkdown,
             timestamp = timestamp,
             time = now,
             isSelf = true,
@@ -6681,6 +6726,7 @@ class AppStore(
     private fun matchesPendingMessage(pending: Message, incoming: Message): Boolean =
         when (val meta = pendingOutgoingMeta[pending.id]) {
             is PendingOutgoingPayload.Image -> {
+                val incomingHikariaMd = incoming.hikariaMarkdown
                 if (!incoming.files.any { it.isImage }) {
                     false
                 } else if (meta.caption.isBlank() && incoming.content.isBlank()) {
@@ -6690,7 +6736,11 @@ class AppStore(
                         pendingContent = meta.caption,
                         incomingContent = incoming.content,
                         sentMentions = meta.mentions,
-                    )
+                    ) || (!incomingHikariaMd.isNullOrBlank() && MessageFormatter.matchesPendingOutgoing(
+                        pendingContent = meta.caption,
+                        incomingContent = incomingHikariaMd,
+                        sentMentions = meta.mentions,
+                    ))
                 }
             }
             is PendingOutgoingPayload.Sticker -> incoming.files.any { it.isImage }
@@ -6708,11 +6758,22 @@ class AppStore(
                     )
             }
             is PendingOutgoingPayload.Repeat -> matchesFallbackPending(pending, incoming)
-            is PendingOutgoingPayload.Text -> MessageFormatter.matchesPendingOutgoing(
-                pendingContent = meta.content,
-                incomingContent = incoming.content,
-                sentMentions = meta.mentions,
-            )
+            is PendingOutgoingPayload.Text -> {
+                val incomingHikariaMd = incoming.hikariaMarkdown
+                MessageFormatter.matchesPendingOutgoing(
+                    pendingContent = meta.content,
+                    incomingContent = incoming.content,
+                    sentMentions = meta.mentions,
+                ) || MessageFormatter.matchesPendingOutgoing(
+                    pendingContent = pending.content,
+                    incomingContent = incoming.content,
+                    sentMentions = meta.mentions,
+                ) || (!incomingHikariaMd.isNullOrBlank() && MessageFormatter.matchesPendingOutgoing(
+                    pendingContent = meta.content,
+                    incomingContent = incomingHikariaMd,
+                    sentMentions = meta.mentions,
+                ))
+            }
             null -> matchesFallbackPending(pending, incoming)
         }
 
@@ -7204,12 +7265,14 @@ class AppStore(
                         ) {
                             return@launch
                         }
+                        val retryMd = prepareOutgoingHikariaMarkdown(text, mentions)
                         val sentOk = sendTextViaBridge(
                             roomId = roomId,
-                            content = text,
+                            content = retryMd?.fallbackContent ?: text,
                             replyTo = replyMsg,
                             atMentions = mentions,
                             clientMsgId = pendingId,
+                            hikariaMarkdown = retryMd?.hikariaMarkdown,
                             onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                             onRejected = {
                                 onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，重试发送失败")
@@ -7235,12 +7298,14 @@ class AppStore(
                     }
                     registerAndStartPendingJob(pendingId, job)
                 } else {
+                    val retryMd = prepareOutgoingHikariaMarkdown(text, mentions)
                     val sentOk = sendTextViaBridge(
                         roomId = roomId,
-                        content = text,
+                        content = retryMd?.fallbackContent ?: text,
                         replyTo = replyMsg,
                         atMentions = mentions,
                         clientMsgId = pendingId,
+                        hikariaMarkdown = retryMd?.hikariaMarkdown,
                         onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
                         onRejected = {
                             onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，重试发送失败")
@@ -17101,12 +17166,15 @@ class AppStore(
         val pendingId = nextPendingMessageId()
         val attemptToken = outgoingSendTracker.registerInitial(roomId, pendingId, existingSnapshot)
         pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Text(text, emptyList())
+        val outgoingMd = prepareOutgoingHikariaMarkdown(text, emptyList())
+        val wireContent = outgoingMd?.fallbackContent ?: text
         val sentOk = sendTextViaBridge(
             roomId = roomId,
-            content = text,
+            content = wireContent,
             replyTo = null,
             atMentions = emptyList(),
             clientMsgId = pendingId,
+            hikariaMarkdown = outgoingMd?.hikariaMarkdown,
             onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
             onRejected = {
                 onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，消息发送失败")
@@ -17123,7 +17191,8 @@ class AppStore(
             roomId = roomId,
             senderId = self?.uin ?: 0L,
             username = self?.nick?.ifBlank { "我" } ?: "我",
-            content = text,
+            content = wireContent,
+            hikariaMarkdown = outgoingMd?.hikariaMarkdown,
             timestamp = timestamp,
             time = now,
             isSelf = true,

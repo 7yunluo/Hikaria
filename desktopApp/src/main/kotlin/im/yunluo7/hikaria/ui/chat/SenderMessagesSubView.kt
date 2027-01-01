@@ -439,6 +439,7 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
                                 DesktopMessageRow(
                                     store = store,
                                     rowPrefs = rowRenderPrefs,
+                                    showRawMarkdown = store.isMessageShowingRawMarkdown(effRoomId, msg.id),
                                     message = msg,
                                     stableKey = store.stableMessageKey(msg),
                                     originalReplyMessage = replyTarget,

@@ -285,6 +285,7 @@ import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import im.yunluo7.hikaria.protocol.ChatQuoteFormatter
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
+import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
@@ -2532,7 +2533,8 @@ fun ChatScreen(
             },
             onReEditRecalled = { msg ->
                 val sourceMsg = if (msg.system) store.reEditableRecalledMessageFor(msg.id) ?: msg else msg
-                val sanitized = RecallInfoFormatter.sanitizePreservedBody(sourceMsg)
+                val sanitized = sourceMsg.hikariaMarkdown?.takeIf { it.isNotBlank() }
+                    ?: RecallInfoFormatter.sanitizePreservedBody(sourceMsg)
                 val (editableText, mentions) = MessageFormatter.extractEditableTextAndMentions(sanitized)
                 if (editableText.isNotBlank()) {
                     pendingMentions = mentions
@@ -2896,7 +2898,16 @@ fun ChatScreen(
                             key = { index, msg ->
                                 msg.id.ifBlank { "remote_blank_${index}_${msg.time}_${msg.senderId}" }
                             },
-                            contentType = { _, msg -> classifyMessageRowContentType(msg, antiRecallEnabled) },
+                            contentType = { _, msg ->
+                                classifyMessageRowContentType(
+                                    message = msg,
+                                    antiRecallEnabled = antiRecallEnabled,
+                                    showRawMarkdown = store.isMessageShowingRawMarkdown(
+                                        msg.roomId.takeIf { it != 0L } ?: room.roomId,
+                                        msg.id,
+                                    ),
+                                )
+                            },
                         ) { index, msg ->
                             val isFocusedRow = messageFocusController.isFocusedItem(index)
                             val showIncomingAvatarSlot = (room.isGroup || showSelfAvatarInChat) && !msg.isSelf
@@ -2905,6 +2916,10 @@ fun ChatScreen(
                             }
                             val isHighlighted by remember(msg.id) {
                                 derivedStateOf { highlightedMessageId == msg.id }
+                            }
+                            val effRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                            val showRawMarkdown by remember(effRoomId, msg.id, store) {
+                                derivedStateOf { store.isMessageShowingRawMarkdown(effRoomId, msg.id) }
                             }
                             val hasAudio = remember(msg.id, msg.files) { msg.files.any { it.isAudio } }
                             val isVoicePreparing by remember(msg.id, hasAudio, voicePlayer) {
@@ -2951,6 +2966,7 @@ fun ChatScreen(
                                 showSelfAvatar = showSelfAvatarInChat && msg.isSelf,
                                 showSelfAvatarImage = showSelfAvatarInChat && msg.isSelf,
                                 antiRecallEnabled = antiRecallEnabled,
+                                showRawMarkdown = showRawMarkdown,
                                 selfUin = selfAccount?.uin ?: 0L,
                                 selfNick = selfAccount?.nick.orEmpty(),
                                 isHighlighted = isHighlighted,
@@ -3248,9 +3264,14 @@ fun ChatScreen(
                             count = displayedMessages.size,
                             key = { r -> rowKeys[displayedMessages.lastIndex - r] },
                             contentType = { r ->
+                                val itemMsg = displayedMessages[displayedMessages.lastIndex - r]
                                 classifyMessageRowContentType(
-                                    message = displayedMessages[displayedMessages.lastIndex - r],
+                                    message = itemMsg,
                                     antiRecallEnabled = antiRecallEnabled,
+                                    showRawMarkdown = store.isMessageShowingRawMarkdown(
+                                        itemMsg.roomId.takeIf { it != 0L } ?: room.roomId,
+                                        itemMsg.id,
+                                    ),
                                 )
                             },
                         ) { r ->
@@ -3356,6 +3377,10 @@ fun ChatScreen(
                                         !multiSelectMode && !isSearchActive && msg.id in plusOneMessageIdsState.value
                                     }
                                 }
+                                val effRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
+                                val showRawMarkdown by remember(effRoomId, msg.id, store) {
+                                    derivedStateOf { store.isMessageShowingRawMarkdown(effRoomId, msg.id) }
+                                }
                                 ChatMessageListRow(
                                     message = msg,
                                     stableKey = stableKey,
@@ -3378,6 +3403,7 @@ fun ChatScreen(
                                     showSelfAvatar = showSelfAvatarInChat && msg.isSelf,
                                     showSelfAvatarImage = showSelfAvatarInChat && msg.isSelf && !grouping.sameSenderAsNext,
                                     antiRecallEnabled = antiRecallEnabled,
+                                    showRawMarkdown = showRawMarkdown,
                                     reEditableOriginal = if (msg.system) store.reEditableRecalledMessageFor(msg.id) else null,
                                     selfUin = selfAccount?.uin ?: 0L,
                                     selfNick = selfAccount?.nick.orEmpty(),
@@ -6559,11 +6585,17 @@ private class LayoutCoordsHolder(var coords: LayoutCoordinates? = null)
 internal fun shouldRenderAsRecalledBubble(message: Message, antiRecallEnabled: Boolean): Boolean =
     message.deleted && !message.system && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message)
 
-internal fun classifyMessageRowContentType(message: Message, antiRecallEnabled: Boolean): String {
+internal fun classifyMessageRowContentType(
+    message: Message,
+    antiRecallEnabled: Boolean,
+    showRawMarkdown: Boolean = false,
+): String {
     if (message.system || (message.deleted && !shouldRenderAsRecalledBubble(message, antiRecallEnabled))) {
         return "system"
     }
-    if (message.isMarkdown) return "markdown"
+    if (!showRawMarkdown && MessageMarkdownParser.canRenderMessageAsMarkdown(message, antiRecallEnabled)) {
+        return "markdown"
+    }
     if (message.files.isEmpty()) {
         return if (message.replyTo != null) "reply_text" else "text"
     }
@@ -6951,6 +6983,15 @@ private fun ChatContextMenusHost(
             focusController?.endFocus()
             menuAnchorState.value = null
         },
+        isShowingRawMarkdown = { msg ->
+            store.isMessageShowingRawMarkdown(msg.roomId.takeIf { it != 0L } ?: roomId, msg.id)
+        },
+        onToggleRawMarkdown = { msg ->
+            store.toggleMessageRawMarkdown(msg.roomId.takeIf { it != 0L } ?: roomId, msg.id)
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
+            menuAnchorState.value = null
+        },
         onSaveImage = { targetMsg ->
             val targetFile = targetMsg.files.firstOrNull { it.isImage && it.url.isNotBlank() }
             menuAnchorState.value = null
@@ -7254,6 +7295,7 @@ private fun ChatMessageListRow(
     showSelfAvatar: Boolean,
     showSelfAvatarImage: Boolean,
     antiRecallEnabled: Boolean = false,
+    showRawMarkdown: Boolean = false,
     reEditableOriginal: Message? = null,
     selfUin: Long,
     selfNick: String,
@@ -7297,6 +7339,7 @@ private fun ChatMessageListRow(
         showSelfAvatar = showSelfAvatar,
         showSelfAvatarImage = showSelfAvatarImage,
         antiRecallEnabled = antiRecallEnabled,
+        showRawMarkdown = showRawMarkdown,
         reEditableOriginal = reEditableOriginal,
         selfUin = selfUin,
         selfNick = selfNick,
@@ -7364,6 +7407,7 @@ internal fun MessageRow(
     showSelfAvatar: Boolean = false,
     showSelfAvatarImage: Boolean = false,
     antiRecallEnabled: Boolean = false,
+    showRawMarkdown: Boolean = false,
     reEditableOriginal: Message? = null,
     selfUin: Long = 0L,
     selfNick: String = "",
@@ -7738,23 +7782,6 @@ internal fun MessageRow(
                     )
                 }
             }
-            val bubbleSenderHeader = if (showSenderHeader) {
-                val senderBadge = remember(message.role, message.title, senderMember?.role, senderMember?.title) {
-                    resolveSenderBadge(
-                        role = message.role ?: senderMember?.role,
-                        title = message.title?.takeIf { it.isNotBlank() } ?: senderMember?.title,
-                    )
-                }
-                BubbleSenderHeader(
-                    name = resolvedSenderName,
-                    senderId = message.senderId,
-                    badge = senderBadge,
-                    isMarkdown = message.isMarkdown,
-                )
-            } else {
-                null
-            }
-
             val sanitizedContent = remember(message.id, message.content, message.deleted, message.recallInfo) {
                 RecallInfoFormatter.sanitizePreservedBody(message)
             }
@@ -7766,6 +7793,42 @@ internal fun MessageRow(
             }
             val displayBody = remember(sanitizedContent, forwardCard) {
                 if (forwardCard != null) MessageFormatter.stripForwardMarkers(sanitizedContent) else sanitizedContent
+            }
+            val useMarkdownHeaderBadge = remember(
+                message.id,
+                message.isMarkdown,
+                message.hikariaMarkdown,
+                message.system,
+                message.deleted,
+                message.code,
+                message.files,
+                displayBody,
+                richCard,
+                showAsRecalledBubble,
+                showRawMarkdown,
+            ) {
+                !showRawMarkdown && MessageMarkdownParser.canRenderMessageAsMarkdown(
+                    message = message,
+                    displayBody = displayBody,
+                    richCard = richCard,
+                    antiRecallEnabled = showAsRecalledBubble,
+                )
+            }
+            val bubbleSenderHeader = if (showSenderHeader) {
+                val senderBadge = remember(message.role, message.title, senderMember?.role, senderMember?.title) {
+                    resolveSenderBadge(
+                        role = message.role ?: senderMember?.role,
+                        title = message.title?.takeIf { it.isNotBlank() } ?: senderMember?.title,
+                    )
+                }
+                BubbleSenderHeader(
+                    name = resolvedSenderName,
+                    senderId = message.senderId,
+                    badge = senderBadge,
+                    isMarkdown = useMarkdownHeaderBadge,
+                )
+            } else {
+                null
             }
             val resolvedReplyTo = remember(message.replyTo, originalReplyMessage) {
                 message.replyTo?.let { ReplyPreviewFormatter.enrich(it, originalReplyMessage) }
@@ -7844,6 +7907,7 @@ internal fun MessageRow(
                 onLongClick = onBubbleLongClick,
                 isFocusedForTextSelection = isFocusedForTextSelection,
                 focusedTextSelectionHost = focusedTextSelectionHost,
+                showRawMarkdown = showRawMarkdown,
                 modifier = Modifier
                     .then(bottomEnterModifier)
                     .trackPressPositionInRoot(bubblePressTracker)

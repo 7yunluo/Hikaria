@@ -143,6 +143,7 @@ import im.yunluo7.hikaria.protocol.MediaContentHashCache
 import im.yunluo7.hikaria.protocol.MessageEssenceState
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
+import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageRepeatPolicy
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -314,7 +315,11 @@ private data class DesktopMessageItemMeta(
     val dayLabel: String = "",
 )
 
-private fun resolveMessageContentType(msg: Message): String = when {
+private fun resolveMessageContentType(
+    msg: Message,
+    markdownEnabled: Boolean = true,
+    antiRecallEnabled: Boolean = false,
+): String = when {
     msg.system -> "system"
     msg.deleted -> "recalled"
     !msg.code.isNullOrBlank() -> if (msg.isSelf) "self_card" else "other_card"
@@ -322,7 +327,8 @@ private fun resolveMessageContentType(msg: Message): String = when {
     msg.files.any { it.isVideo } -> if (msg.isSelf) "self_video" else "other_video"
     msg.files.any { it.isImage } -> if (msg.isSelf) "self_image" else "other_image"
     msg.files.isNotEmpty() -> if (msg.isSelf) "self_file" else "other_file"
-    msg.isMarkdown -> if (msg.isSelf) "self_markdown" else "other_markdown"
+    markdownEnabled && MessageMarkdownParser.canRenderMessageAsMarkdown(msg, antiRecallEnabled) ->
+        if (msg.isSelf) "self_markdown" else "other_markdown"
     msg.isSelf -> "self_text"
     else -> "other_text"
 }
@@ -356,6 +362,8 @@ internal fun resolveDesktopMessageListKeys(
 private fun buildDesktopMessageItemMetas(
     messages: List<Message>,
     store: AppStore,
+    markdownEnabled: Boolean = true,
+    antiRecallEnabled: Boolean = false,
 ): List<DesktopMessageItemMeta> {
     if (messages.isEmpty()) return emptyList()
     val size = messages.size
@@ -402,7 +410,7 @@ private fun buildDesktopMessageItemMetas(
         DesktopMessageItemMeta(
             stableKey = stableKey,
             listKey = listKey,
-            contentType = resolveMessageContentType(msg),
+            contentType = resolveMessageContentType(msg, markdownEnabled = markdownEnabled, antiRecallEnabled = antiRecallEnabled),
             showDate = showDate,
             nextShowsDate = nextShowsDate,
             dateLabel = if (showDate) resolvedDayLabel else "",
@@ -575,8 +583,10 @@ fun WindowScope.ChatPane(
     val roomMessagesById = remember(messages) {
         messages.associateBy { it.id }
     }
-    val messageItemMetas = remember(messages, store) {
-        buildDesktopMessageItemMetas(messages, store)
+    val markdownEnabled = store.prefsState.markdownEnabled
+    val antiRecallEnabledForMetas = store.prefsState.antiRecallEnabled
+    val messageItemMetas = remember(messages, store, markdownEnabled, antiRecallEnabledForMetas) {
+        buildDesktopMessageItemMetas(messages, store, markdownEnabled = markdownEnabled, antiRecallEnabled = antiRecallEnabledForMetas)
     }
     val windowState = remember(store, room.roomId) {
         derivedStateOf { store.windowStateFor(room.roomId) }
@@ -3219,6 +3229,12 @@ private fun ChatMessageListItem(
     val showPlusOne by remember(message.id, selectionMode, plusOneMessageIdsState) {
         derivedStateOf { !selectionMode && message.id in plusOneMessageIdsState.value }
     }
+    val showRawMarkdown by remember(message.roomId, message.id, store) {
+        derivedStateOf {
+            val effRoomId = message.roomId.takeIf { it != 0L } ?: store.selectedRoomId ?: 0L
+            store.isMessageShowingRawMarkdown(effRoomId, message.id)
+        }
+    }
     val onToggleSelect = remember(message.id, onToggleSelectById) {
         { onToggleSelectById(message.id) }
     }
@@ -3249,6 +3265,7 @@ private fun ChatMessageListItem(
         DesktopMessageRow(
             store = store,
             rowPrefs = rowRenderPrefs,
+            showRawMarkdown = showRawMarkdown,
             message = message,
             stableKey = meta.stableKey,
             transitionController = transitionController,
@@ -4254,6 +4271,14 @@ private fun ChatMessageContextMenuHost(
             if (DesktopPlatform.copyTextToClipboard(text)) {
                 store.emitLocalToast("已复制选中文本")
             }
+        },
+        markdownEnabled = store.prefsState.markdownEnabled,
+        isShowingRawMarkdown = { msg ->
+            store.isMessageShowingRawMarkdown(msg.roomId.takeIf { it != 0L } ?: roomId, msg.id)
+        },
+        onToggleRawMarkdown = { msg ->
+            store.toggleMessageRawMarkdown(msg.roomId.takeIf { it != 0L } ?: roomId, msg.id)
+            menuAnchorState.value = null
         },
         onCopyImage = { msg ->
             menuAnchorState.value = null

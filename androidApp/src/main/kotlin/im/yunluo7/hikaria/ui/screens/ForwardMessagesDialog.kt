@@ -157,6 +157,7 @@ fun ForwardMessagesDialog(
     var messages by remember(currentCard) { mutableStateOf<List<Message>>(emptyList()) }
 
     var menuAnchor by remember(currentCard) { mutableStateOf<MessageMenuAnchor?>(null) }
+    var rawMarkdownMessageIds by remember(currentCard) { mutableStateOf<Set<String>>(emptySet()) }
     var profileTarget by remember { mutableStateOf<UserProfileTarget?>(null) }
     var galleryState by remember { mutableStateOf<Pair<List<GalleryImageItem>, Int>?>(null) }
     var stickerViewerState by remember { mutableStateOf<Pair<List<GalleryImageItem>, Int>?>(null) }
@@ -437,6 +438,7 @@ fun ForwardMessagesDialog(
                                             showSelfAvatar = showSelfAvatarInChat && msg.isSelf,
                                             showSelfAvatarImage = showSelfAvatarInChat && msg.isSelf && !grouping.sameSenderAsNext,
                                             antiRecallEnabled = antiRecallEnabled,
+                                            showRawMarkdown = msg.id in rawMarkdownMessageIds,
                                             selfUin = selfUin,
                                             selfNick = selfNick,
                                             isHighlighted = false,
@@ -726,6 +728,15 @@ fun ForwardMessagesDialog(
                     val plain = copyText.ifBlank { msg.content }
                     clipboard?.setPrimaryClip(ClipData.newPlainText("message", plain))
                     Toast.makeText(context, "已复制消息文本", Toast.LENGTH_SHORT).show()
+                    menuAnchor = null
+                },
+                isShowingRawMarkdown = { msg -> msg.id in rawMarkdownMessageIds },
+                onToggleRawMarkdown = { msg ->
+                    rawMarkdownMessageIds = if (msg.id in rawMarkdownMessageIds) {
+                        rawMarkdownMessageIds - msg.id
+                    } else {
+                        rawMarkdownMessageIds + msg.id
+                    }
                     menuAnchor = null
                 },
                 onSaveImage = { targetMsg ->

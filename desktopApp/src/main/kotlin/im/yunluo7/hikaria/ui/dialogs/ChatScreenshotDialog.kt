@@ -524,6 +524,7 @@ fun ChatScreenshotDialog(
                             DesktopMessageRow(
                                 store = store,
                                 message = msg,
+                                showRawMarkdown = store.isMessageShowingRawMarkdown(msg.roomId, msg.id),
                                 originalReplyMessage = model.originalReplyByMessageId[msg.id],
                                 prevMessage = prev,
                                 nextMessage = next,

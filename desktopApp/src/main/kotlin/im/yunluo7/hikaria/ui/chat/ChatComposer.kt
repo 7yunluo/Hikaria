@@ -785,7 +785,12 @@ fun ChatComposer(
         showAttachPanel = false
         val loadRoomId = room.roomId
         val loadSeq = ++editLoadSeq
-        val sanitized = RecallInfoFormatter.sanitizePreservedBody(target)
+        val targetHikariaMd = target.hikariaMarkdown
+        val sanitized = if (!targetHikariaMd.isNullOrBlank()) {
+            targetHikariaMd
+        } else {
+            RecallInfoFormatter.sanitizePreservedBody(target)
+        }
         val (editableText, restoredMentions) = MessageFormatter.extractEditableTextAndMentions(sanitized)
         replaceComposerText(editableText, editableText.length)
         selectedMentions.clear()

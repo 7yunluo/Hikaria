@@ -444,6 +444,9 @@ class BridgeClient(
     private var supportsSendMessageDedup: Boolean = false
 
     @Volatile
+    private var supportsHikariaPrivateProtocol: Boolean = false
+
+    @Volatile
     private var authenticated: Boolean = false
 
     private val connectionEpoch = AtomicLong(0L)
@@ -472,6 +475,7 @@ class BridgeClient(
     val supportsMessageCalendarCapability: Boolean get() = supportsMessageCalendar && isConnected
     val supportsMessageReactionUsersCapability: Boolean get() = supportsMessageReactionUsers && isConnected
     val supportsSendMessageDedupCapability: Boolean get() = supportsSendMessageDedup && isConnected
+    val supportsHikariaPrivateProtocolCapability: Boolean get() = supportsHikariaPrivateProtocol && isConnected
 
     internal fun setSocketAuthStateForTest(targetSocket: Socket?, isAuthed: Boolean) {
         socket = targetSocket
@@ -483,6 +487,10 @@ class BridgeClient(
 
     internal fun setSendMessageDedupForTest(supported: Boolean) {
         supportsSendMessageDedup = supported
+    }
+
+    internal fun setHikariaPrivateProtocolForTest(supported: Boolean) {
+        supportsHikariaPrivateProtocol = supported
     }
 
     /**
@@ -664,6 +672,7 @@ class BridgeClient(
         supportsMessageCalendar = false
         supportsMessageReactionUsers = false
         supportsSendMessageDedup = false
+        supportsHikariaPrivateProtocol = false
         if (current != null && listener != null) {
             current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
         }
@@ -749,6 +758,7 @@ class BridgeClient(
             val nextMessageCalendar = cap?.optBoolean("messageCalendar", false) == true
             val nextMessageReactionUsers = cap?.optBoolean("messageReactionUsers", false) == true
             val nextSendMessageDedup = cap?.optBoolean("sendMessageDedup", false) == true
+            val nextHikariaPrivateProtocol = cap?.optBoolean("hikariaPrivateProtocol", false) == true
             val nextVoiceCall = cap?.optBoolean("voiceCall", false) == true
             val disableIdLogin = if (cap?.has("disabledFeatures") == true) {
                 val features = cap.optJSONArray("disabledFeatures")
@@ -782,6 +792,7 @@ class BridgeClient(
             supportsMessageCalendar = nextMessageCalendar
             supportsMessageReactionUsers = nextMessageReactionUsers
             supportsSendMessageDedup = nextSendMessageDedup
+            supportsHikariaPrivateProtocol = nextHikariaPrivateProtocol
             voiceCall = nextVoiceCall
             dispatchInbound(s, gen) {
                 callbacks.onAuthSucceeded(disableIdLogin)
@@ -1436,6 +1447,7 @@ class BridgeClient(
         replyTo: Message?,
         atMentions: List<AtMention> = emptyList(),
         clientMsgId: String? = null,
+        hikariaMarkdown: String? = null,
         onAck: ((BridgeSendAck) -> Unit)? = null,
         onRejected: (() -> Unit)? = null,
     ): Boolean {
@@ -1445,6 +1457,7 @@ class BridgeClient(
             replyTo = replyTo,
             atMentions = atMentions,
             clientMsgId = clientMsgId,
+            hikariaMarkdown = hikariaMarkdown,
         )
         val ack = buildSendMessageAckCallback(onAck)
         return if (ack != null) {
@@ -1465,6 +1478,7 @@ class BridgeClient(
         imageSummary: String? = null,
         original: Boolean = false,
         clientMsgId: String? = null,
+        hikariaMarkdown: String? = null,
         onAck: ((BridgeSendAck) -> Unit)? = null,
         onFileHashReady: ((String) -> Unit)? = null,
         onHttpPostStarted: (() -> Unit)? = null,
@@ -1479,6 +1493,7 @@ class BridgeClient(
         imageSummary = imageSummary,
         original = original,
         clientMsgId = clientMsgId,
+        hikariaMarkdown = hikariaMarkdown,
         onAck = onAck,
         onFileHashReady = onFileHashReady,
         onHttpPostStarted = onHttpPostStarted,
@@ -1524,6 +1539,7 @@ class BridgeClient(
         imageSummary: String? = null,
         original: Boolean = false,
         clientMsgId: String? = null,
+        hikariaMarkdown: String? = null,
         onAck: ((BridgeSendAck) -> Unit)? = null,
         onFileHashReady: ((String) -> Unit)? = null,
         onHttpPostStarted: (() -> Unit)? = null,
@@ -1565,6 +1581,7 @@ class BridgeClient(
                     imageSummary = imageSummary,
                     originalImage = original,
                     clientMsgId = clientMsgId,
+                    hikariaMarkdown = hikariaMarkdown,
                 )
                 val request = buildMediaUploadPostRequest(
                     url = "${baseUrl.trimEnd('/')}/api/$token/sendMessage",
@@ -2908,13 +2925,23 @@ class BridgeClient(
         messageType: String? = null,
         imageSummary: String? = null,
     ): Boolean {
+        val outgoingMd = if (messageType.isNullOrBlank()) {
+            MessageMarkdownParser.buildOutgoingHikariaMarkdown(
+                rawContent = content,
+                supportsPrivateProtocol = supportsHikariaPrivateProtocolCapability,
+                hasInlineMidTextMedia = mediaItems.any { it.order != null },
+            )
+        } else {
+            null
+        }
         val payload = BridgeJsonMapper.buildForwardCopyPayload(
             roomId = targetRoomId,
-            content = content,
+            content = outgoingMd?.fallbackContent ?: content,
             mediaItems = mediaItems,
             sticker = sticker,
             messageType = messageType,
             imageSummary = imageSummary,
+            hikariaMarkdown = outgoingMd?.hikariaMarkdown,
         )
         return emitVolatileIfAuthenticated("sendMessage", payload)
     }
@@ -2948,6 +2975,7 @@ class BridgeClient(
             message,
             imageSummary = imageSummary,
             clientMsgId = clientMsgId,
+            supportsHikariaPrivateProtocol = supportsHikariaPrivateProtocolCapability,
         )
         val ack = buildSendMessageAckCallback(onAck)
         return if (ack != null) {

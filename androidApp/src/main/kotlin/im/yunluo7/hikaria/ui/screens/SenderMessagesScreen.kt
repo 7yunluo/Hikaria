@@ -441,9 +441,12 @@ internal fun SenderMessagesSubScreen(
                                     }
                                 },
                                 contentType = { r ->
+                                    val itemMsg = messages[messages.lastIndex - r]
+                                    val itemRoomId = itemMsg.roomId.takeIf { it != 0L } ?: room.roomId
                                     classifyMessageRowContentType(
-                                        message = messages[messages.lastIndex - r],
+                                        message = itemMsg,
                                         antiRecallEnabled = antiRecallEnabled,
+                                        showRawMarkdown = store.isMessageShowingRawMarkdown(itemRoomId, itemMsg.id),
                                     )
                                 },
                             ) { r ->
@@ -503,6 +506,7 @@ internal fun SenderMessagesSubScreen(
                                         showSelfAvatar = showSelfAvatarInChat && msg.isSelf,
                                         showSelfAvatarImage = showSelfAvatarInChat && msg.isSelf && !grouping.sameSenderAsNext,
                                         antiRecallEnabled = antiRecallEnabled,
+                                        showRawMarkdown = store.isMessageShowingRawMarkdown(effRoomId, msg.id),
                                         selfUin = selfUin,
                                         selfNick = selfNick,
                                         isHighlighted = false,
@@ -956,6 +960,13 @@ internal fun SenderMessagesSubScreen(
                 val plain = copyText.ifBlank { msg.content }
                 clipboard?.setPrimaryClip(ClipData.newPlainText("message", plain))
                 Toast.makeText(context, "已复制消息文本", Toast.LENGTH_SHORT).show()
+                menuAnchor = null
+            },
+            isShowingRawMarkdown = { msg ->
+                store.isMessageShowingRawMarkdown(msg.roomId.takeIf { it != 0L } ?: room.roomId, msg.id)
+            },
+            onToggleRawMarkdown = { msg ->
+                store.toggleMessageRawMarkdown(msg.roomId.takeIf { it != 0L } ?: room.roomId, msg.id)
                 menuAnchor = null
             },
             onSaveImage = { targetMsg ->

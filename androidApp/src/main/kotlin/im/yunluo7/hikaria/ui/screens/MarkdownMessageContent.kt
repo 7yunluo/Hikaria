@@ -31,6 +31,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
@@ -62,6 +64,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextLinkStyles
@@ -81,12 +85,16 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
+import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MarkdownBlock
 import im.yunluo7.hikaria.protocol.MarkdownCodeHighlighter
 import im.yunluo7.hikaria.protocol.MarkdownCodeTokenKind
+import im.yunluo7.hikaria.protocol.MentionDisplayLookup
+import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.protocol.MarkdownInline
 import im.yunluo7.hikaria.protocol.MarkdownTableAlignment
@@ -94,6 +102,7 @@ import im.yunluo7.hikaria.protocol.MarkdownTableLayoutMath
 import im.yunluo7.hikaria.protocol.MarkdownTexNode
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
+import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
@@ -159,6 +168,7 @@ private fun parseAndProcessMarkdownCached(
 internal fun MarkdownMessageContent(
     content: String,
     textColor: Color,
+    linkColor: Color? = null,
     previewMode: Boolean = false,
     focusedForTextSelection: Boolean = false,
     focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
@@ -173,8 +183,16 @@ internal fun MarkdownMessageContent(
     val blocks = remember(content, textOptions) {
         parseAndProcessMarkdownCached(content, textOptions)
     }
+    val hasPlaceholderMention = remember(blocks) {
+        blocksHavePlaceholderMention(blocks)
+    }
+    val mentionLookup = if (hasPlaceholderMention) {
+        LocalMentionDisplayLookup.current
+    } else {
+        MentionDisplayLookup.Empty
+    }
     val chatFontSizeSp = LocalChatFontSizeSp.current
-    val linkColor = if (textColor == MiuixTheme.colorScheme.onPrimary) {
+    val effectiveLinkColor = linkColor ?: if (textColor == MiuixTheme.colorScheme.onPrimary) {
         textColor
     } else {
         MiuixTheme.colorScheme.primary
@@ -191,7 +209,8 @@ internal fun MarkdownMessageContent(
         MarkdownBlockColumn(
             blocks = blocks,
             textColor = textColor,
-            linkColor = linkColor,
+            linkColor = effectiveLinkColor,
+            mentionLookup = mentionLookup,
             baseFontSizeSp = chatFontSizeSp,
             previewMode = disableInteractions,
             onLinkClick = onLinkClick,
@@ -206,6 +225,7 @@ private fun MarkdownBlockColumn(
     blocks: List<MarkdownBlock>,
     textColor: Color,
     linkColor: Color,
+    mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
     onLinkClick: (String) -> Unit,
@@ -249,16 +269,22 @@ private fun MarkdownBlockColumn(
                         block.level <= 2 -> 6.dp
                         else -> 4.dp
                     }
-                    val annotated = remember(block.inlines, textColor, linkColor, baseFontSizeSp, previewMode) {
+                    val headingLines = remember(block.inlines) { listOf(block.inlines) }
+                    val annotated = remember(headingLines, textColor, linkColor, mentionLookup, baseFontSizeSp, previewMode) {
                         buildInlineAnnotatedString(
-                            lines = listOf(block.inlines),
+                            lines = headingLines,
                             textColor = textColor,
                             linkColor = linkColor,
+                            mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp * scale,
                             previewMode = previewMode,
                             onLinkClick = linkClickForwarder,
                         )
                     }
+                    val headingInlineFaces = rememberMarkdownInlineFaces(
+                        lines = headingLines,
+                        faceSizeSp = baseFontSizeSp * scale * 1.36f,
+                    )
                     val appFontFamily = LocalAppFontFamily.current
                     val headingWeight = if (block.level <= 2) FontWeight.Bold else FontWeight.SemiBold
                     val headingStyle = remember(textColor, fontSize, lineHeight, headingWeight, appFontFamily) {
@@ -278,6 +304,7 @@ private fun MarkdownBlockColumn(
                             text = annotated,
                             style = headingStyle,
                             textColor = textColor,
+                            inlineContent = headingInlineFaces,
                         )
                         if (block.level == 1) {
                             Box(
@@ -295,6 +322,7 @@ private fun MarkdownBlockColumn(
                         lines = block.lines,
                         textColor = textColor,
                         linkColor = linkColor,
+                        mentionLookup = mentionLookup,
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
                         onLinkClick = onLinkClick,
@@ -323,6 +351,7 @@ private fun MarkdownBlockColumn(
                             blocks = block.blocks,
                             textColor = textColor.copy(alpha = 0.88f),
                             linkColor = linkColor,
+                            mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
                             onLinkClick = onLinkClick,
@@ -337,6 +366,7 @@ private fun MarkdownBlockColumn(
                         list = block,
                         textColor = textColor,
                         linkColor = linkColor,
+                        mentionLookup = mentionLookup,
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
                         onLinkClick = onLinkClick,
@@ -367,6 +397,7 @@ private fun MarkdownBlockColumn(
                         table = block,
                         textColor = textColor,
                         linkColor = linkColor,
+                        mentionLookup = mentionLookup,
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
                         onLinkClick = onLinkClick,
@@ -387,6 +418,7 @@ private fun MarkdownParagraphBlock(
     lines: List<List<MarkdownInline>>,
     textColor: Color,
     linkColor: Color,
+    mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
     onLinkClick: (String) -> Unit,
@@ -422,20 +454,26 @@ private fun MarkdownParagraphBlock(
                 }
 
                 is ParagraphPart.TextLines -> {
-                    val annotated = remember(part.lines, textColor, linkColor, baseFontSizeSp, previewMode) {
+                    val annotated = remember(part.lines, textColor, linkColor, mentionLookup, baseFontSizeSp, previewMode) {
                         buildInlineAnnotatedString(
                             lines = part.lines,
                             textColor = textColor,
                             linkColor = linkColor,
+                            mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
                             onLinkClick = linkClickForwarder,
                         )
                     }
+                    val inlineFaces = rememberMarkdownInlineFaces(
+                        lines = part.lines,
+                        faceSizeSp = lineHeightSp,
+                    )
                     MarkdownRichText(
                         text = annotated,
                         style = paragraphStyle,
                         textColor = textColor,
+                        inlineContent = inlineFaces,
                     )
                 }
             }
@@ -616,6 +654,7 @@ private fun MarkdownBulletListBlock(
     list: MarkdownBlock.BulletList,
     textColor: Color,
     linkColor: Color,
+    mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
     onLinkClick: (String) -> Unit,
@@ -689,6 +728,7 @@ private fun MarkdownBulletListBlock(
                             lines = item.lines,
                             textColor = if (item.checked == true) textColor.copy(alpha = 0.72f) else textColor,
                             linkColor = linkColor,
+                            mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
                             onLinkClick = onLinkClick,
@@ -701,6 +741,7 @@ private fun MarkdownBulletListBlock(
                             list = nested,
                             textColor = textColor,
                             linkColor = linkColor,
+                            mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
                             onLinkClick = onLinkClick,
@@ -890,6 +931,7 @@ private fun MarkdownTableBlock(
     table: MarkdownBlock.Table,
     textColor: Color,
     linkColor: Color,
+    mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
     onLinkClick: (String) -> Unit,
@@ -1010,16 +1052,22 @@ private fun MarkdownTableBlock(
                                 MarkdownTableAlignment.RIGHT -> TextAlign.End
                                 MarkdownTableAlignment.LEFT -> TextAlign.Start
                             }
-                            val annotated = remember(cell, textColor, linkColor, cellFontSizeSp, previewMode) {
+                            val cellLines = remember(cell) { listOf(cell) }
+                            val annotated = remember(cellLines, textColor, linkColor, mentionLookup, cellFontSizeSp, previewMode) {
                                 buildInlineAnnotatedString(
-                                    lines = listOf(cell),
+                                    lines = cellLines,
                                     textColor = textColor,
                                     linkColor = linkColor,
+                                    mentionLookup = mentionLookup,
                                     baseFontSizeSp = cellFontSizeSp,
                                     previewMode = previewMode,
                                     onLinkClick = linkClickForwarder,
                                 )
                             }
+                            val cellInlineFaces = rememberMarkdownInlineFaces(
+                                lines = cellLines,
+                                faceSizeSp = cellFontSizeSp * 1.42f,
+                            )
                             val cellStyle = remember(textColor, cellFontSize, cellLineHeight, isHeader, textAlign, appFontFamily) {
                                 TextStyle(
                                     color = textColor,
@@ -1041,6 +1089,7 @@ private fun MarkdownTableBlock(
                                     text = annotated,
                                     style = cellStyle,
                                     textColor = textColor,
+                                    inlineContent = cellInlineFaces,
                                 )
                             }
                         }
@@ -1123,6 +1172,7 @@ private fun MarkdownRichText(
     text: AnnotatedString,
     style: TextStyle,
     textColor: Color,
+    inlineContent: Map<String, InlineTextContent> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
     val codeRanges = remember(text) {
@@ -1132,6 +1182,7 @@ private fun MarkdownRichText(
         BasicText(
             text = text,
             style = style,
+            inlineContent = inlineContent,
             modifier = modifier,
         )
         return
@@ -1144,6 +1195,7 @@ private fun MarkdownRichText(
     BasicText(
         text = text,
         style = style,
+        inlineContent = inlineContent,
         onTextLayout = { textLayoutResult = it },
         modifier = modifier.drawBehind {
             val layout = textLayoutResult ?: return@drawBehind
@@ -1259,12 +1311,125 @@ private class InlineStyleCache(
     val linkTextStyles: TextLinkStyles by lazy(LazyThreadSafetyMode.NONE) {
         TextLinkStyles(style = linkSpanStyle)
     }
+    val mentionSpanStyle: SpanStyle by lazy(LazyThreadSafetyMode.NONE) {
+        SpanStyle(
+            color = linkColor,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+private fun blocksHavePlaceholderMention(blocks: List<MarkdownBlock>): Boolean {
+    for (block in blocks) {
+        when (block) {
+            is MarkdownBlock.Heading -> if (inlinesHavePlaceholderMention(block.inlines)) return true
+            is MarkdownBlock.Paragraph -> if (block.lines.any(::inlinesHavePlaceholderMention)) return true
+            is MarkdownBlock.BlockQuote -> if (blocksHavePlaceholderMention(block.blocks)) return true
+            is MarkdownBlock.BulletList -> {
+                for (item in block.items) {
+                    if (item.lines.any(::inlinesHavePlaceholderMention)) return true
+                    if (item.nestedLists.any { blocksHavePlaceholderMention(listOf(it)) }) return true
+                }
+            }
+            is MarkdownBlock.Table -> {
+                if (block.headers.any(::inlinesHavePlaceholderMention)) return true
+                if (block.rows.any { row -> row.any(::inlinesHavePlaceholderMention) }) return true
+            }
+            else -> Unit
+        }
+    }
+    return false
+}
+
+private fun inlinesHavePlaceholderMention(inlines: List<MarkdownInline>): Boolean {
+    for (inline in inlines) {
+        when (inline) {
+            is MarkdownInline.Mention -> if (MessageFormatter.isPlaceholderAtDisplay(inline.display, inline.qq)) return true
+            is MarkdownInline.Bold -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.BoldUnderline -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.Italic -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.BoldItalic -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.Strikethrough -> if (inlinesHavePlaceholderMention(inline.children)) return true
+            is MarkdownInline.Link -> if (inlinesHavePlaceholderMention(inline.label)) return true
+            else -> Unit
+        }
+    }
+    return false
+}
+
+private fun collectInlineFaces(lines: List<List<MarkdownInline>>): List<MarkdownInline.Face> {
+    var faces: MutableList<MarkdownInline.Face>? = null
+    fun visit(inlines: List<MarkdownInline>) {
+        for (inline in inlines) {
+            when (inline) {
+                is MarkdownInline.Face -> {
+                    val list = faces ?: ArrayList<MarkdownInline.Face>(2).also { faces = it }
+                    list.add(inline)
+                }
+                is MarkdownInline.Bold -> visit(inline.children)
+                is MarkdownInline.BoldUnderline -> visit(inline.children)
+                is MarkdownInline.Italic -> visit(inline.children)
+                is MarkdownInline.BoldItalic -> visit(inline.children)
+                is MarkdownInline.Strikethrough -> visit(inline.children)
+                is MarkdownInline.Link -> visit(inline.label)
+                else -> Unit
+            }
+        }
+    }
+    lines.forEach(::visit)
+    return faces ?: emptyList()
+}
+
+@Composable
+private fun rememberMarkdownInlineFaces(
+    lines: List<List<MarkdownInline>>,
+    faceSizeSp: Float,
+): Map<String, InlineTextContent> {
+    val faces = remember(lines) { collectInlineFaces(lines) }
+    if (faces.isEmpty()) return emptyMap()
+    val context = LocalContext.current
+    val facePx = with(LocalDensity.current) { faceSizeSp.sp.roundToPx().coerceAtLeast(1) }
+    return remember(faces, context, facePx, faceSizeSp) {
+        buildMap {
+            faces.forEach { face ->
+                val uri = QqFaceCatalog.assetUri(face.id) ?: return@forEach
+                val key = "face_${face.id}"
+                if (!containsKey(key)) {
+                    val req = ImageRequest.Builder(context)
+                        .data(uri)
+                        .size(facePx, facePx)
+                        .scale(Scale.FIT)
+                        .precision(Precision.INEXACT)
+                        .crossfade(false)
+                        .build()
+                    put(
+                        key,
+                        InlineTextContent(
+                            Placeholder(
+                                width = faceSizeSp.sp,
+                                height = faceSizeSp.sp,
+                                placeholderVerticalAlign = PlaceholderVerticalAlign.Center,
+                            ),
+                        ) {
+                            AsyncImage(
+                                model = req,
+                                contentDescription = face.label,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        },
+                    )
+                }
+            }
+        }
+    }
 }
 
 private fun buildInlineAnnotatedString(
     lines: List<List<MarkdownInline>>,
     textColor: Color,
     linkColor: Color,
+    mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
     onLinkClick: (String) -> Unit,
@@ -1275,6 +1440,7 @@ private fun buildInlineAnnotatedString(
         appendInlines(
             inlines = lines[idx],
             styles = styles,
+            mentionLookup = mentionLookup,
             previewMode = previewMode,
             onLinkClick = onLinkClick,
         )
@@ -1284,6 +1450,7 @@ private fun buildInlineAnnotatedString(
 private fun AnnotatedString.Builder.appendInlines(
     inlines: List<MarkdownInline>,
     styles: InlineStyleCache,
+    mentionLookup: MentionDisplayLookup,
     previewMode: Boolean,
     onLinkClick: (String) -> Unit,
 ) {
@@ -1302,29 +1469,29 @@ private fun AnnotatedString.Builder.appendInlines(
             }
 
             is MarkdownInline.Bold -> withStyle(MarkdownBoldStyle) {
-                appendInlines(inline.children, styles, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
             }
 
             is MarkdownInline.BoldUnderline -> withStyle(MarkdownBoldUnderlineStyle) {
-                appendInlines(inline.children, styles, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
             }
 
             is MarkdownInline.Italic -> withStyle(MarkdownItalicStyle) {
-                appendInlines(inline.children, styles, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
             }
 
             is MarkdownInline.BoldItalic -> withStyle(MarkdownBoldItalicStyle) {
-                appendInlines(inline.children, styles, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
             }
 
             is MarkdownInline.Strikethrough -> withStyle(MarkdownStrikethroughStyle) {
-                appendInlines(inline.children, styles, previewMode, onLinkClick)
+                appendInlines(inline.children, styles, mentionLookup, previewMode, onLinkClick)
             }
 
             is MarkdownInline.Link -> {
                 if (previewMode) {
                     withStyle(styles.linkSpanStyle) {
-                        appendInlines(inline.label, styles, true, onLinkClick)
+                        appendInlines(inline.label, styles, mentionLookup, true, onLinkClick)
                     }
                 } else {
                     withLink(
@@ -1334,7 +1501,7 @@ private fun AnnotatedString.Builder.appendInlines(
                             linkInteractionListener = { onLinkClick(inline.url) },
                         ),
                     ) {
-                        appendInlines(inline.label, styles, false, onLinkClick)
+                        appendInlines(inline.label, styles, mentionLookup, false, onLinkClick)
                     }
                 }
             }
@@ -1350,6 +1517,25 @@ private fun AnnotatedString.Builder.appendInlines(
                     defaultColor = styles.textColor,
                     baseFontSizeSp = styles.baseFontSizeSp,
                 )
+            }
+
+            is MarkdownInline.Mention -> {
+                val resolvedDisplay = if (mentionLookup.isEmpty) {
+                    inline.display
+                } else {
+                    MessageFormatter.resolveMentionDisplay(inline.qq, inline.display, mentionLookup::resolve)
+                }
+                withStyle(styles.mentionSpanStyle) {
+                    append(resolvedDisplay)
+                }
+            }
+
+            is MarkdownInline.Face -> {
+                if (QqFaceCatalog.assetUri(inline.id) != null) {
+                    appendInlineContent("face_${inline.id}", "[${inline.label}]")
+                } else {
+                    append("[${inline.label}]")
+                }
             }
         }
     }

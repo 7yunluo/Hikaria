@@ -121,6 +121,7 @@ import im.yunluo7.hikaria.protocol.LocalMentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MediaVisualMetaCache
 import im.yunluo7.hikaria.protocol.MentionDisplayLookup
 import im.yunluo7.hikaria.protocol.MessageFormatter
+import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -591,6 +592,7 @@ internal fun MessageVisualContent(
     focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
     grouping: MessageBubbleGrouping = MessageBubbleGrouping(),
     senderHeader: BubbleSenderHeader? = null,
+    showRawMarkdown: Boolean = false,
     onTextPositioned: ((LayoutCoordinates) -> Unit)? = null,
     onReplyPositioned: ((LayoutCoordinates) -> Unit)? = null,
     onVoicePlayButtonPositioned: ((LayoutCoordinates) -> Unit)? = null,
@@ -679,7 +681,42 @@ internal fun MessageVisualContent(
         isEffectiveSticker(idx, message.files[idx])
     }
 
-    val hasSpecialBubbleContent = forwardCard != null || richCard != null || message.buttonRows.isNotEmpty() || message.isMarkdown
+    val effectiveTextBody = remember(
+        message.id,
+        message.hikariaMarkdown,
+        message.system,
+        message.deleted,
+        displayBody,
+        isRecalled,
+    ) {
+        MessageMarkdownParser.resolveEffectiveMarkdownBody(
+            message = message,
+            displayBody = displayBody,
+            antiRecallEnabled = isRecalled,
+        )
+    }
+    val isMarkdownCandidate = remember(
+        message.id,
+        message.isMarkdown,
+        message.hikariaMarkdown,
+        message.system,
+        message.deleted,
+        message.code,
+        message.files,
+        displayBody,
+        richCard,
+        isRecalled,
+    ) {
+        MessageMarkdownParser.canRenderMessageAsMarkdown(
+            message = message,
+            displayBody = displayBody,
+            richCard = richCard,
+            antiRecallEnabled = isRecalled,
+        )
+    }
+    val useMarkdown = isMarkdownCandidate && !showRawMarkdown
+
+    val hasSpecialBubbleContent = forwardCard != null || richCard != null || message.buttonRows.isNotEmpty() || useMarkdown
     val mode = when {
         (displayBody.isBlank() && !hasSpecialBubbleContent && allEffectiveStickers) ||
             (standaloneFace != null && !hasSpecialBubbleContent) ->
@@ -695,6 +732,16 @@ internal fun MessageVisualContent(
 
     val suppressBubbleInteractions = previewMode || isFocusedForTextSelection
     val primaryColor = MiuixTheme.colorScheme.primary
+    val markdownLinkColor = remember(message.isSelf, effectiveBubbleBg, bubbleFg, primaryColor) {
+        if (
+            message.isSelf &&
+            kotlin.math.abs(effectiveBubbleBg.luminance() - primaryColor.luminance()) < 0.16f
+        ) {
+            bubbleFg
+        } else {
+            primaryColor
+        }
+    }
     val bubbleSelectionColors = remember(message.isSelf, effectiveBubbleBg, bubbleFg, primaryColor) {
         val accent = if (
             message.isSelf &&
@@ -1531,7 +1578,7 @@ internal fun MessageVisualContent(
                                         selectionColors = bubbleSelectionColors,
                                     ) {
                                         RichMessageText(
-                                            displayBody = displayBody,
+                                            displayBody = effectiveTextBody,
                                             textColor = bubbleFg,
                                             linksEnabled = !isFocusedForTextSelection,
                                             onTextLayout = onTextLayout,
@@ -1614,8 +1661,8 @@ internal fun MessageVisualContent(
         MessageVisualMode.STANDARD_BUBBLE -> {
             NonInlineSection {
                 val showHighlight = isHighlighted && !previewMode
-                val showTextBody = remember(displayBody, richCard, message.code) {
-                    displayBody.isNotBlank() &&
+                val showTextBody = remember(effectiveTextBody, displayBody, richCard, message.code) {
+                    effectiveTextBody.isNotBlank() &&
                         (richCard == null || !MessageFormatter.isRedundantCardContent(displayBody, richCard, message.code))
                 }
                 val indexedVisibleFiles = remember(message.files, richCard) {
@@ -1630,7 +1677,7 @@ internal fun MessageVisualContent(
                     }
                 }
                 val hasVisibleButtons = message.buttonRows.isNotEmpty() && !message.deleted
-                val useInlineTimestamp = showTextBody && !message.isMarkdown && !hasVisibleButtons
+                val useInlineTimestamp = showTextBody && !useMarkdown && !hasVisibleButtons
                 val isPureVoiceMessage = !showTextBody &&
                     indexedVisibleFiles.size == 1 &&
                     indexedVisibleFiles[0].second.isAudio &&
@@ -2102,37 +2149,52 @@ internal fun MessageVisualContent(
                         attachmentsSlot?.invoke()
 
                         if (showTextBody) {
-                            MarkdownMessageContent(
-                                content = displayBody,
-                                textColor = fsBodyColor,
-                                previewMode = previewMode,
-                                focusedForTextSelection = isFocusedForTextSelection,
-                                focusedTextSelectionHost = focusedTextSelectionHost,
-                                selectionKey = "${message.id}_md_fs",
-                                selectionColors = bubbleSelectionColors,
-                                onLinkClick = { url ->
-                                    if (!suppressBubbleInteractions) {
-                                        if (multiSelectMode) onToggleSelect() else onMarkdownLinkClick(url)
-                                    }
-                                },
-                                onImageClick = { url, alt ->
-                                    if (!suppressBubbleInteractions) {
-                                        when {
-                                            multiSelectMode -> onToggleSelect()
-                                            isSearchActive -> onLocateInContext()
-                                            else -> onPreviewImage(
-                                                MessageFile(
-                                                    type = "image/png",
-                                                    url = url,
-                                                    name = alt.ifBlank { null },
-                                                ),
-                                                false,
-                                            )
+                            if (useMarkdown) {
+                                MarkdownMessageContent(
+                                    content = effectiveTextBody,
+                                    textColor = fsBodyColor,
+                                    previewMode = previewMode,
+                                    focusedForTextSelection = isFocusedForTextSelection,
+                                    focusedTextSelectionHost = focusedTextSelectionHost,
+                                    selectionKey = "${message.id}_md_fs",
+                                    selectionColors = bubbleSelectionColors,
+                                    onLinkClick = { url ->
+                                        if (!suppressBubbleInteractions) {
+                                            if (multiSelectMode) onToggleSelect() else onMarkdownLinkClick(url)
                                         }
-                                    }
-                                },
-                                onLongClick = onLongPressAction,
-                            )
+                                    },
+                                    onImageClick = { url, alt ->
+                                        if (!suppressBubbleInteractions) {
+                                            when {
+                                                multiSelectMode -> onToggleSelect()
+                                                isSearchActive -> onLocateInContext()
+                                                else -> onPreviewImage(
+                                                    MessageFile(
+                                                        type = "image/png",
+                                                        url = url,
+                                                        name = alt.ifBlank { null },
+                                                    ),
+                                                    false,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onLongClick = onLongPressAction,
+                                )
+                            } else {
+                                FocusedSelectableTextHost(
+                                    enabled = isFocusedForTextSelection && !previewMode,
+                                    selectionHost = focusedTextSelectionHost,
+                                    selectionKey = "${message.id}_raw_fs",
+                                    selectionColors = bubbleSelectionColors,
+                                ) {
+                                    RichMessageText(
+                                        displayBody = effectiveTextBody,
+                                        textColor = fsBodyColor,
+                                        linksEnabled = !isFocusedForTextSelection,
+                                    )
+                                }
+                            }
                         }
 
                         if (hasVisibleButtons) {
@@ -2200,7 +2262,7 @@ internal fun MessageVisualContent(
                                     selectionColors = bubbleSelectionColors,
                                 ) {
                                     RichMessageText(
-                                        displayBody = displayBody,
+                                        displayBody = effectiveTextBody,
                                         textColor = bubbleFg,
                                         linksEnabled = !isFocusedForTextSelection,
                                         onTextLayout = onTextLayout,
@@ -2234,10 +2296,11 @@ internal fun MessageVisualContent(
                                 attachmentsSlot?.invoke()
 
                                 if (showTextBody) {
-                                    if (message.isMarkdown) {
+                                    if (useMarkdown) {
                                         MarkdownMessageContent(
-                                            content = displayBody,
+                                            content = effectiveTextBody,
                                             textColor = bubbleFg,
+                                            linkColor = markdownLinkColor,
                                             previewMode = previewMode,
                                             focusedForTextSelection = isFocusedForTextSelection,
                                             focusedTextSelectionHost = focusedTextSelectionHost,
@@ -2274,7 +2337,7 @@ internal fun MessageVisualContent(
                                             selectionColors = bubbleSelectionColors,
                                         ) {
                                             RichMessageText(
-                                                displayBody = displayBody,
+                                                displayBody = effectiveTextBody,
                                                 textColor = bubbleFg,
                                                 linksEnabled = !isFocusedForTextSelection,
                                             )

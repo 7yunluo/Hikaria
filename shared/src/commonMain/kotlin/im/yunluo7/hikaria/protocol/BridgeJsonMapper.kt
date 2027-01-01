@@ -202,6 +202,7 @@ object BridgeJsonMapper {
             code = obj.optNullableString("code"),
             buttonRows = parseButtonRows(obj.optJSONArray("button_rows")),
             isMarkdown = obj.optTruthyBoolean("markdown", false),
+            hikariaMarkdown = parseHikariaMarkdownFromMirai(obj.optJSONObject("mirai")),
             roomName = obj.optNullableString("_roomName"),
             mention = if (roomId < 0L) parseMentionValue(obj.opt("at")) else MentionType.NONE,
         )
@@ -239,6 +240,20 @@ object BridgeJsonMapper {
             body = dataObj?.optNullableString("body").orEmpty(),
             imageUrl = imageUrl,
         )
+    }
+
+    private val HIKARIA_MIRAI_KEYS = arrayOf("hikaria", "hikari", "Hikaria", "Hikari")
+
+    fun parseHikariaMarkdownFromMirai(miraiObj: JSONObject?): String? {
+        if (miraiObj == null) return null
+        for (key in HIKARIA_MIRAI_KEYS) {
+            val payload = miraiObj.optJSONObject(key) ?: continue
+            val md = payload.optNullableString("markdown")?.takeIf { it.isNotBlank() }
+            if (md != null) {
+                return md.take(MessageMarkdownParser.HIKARIA_MIRAI_MAX_MARKDOWN_CHARS)
+            }
+        }
+        return null
     }
 
     private fun parseButtonRows(arr: JSONArray?): List<List<MessageButton>> {
@@ -671,6 +686,11 @@ object BridgeJsonMapper {
         } else {
             existing.isMarkdown
         }
+        val nextHikariaMarkdown = if (partialObj.has("mirai")) {
+            parseHikariaMarkdownFromMirai(partialObj.optJSONObject("mirai"))
+        } else {
+            existing.hikariaMarkdown
+        }
         val nextButtonRows = if (partialObj.has("button_rows")) {
             parseButtonRows(partialObj.optJSONArray("button_rows"))
         } else {
@@ -694,6 +714,7 @@ object BridgeJsonMapper {
             files = nextFiles,
             reactions = nextReactions,
             isMarkdown = nextIsMarkdown,
+            hikariaMarkdown = nextHikariaMarkdown,
             buttonRows = nextButtonRows,
             code = nextCode,
             replyTo = nextReplyTo,
@@ -796,11 +817,20 @@ object BridgeJsonMapper {
         imageSummary: String? = null,
         originalImage: Boolean = false,
         clientMsgId: String? = null,
+        hikariaMarkdown: String? = null,
     ): JSONObject = JSONObject().apply {
         put("roomId", roomId)
         put("content", content)
         if (!clientMsgId.isNullOrBlank()) {
             put("clientMsgId", clientMsgId)
+        }
+        if (!hikariaMarkdown.isNullOrBlank()) {
+            put(
+                "hikaria",
+                JSONObject()
+                    .put("v", MessageMarkdownParser.HIKARIA_MIRAI_PROTOCOL_VERSION)
+                    .put("markdown", hikariaMarkdown),
+            )
         }
         val atArray = JSONArray()
         for (mention in atMentions) {
@@ -1022,8 +1052,16 @@ object BridgeJsonMapper {
         val videos = message.files.filter { it.isVideo }
         val documents = message.files.filter { !it.isImage && !it.isAudio && !it.isVideo }
 
+        val preferredSourceText = if (
+            !message.hikariaMarkdown.isNullOrBlank() &&
+            images.none { it.order != null }
+        ) {
+            message.hikariaMarkdown
+        } else {
+            message.content
+        }
         val (sanitizedText, shiftedOrders) = stripForwardTextAndShiftOrders(
-            rawContent = message.content,
+            rawContent = preferredSourceText,
             isMarkdown = message.isMarkdown,
             orders = images.map { it.order },
         )
@@ -1071,11 +1109,20 @@ object BridgeJsonMapper {
         messageType: String? = null,
         imageSummary: String? = null,
         clientMsgId: String? = null,
+        hikariaMarkdown: String? = null,
     ): JSONObject = JSONObject().apply {
         put("roomId", roomId)
         put("content", content)
         if (!clientMsgId.isNullOrBlank()) {
             put("clientMsgId", clientMsgId)
+        }
+        if (!hikariaMarkdown.isNullOrBlank() && messageType.isNullOrBlank()) {
+            put(
+                "hikaria",
+                JSONObject()
+                    .put("v", MessageMarkdownParser.HIKARIA_MIRAI_PROTOCOL_VERSION)
+                    .put("markdown", hikariaMarkdown),
+            )
         }
         put("at", JSONArray())
         if (!messageType.isNullOrBlank()) {
@@ -1129,22 +1176,43 @@ object BridgeJsonMapper {
         message: Message,
         imageSummary: String? = null,
         clientMsgId: String? = null,
+        supportsHikariaPrivateProtocol: Boolean = false,
     ): JSONObject = JSONObject().apply {
         val cleanCode = message.code?.trim().orEmpty()
         val useCardMode = cleanCode.isNotEmpty()
+        val hasInlineMidTextOrder = message.files.any { it.isImage && it.order != null }
+        val repeatHikariaMarkdown = if (!useCardMode && !hasInlineMidTextOrder) {
+            message.hikariaMarkdown?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val sourceContent = when {
+            useCardMode -> cleanCode
+            repeatHikariaMarkdown != null && supportsHikariaPrivateProtocol -> message.content
+            repeatHikariaMarkdown != null -> repeatHikariaMarkdown
+            else -> message.content
+        }
         val hasAtMarkup = !useCardMode && (
-            message.content.contains("IcaAt", ignoreCase = true) ||
-                message.content.contains("IcalinguaAt", ignoreCase = true)
+            sourceContent.contains("IcaAt", ignoreCase = true) ||
+                sourceContent.contains("IcalinguaAt", ignoreCase = true)
             )
         val (effectiveContent, extractedMentions) = if (hasAtMarkup) {
-            MessageFormatter.extractEditableTextAndMentions(message.content)
+            MessageFormatter.extractEditableTextAndMentions(sourceContent)
         } else {
-            (if (useCardMode) cleanCode else message.content) to emptyList()
+            sourceContent to emptyList()
         }
         put("roomId", roomId)
         put("content", effectiveContent)
         if (!clientMsgId.isNullOrBlank()) {
             put("clientMsgId", clientMsgId)
+        }
+        if (repeatHikariaMarkdown != null && supportsHikariaPrivateProtocol) {
+            put(
+                "hikaria",
+                JSONObject()
+                    .put("v", MessageMarkdownParser.HIKARIA_MIRAI_PROTOCOL_VERSION)
+                    .put("markdown", repeatHikariaMarkdown),
+            )
         }
         val atArray = JSONArray()
         for (mention in extractedMentions) {
