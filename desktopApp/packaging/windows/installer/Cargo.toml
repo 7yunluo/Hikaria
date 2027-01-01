@@ -1,6 +1,6 @@
 [package]
 name = "hikaria-installer"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Hikaria 琉光 Windows 安装与卸载程序"
 license = "GPL-3.0-or-later"

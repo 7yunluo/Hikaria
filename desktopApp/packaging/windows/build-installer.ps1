@@ -26,7 +26,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     if ($GradleText -match 'version\s*=\s*"([^"]+)"') {
         $Version = $Matches[1]
     } else {
-        $Version = "1.0.0"
+        $Version = "1.1.0"
     }
 }
 

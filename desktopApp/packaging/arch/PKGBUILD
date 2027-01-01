@@ -1,6 +1,6 @@
 # Maintainer: 7yunluo
 _base_pkgname=hikaria-desktop
-pkgver="${HIKARIA_PKGVER:-1.0.0}"
+pkgver="${HIKARIA_PKGVER:-1.1.0}"
 pkgrel=1
 if [[ "${HIKARIA_NIGHTLY_PKG:-0}" == "1" ]]; then
   pkgname="${_base_pkgname}-nightly"

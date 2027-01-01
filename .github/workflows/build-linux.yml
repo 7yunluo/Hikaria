@@ -92,7 +92,7 @@ jobs:
               HIKARIA_PKGVER="$(git describe --tags --match 'v*' --long | sed 's/^v//;s/-/.r/;s/-/./g')"
             else
               VERSION="$(sed -n 's/^[[:space:]]*packageVersion[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' desktopApp/build.gradle.kts | head -n 1)"
-              HIKARIA_PKGVER="${VERSION:-1.0.0}.r$(git rev-list --count HEAD).g$(git rev-parse --short HEAD)"
+              HIKARIA_PKGVER="${VERSION:-1.1.0}.r$(git rev-list --count HEAD).g$(git rev-parse --short HEAD)"
             fi
           fi
           export HIKARIA_NIGHTLY_PKG HIKARIA_PKGVER
