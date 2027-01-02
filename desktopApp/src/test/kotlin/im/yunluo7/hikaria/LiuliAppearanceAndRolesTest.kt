@@ -649,6 +649,7 @@ class LiuliAppearanceAndRolesTest {
         val recalledPreserved = textMsg.copy(deleted = true, recallInfo = "Alice 撤回了一条消息")
         assertFalse(shouldRenderAsRecalledBubble(recalledPreserved, antiRecallEnabled = false))
         assertTrue(shouldRenderAsRecalledBubble(recalledPreserved, antiRecallEnabled = true))
+        assertTrue(shouldRenderAsRecalledBubble(recalledPreserved.copy(reveal = true), antiRecallEnabled = false))
 
         val recalledEmpty = Message(
             id = "rec-empty",

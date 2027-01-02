@@ -6628,7 +6628,7 @@ private class ChatRowCallbacks(
 private class LayoutCoordsHolder(var coords: LayoutCoordinates? = null)
 
 internal fun shouldRenderAsRecalledBubble(message: Message, antiRecallEnabled: Boolean): Boolean =
-    message.deleted && !message.system && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message)
+    RecallInfoFormatter.isRecalledContentVisible(message, antiRecallEnabled)
 
 internal fun classifyMessageRowContentType(
     message: Message,
@@ -7120,6 +7120,12 @@ private fun ChatContextMenusHost(
             menuAnchorState.value = null
             focusController?.endFocus()
             store.recallMessage(roomId, msg.id)
+        },
+        onRevealRecalled = { msg ->
+            focusedTextSelectionHost?.clearSelection()
+            focusController?.endFocus()
+            menuAnchorState.value = null
+            store.revealMessage(roomId, msg.id)
         },
         onDelete = { msg ->
             onRequestDelete(msg)

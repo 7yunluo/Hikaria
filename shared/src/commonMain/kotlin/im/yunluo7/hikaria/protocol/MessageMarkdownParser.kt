@@ -726,7 +726,7 @@ object MessageMarkdownParser {
         antiRecallEnabled: Boolean = false,
     ): String {
         if (message.system) return displayBody
-        if (message.deleted && !(antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message))) {
+        if (message.deleted && !RecallInfoFormatter.isRecalledContentVisible(message, antiRecallEnabled)) {
             return displayBody
         }
         return message.hikariaMarkdown?.takeIf { it.isNotBlank() } ?: displayBody
@@ -746,7 +746,7 @@ object MessageMarkdownParser {
         antiRecallEnabled: Boolean = false,
     ): Boolean {
         if (message.system) return false
-        if (message.deleted && !(antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message))) {
+        if (message.deleted && !RecallInfoFormatter.isRecalledContentVisible(message, antiRecallEnabled)) {
             return false
         }
         val effectiveBody = resolveEffectiveMarkdownBody(message, displayBody, antiRecallEnabled)
@@ -771,7 +771,7 @@ object MessageMarkdownParser {
         antiRecallEnabled: Boolean = false,
     ): Boolean {
         if (message.system) return false
-        if (message.deleted && !(antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message))) {
+        if (message.deleted && !RecallInfoFormatter.isRecalledContentVisible(message, antiRecallEnabled)) {
             return false
         }
         val sanitized = RecallInfoFormatter.sanitizePreservedBody(message)

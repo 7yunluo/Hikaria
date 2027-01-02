@@ -31,6 +31,8 @@ class RoomsAndChatPerfTest {
         content: String = "hello",
         system: Boolean = false,
         deleted: Boolean = false,
+        reveal: Boolean = false,
+        recallInfo: String? = null,
         isMarkdown: Boolean = false,
         replyTo: ReplyPreview? = null,
         files: List<MessageFile> = emptyList(),
@@ -44,6 +46,8 @@ class RoomsAndChatPerfTest {
         time = time,
         system = system,
         deleted = deleted,
+        reveal = reveal,
+        recallInfo = recallInfo,
         isMarkdown = isMarkdown,
         replyTo = replyTo,
         files = files,
@@ -99,6 +103,13 @@ class RoomsAndChatPerfTest {
         )
         assertEquals("system", classifyMessageRowContentType(sampleMessage("m4", system = true), antiRecallEnabled = false))
         assertEquals("system", classifyMessageRowContentType(sampleMessage("m5", deleted = true), antiRecallEnabled = false))
+        assertEquals(
+            "text",
+            classifyMessageRowContentType(
+                sampleMessage("m5_revealed", content = "撤回前文本", deleted = true, recallInfo = "Alice 撤回了一条消息", reveal = true),
+                antiRecallEnabled = false,
+            ),
+        )
         assertEquals(
             "voice",
             classifyMessageRowContentType(

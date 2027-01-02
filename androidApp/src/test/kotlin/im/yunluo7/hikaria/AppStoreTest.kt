@@ -766,6 +766,34 @@ class AppStoreTest {
     }
 
     @Test
+    fun revealMessageRevealsSingleRecalledMessageAndSurvivesRefresh() {
+        val store = createSeededStore()
+        assertFalse(store.prefsState.antiRecallEnabled)
+        val roomId = -98241021L
+        val target = Message(
+            id = "peer-recalled-reveal",
+            roomId = roomId,
+            senderId = 123456L,
+            username = "林澈",
+            content = "单条展开的撤回内容",
+            timestamp = "15:01",
+            time = 1_800_000_001_000L,
+            deleted = true,
+            reveal = false,
+            recallInfo = "林澈 撤回了一条消息",
+        )
+        store.applySetMessages(roomId, store.messagesFor(roomId) + target)
+        store.revealMessage(roomId, target.id)
+
+        assertFalse(store.prefsState.antiRecallEnabled)
+        assertTrue(store.messagesFor(roomId).first { it.id == target.id }.reveal)
+
+        // 模拟服务端快照未携带 reveal=true 刷新后仍保持展开状态
+        store.applySetMessages(roomId, store.messagesFor(roomId).map { if (it.id == target.id) target else it })
+        assertTrue(store.messagesFor(roomId).first { it.id == target.id }.reveal)
+    }
+
+    @Test
     fun toggleReactionByIdAndTypeHandlesQqFaceWithoutEmojiCollision() {
         val store = AppStore()
         val roomId = -98241021L

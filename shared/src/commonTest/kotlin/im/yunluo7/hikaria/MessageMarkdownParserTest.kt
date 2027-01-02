@@ -127,6 +127,26 @@ class MessageMarkdownParserTest {
     }
 
     @Test
+    fun rendersMarkdownForRevealedRecalledMessageWithoutGlobalAntiRecall() {
+        val recalledMarkdown = Message(
+            id = "md-recalled",
+            roomId = -1001L,
+            senderId = 42L,
+            username = "Alice",
+            content = "# 标题\n**加粗**",
+            timestamp = "12:00",
+            time = 1000L,
+            deleted = true,
+            reveal = false,
+            recallInfo = "Alice 撤回了一条消息",
+            isMarkdown = true,
+        )
+        assertFalse(MessageMarkdownParser.canRenderMessageAsMarkdown(recalledMarkdown, antiRecallEnabled = false))
+        assertTrue(MessageMarkdownParser.canRenderMessageAsMarkdown(recalledMarkdown.copy(reveal = true), antiRecallEnabled = false))
+        assertTrue(MessageMarkdownParser.canRenderMessageAsMarkdown(recalledMarkdown, antiRecallEnabled = true))
+    }
+
+    @Test
     fun parsesFencedCodeBlocksPreservingIndentationAndIgnoringInnerMarkdown() {
         val backtickSource = "```ts\nfunction example() {\n\tconst value = \"<tag>\"\n    return **value**\n}\n```"
         val backtickBlocks = MessageMarkdownParser.parse(backtickSource)

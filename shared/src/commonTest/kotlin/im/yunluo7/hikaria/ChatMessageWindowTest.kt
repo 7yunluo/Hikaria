@@ -335,6 +335,14 @@ class ChatMessageWindowTest {
         val preferredRecalled = MessageWindowReducer.sortAndDedupe(listOf(activeEarlier, recalledLater))
         assertEquals(listOf(idLater), preferredRecalled.map { it.id })
         assertTrue(preferredRecalled.first().deleted)
+
+        val revealedExact = fakeMsg("exact-recalled", time = t0 * 1000L, content = "内容").copy(deleted = true, reveal = true)
+        val unrevealedExact = revealedExact.copy(reveal = false)
+        assertTrue(MessageWindowReducer.sortAndDedupe(listOf(revealedExact, unrevealedExact)).single().reveal)
+
+        val revealedDrifted = fakeMsg(idLater, time = (t0 + 1L) * 1000L, content = "内容", isSelf = true).copy(deleted = true, reveal = true)
+        val unrevealedDrifted = fakeMsg(idEarlier, time = t0 * 1000L, content = "内容", isSelf = true).copy(deleted = true, reveal = false)
+        assertTrue(MessageWindowReducer.sortAndDedupe(listOf(revealedDrifted, unrevealedDrifted)).single().reveal)
     }
 
     @Test

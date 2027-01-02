@@ -560,6 +560,7 @@ data class Message(
     val replyTo: ReplyPreview? = null,
     val reactions: List<MessageReaction> = emptyList(),
     val deleted: Boolean = false,
+    val reveal: Boolean = false,
     val system: Boolean = false,
     val recallInfo: String? = null,
     val code: String? = null,

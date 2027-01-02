@@ -159,6 +159,7 @@ import top.yukonga.miuix.kmp.icon.extended.Notes
 import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.icon.extended.Reply
 import top.yukonga.miuix.kmp.icon.extended.SelectAll
+import top.yukonga.miuix.kmp.icon.extended.Show
 import top.yukonga.miuix.kmp.icon.extended.Tune
 import top.yukonga.miuix.kmp.icon.extended.Undo
 import top.yukonga.miuix.kmp.icon.extended.Unpin
@@ -708,6 +709,7 @@ internal fun MessageContextMenu(
     onLocateMessage: ((Message) -> Unit)? = null,
     onViewCardSource: ((Message) -> Unit)? = null,
     onSetEssence: ((Message, Boolean) -> Unit)? = null,
+    onRevealRecalled: ((Message) -> Unit)? = null,
     onRecall: (Message) -> Unit,
     onDelete: ((Message) -> Unit)? = null,
     selfRole: GroupRoleRank = GroupRoleRank.MEMBER,
@@ -892,6 +894,8 @@ internal fun MessageContextMenu(
 
     if (currentAnchor == null || !anyVisible) return
     val msg = currentAnchor.message
+    val antiRecallPreserved = RecallInfoFormatter.isRecalledContentVisible(msg, antiRecallEnabled)
+    val canRevealRecalled = onRevealRecalled != null && RecallInfoFormatter.canRevealRecalledMessage(msg, antiRecallEnabled)
     val textOptions = LocalChatTextDisplayOptions.current
     val mentionLookup = if (MessageFormatter.hasAtMarkup(msg.content)) {
         LocalMentionDisplayLookup.current
@@ -903,6 +907,7 @@ internal fun MessageContextMenu(
         msg.content,
         msg.code,
         msg.deleted,
+        msg.reveal,
         msg.system,
         msg.isMarkdown,
         msg.hikariaMarkdown,
@@ -934,12 +939,12 @@ internal fun MessageContextMenu(
             textOptions,
         ).trim()
     }
-    val hasCopyableText = copyText.isNotEmpty()
-    val canSaveImage = remember(msg.id, msg.files) {
-        msg.files.any { it.isImage && it.url.isNotBlank() }
+    val hasCopyableText = copyText.isNotEmpty() && (!msg.deleted || antiRecallPreserved)
+    val canSaveImage = remember(msg.id, msg.files, msg.deleted, antiRecallPreserved) {
+        (!msg.deleted || antiRecallPreserved) && msg.files.any { it.isImage && it.url.isNotBlank() }
     }
-    val canSaveFileToDownloads = remember(msg.id, msg.files) {
-        msg.files.any { !it.isImage }
+    val canSaveFileToDownloads = remember(msg.id, msg.files, msg.deleted, antiRecallPreserved) {
+        (!msg.deleted || antiRecallPreserved) && msg.files.any { !it.isImage }
     }
     val isStickerMessage = remember(msg.id, msg.files) {
         msg.files.isNotEmpty() && msg.files.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
@@ -1544,6 +1549,13 @@ internal fun MessageContextMenu(
                                     }
                                 }
                             } else {
+                            if (canRevealRecalled) {
+                                MessageMenuRow(
+                                    icon = MiuixIcons.Show,
+                                    label = "显示撤回内容",
+                                    onClick = { if (anchor != null) onRevealRecalled(msg) },
+                                )
+                            }
                             if (!readOnlyMode && !msg.deleted) {
                                 MessageMenuRow(
                                     icon = MiuixIcons.Reply,
@@ -1682,7 +1694,7 @@ internal fun MessageContextMenu(
                                     }
                                 }
                             }
-                            if (!msg.code.isNullOrBlank() && onViewCardSource != null) {
+                            if (!msg.code.isNullOrBlank() && (!msg.deleted || antiRecallPreserved) && onViewCardSource != null) {
                                 MessageMenuRow(
                                     icon = MiuixIcons.Info,
                                     label = "查看卡片源码",

@@ -142,6 +142,7 @@ object BridgeJsonMapper {
         val reactions = parseReactions(obj.optJSONArray("emoji_reactions"))
 
         val deleted = obj.optTruthyBoolean("deleted", false)
+        val reveal = obj.optTruthyBoolean("reveal", false)
         val recallInfo = obj.optNullableString("recallInfo")
         val rawContent = obj.optCleanString("content")
 
@@ -199,6 +200,7 @@ object BridgeJsonMapper {
             replyTo = replyPreview,
             reactions = reactions,
             deleted = deleted,
+            reveal = reveal,
             system = obj.optTruthyBoolean("system", false),
             recallInfo = recallInfo,
             code = obj.optNullableString("code"),
@@ -696,6 +698,11 @@ object BridgeJsonMapper {
         } else {
             existing.deleted
         }
+        val nextReveal = when {
+            partialObj.has("reveal") -> partialObj.optTruthyBoolean("reveal", existing.reveal)
+            !existing.deleted && nextDeleted -> false
+            else -> existing.reveal
+        }
         val nextContent = if (partialObj.has("content") && !partialObj.isNull("content")) {
             partialObj.optCleanString("content", existing.content)
         } else {
@@ -754,6 +761,7 @@ object BridgeJsonMapper {
         return existing.copy(
             id = nextId,
             deleted = nextDeleted,
+            reveal = nextReveal,
             content = nextContent,
             recallInfo = nextRecall,
             files = nextFiles,

@@ -23,6 +23,7 @@ import im.yunluo7.hikaria.protocol.ChatCalendarPolicy
 import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
@@ -323,6 +324,7 @@ object LocalCacheCodec {
         msg.role?.let { put("role", it) }
         msg.title?.let { put("title", it) }
         put("deleted", msg.deleted)
+        if (msg.reveal) put("reveal", true)
         put("system", msg.system)
         msg.recallInfo?.let { put("recallInfo", it) }
         msg.code?.let { put("code", it) }
@@ -563,6 +565,7 @@ object LocalCacheCodec {
             replyTo = reply,
             reactions = reactions,
             deleted = obj.optBoolean("deleted", false),
+            reveal = obj.optBoolean("reveal", false),
             system = obj.optBoolean("system", false),
             recallInfo = obj.optNonEmptyString("recallInfo"),
             code = obj.optNonEmptyString("code"),
@@ -1078,7 +1081,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         var imageIds: MutableList<String>? = null
         var seenImageIds: HashSet<String>? = null
         for (msg in messages) {
-            if (msg.id.isNotBlank() && !msg.id.startsWith("pending-") && msg.files.any { it.isImage }) {
+            if (msg.id.isNotBlank() && !msg.id.startsWith("pending-") && (msg.files.any { it.isImage } || (msg.deleted && !msg.reveal))) {
                 val seen = seenImageIds ?: HashSet<String>().also { seenImageIds = it }
                 if (seen.add(msg.id)) {
                     (imageIds ?: ArrayList<String>().also { imageIds = it }).add(msg.id)
@@ -1096,7 +1099,10 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
             if (rawMsg.id.isBlank() || rawMsg.id.startsWith("pending-")) continue
             val existing = existingById[rawMsg.id]
             val enriched = if (existing != null) {
-                MessageVisualClassifier.preserveRichFileMetadata(rawMsg, existing)
+                RecallInfoFormatter.preserveRevealedState(
+                    incoming = MessageVisualClassifier.preserveRichFileMetadata(rawMsg, existing),
+                    existing = existing,
+                )
             } else {
                 rawMsg
             }

@@ -8,6 +8,7 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import kotlin.math.abs
 
 @Immutable
@@ -174,7 +175,10 @@ object MessageWindowReducer {
             }
             val previous = byId[id]
             if (previous != null) {
-                byId[id] = MessageVisualClassifier.preserveRichFileMetadata(incoming = msg, existing = previous)
+                byId[id] = RecallInfoFormatter.preserveRevealedState(
+                    incoming = MessageVisualClassifier.preserveRichFileMetadata(incoming = msg, existing = previous),
+                    existing = previous,
+                )
                 return false
             }
             val sig = MessageIdMatcher.privateDedupSignature(id)
@@ -196,8 +200,11 @@ object MessageWindowReducer {
                     if (existingMsg != null) {
                         val winner = chooseCanonicalDuplicate(existingMsg, msg)
                         val loser = if (winner === existingMsg) msg else existingMsg
-                        val enrichedWinner = MessageVisualClassifier.preserveRichFileMetadata(
-                            incoming = winner,
+                        val enrichedWinner = RecallInfoFormatter.preserveRevealedState(
+                            incoming = MessageVisualClassifier.preserveRichFileMetadata(
+                                incoming = winner,
+                                existing = loser,
+                            ),
                             existing = loser,
                         )
                         if (winner !== existingMsg) {

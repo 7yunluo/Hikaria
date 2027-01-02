@@ -97,6 +97,48 @@ class BridgeJsonMapperPayloadTest {
     }
 
     @Test
+    fun parseAndMergeRenewMessageHandleRevealState() {
+        val parsed = BridgeJsonMapper.parseMessage(
+            JSONObject()
+                .put("_id", "m-reveal")
+                .put("roomId", -1001L)
+                .put("senderId", 42L)
+                .put("username", "Alice")
+                .put("content", "撤回前文本")
+                .put("deleted", true)
+                .put("reveal", true),
+            fallbackRoomId = -1001L,
+            selfUin = 999L,
+            serverBaseUrl = "http://127.0.0.1:6789",
+        )
+        assertTrue(parsed.deleted)
+        assertTrue(parsed.reveal)
+
+        val active = parsed.copy(deleted = false, reveal = true)
+        val newlyRecalled = BridgeJsonMapper.mergeRenewMessage(
+            active,
+            JSONObject().put("deleted", true),
+            "http://127.0.0.1:6789",
+        )
+        assertTrue(newlyRecalled.deleted)
+        assertFalse(newlyRecalled.reveal)
+
+        val explicitlyRevealed = BridgeJsonMapper.mergeRenewMessage(
+            newlyRecalled,
+            JSONObject().put("reveal", true),
+            "http://127.0.0.1:6789",
+        )
+        assertTrue(explicitlyRevealed.reveal)
+
+        val keptRevealed = BridgeJsonMapper.mergeRenewMessage(
+            explicitlyRevealed,
+            JSONObject().put("deleted", true),
+            "http://127.0.0.1:6789",
+        )
+        assertTrue(keptRevealed.reveal)
+    }
+
+    @Test
     fun parseRoamingStampsAcceptsObjectsAndPlainUrlStrings() {
         val arr = JSONArray()
             .put(JSONObject().put("id", 0).put("url", "https://example.com/1.png"))

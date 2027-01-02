@@ -28,6 +28,7 @@ import im.yunluo7.hikaria.protocol.ChatCalendarPolicy
 import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -331,6 +332,7 @@ object LocalCacheCodec {
         msg.role?.let { put("role", it) }
         msg.title?.let { put("title", it) }
         if (msg.deleted) put("deleted", true)
+        if (msg.reveal) put("reveal", true)
         if (msg.system) put("system", true)
         msg.recallInfo?.let { put("recallInfo", it) }
         msg.code?.let { put("code", it) }
@@ -574,6 +576,7 @@ object LocalCacheCodec {
             replyTo = reply,
             reactions = reactions,
             deleted = obj.optBoolean("deleted", false),
+            reveal = obj.optBoolean("reveal", false),
             system = obj.optBoolean("system", false),
             recallInfo = optNonEmptyString(obj, "recallInfo"),
             code = optNonEmptyString(obj, "code"),
@@ -1170,7 +1173,7 @@ class LocalCacheStore(
         for (msg in messages) {
             if (msg.id.isBlank() || msg.id.startsWith("pending-")) continue
             hasPersistable = true
-            if (msg.files.any { it.isImage }) {
+            if (msg.files.any { it.isImage } || (msg.deleted && !msg.reveal)) {
                 val seen = seenImageIds ?: HashSet<String>().also { seenImageIds = it }
                 if (seen.add(msg.id)) {
                     (imageIds ?: ArrayList<String>().also { imageIds = it }).add(msg.id)
@@ -1189,7 +1192,14 @@ class LocalCacheStore(
         } else {
             messages.map { msg ->
                 val existing = existingById[msg.id]
-                if (existing != null) MessageVisualClassifier.preserveRichFileMetadata(msg, existing) else msg
+                if (existing != null) {
+                    RecallInfoFormatter.preserveRevealedState(
+                        incoming = MessageVisualClassifier.preserveRichFileMetadata(msg, existing),
+                        existing = existing,
+                    )
+                } else {
+                    msg
+                }
             }
         }
         return prepareDbMessages(roomId, mergedMessages)

@@ -3374,6 +3374,10 @@ class BridgeClient(
         socket?.takeIf { it.connected() }?.emit("deleteMessage", roomId, messageId)
     }
 
+    fun revealMessage(roomId: Long, messageId: String) {
+        socket?.takeIf { it.connected() }?.emit("revealMessage", roomId, messageId)
+    }
+
     suspend fun removeMessages(roomId: Long, messageIds: List<String>): Result<List<String>> {
         val normalizedIds = messageIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (normalizedIds.isEmpty()) return Result.success(emptyList())

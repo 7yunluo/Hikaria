@@ -346,4 +346,39 @@ class RecallInfoFormatterTest {
         assertNull(peerNotice.code)
         assertNull(peerNotice.replyTo)
     }
+
+    @Test
+    fun evaluatesPerMessageRevealVisibilityAndPreservesState() {
+        val hiddenRecalled = fakeMessage(
+            content = "撤回前的内容",
+            deleted = true,
+            recallInfo = "成员 撤回了一条消息",
+        )
+        val revealedRecalled = hiddenRecalled.copy(reveal = true)
+        val emptyRecalled = fakeMessage(
+            content = "消息已撤回",
+            deleted = true,
+            recallInfo = "消息已撤回",
+        )
+        val systemNotice = fakeMessage(
+            content = "你撤回了一条消息",
+            deleted = true,
+            recallInfo = "你撤回了一条消息",
+        ).copy(system = true)
+
+        assertFalse(RecallInfoFormatter.isRecalledContentVisible(hiddenRecalled, antiRecallEnabled = false))
+        assertTrue(RecallInfoFormatter.isRecalledContentVisible(hiddenRecalled, antiRecallEnabled = true))
+        assertTrue(RecallInfoFormatter.isRecalledContentVisible(revealedRecalled, antiRecallEnabled = false))
+        assertFalse(RecallInfoFormatter.isRecalledContentVisible(emptyRecalled.copy(reveal = true), antiRecallEnabled = true))
+        assertFalse(RecallInfoFormatter.isRecalledContentVisible(systemNotice.copy(reveal = true), antiRecallEnabled = true))
+
+        assertTrue(RecallInfoFormatter.canRevealRecalledMessage(hiddenRecalled, antiRecallEnabled = false))
+        assertFalse(RecallInfoFormatter.canRevealRecalledMessage(hiddenRecalled, antiRecallEnabled = true))
+        assertFalse(RecallInfoFormatter.canRevealRecalledMessage(revealedRecalled, antiRecallEnabled = false))
+        assertFalse(RecallInfoFormatter.canRevealRecalledMessage(emptyRecalled, antiRecallEnabled = false))
+        assertFalse(RecallInfoFormatter.canRevealRecalledMessage(systemNotice, antiRecallEnabled = false))
+
+        assertTrue(RecallInfoFormatter.preserveRevealedState(hiddenRecalled, revealedRecalled).reveal)
+        assertFalse(RecallInfoFormatter.preserveRevealedState(hiddenRecalled, hiddenRecalled.copy(deleted = false, reveal = true)).reveal)
+    }
 }

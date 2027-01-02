@@ -4261,6 +4261,7 @@ class AppStore(
                 } else if (!msg.deleted || msg.reactions.isNotEmpty()) {
                     val recalled = msg.copy(
                         deleted = true,
+                        reveal = if (msg.deleted) msg.reveal else false,
                         reactions = emptyList(),
                     )
                     val mutableList = updatedList ?: ArrayList(list).also { updatedList = it }
@@ -4324,6 +4325,7 @@ class AppStore(
                 if (MessageIdMatcher.isDuplicateMessageId(msg.id, messageId)) {
                     buf[i] = msg.copy(
                         deleted = true,
+                        reveal = if (msg.deleted) msg.reveal else false,
                         reactions = emptyList(),
                     )
                 }
@@ -4344,6 +4346,7 @@ class AppStore(
                     changed = true
                     msg.copy(
                         deleted = true,
+                        reveal = if (msg.deleted) msg.reveal else false,
                         reactions = emptyList(),
                     )
                 } else {
@@ -5352,7 +5355,10 @@ class AppStore(
             val existing = existingRealById[msg.id]
                 ?: existingReal.firstOrNull { MessageIdMatcher.isDuplicateMessageId(it.id, msg.id) }
             if (existing != null) {
-                val merged = MessageVisualClassifier.preserveRichFileMetadata(msg, existing)
+                val merged = RecallInfoFormatter.preserveRevealedState(
+                    incoming = MessageVisualClassifier.preserveRichFileMetadata(msg, existing),
+                    existing = existing,
+                )
                 if (merged != existing) {
                     aliasUpdatedMessageMediaCache(roomId, existing, merged)
                 }
@@ -6275,7 +6281,10 @@ class AppStore(
                 ?: existingSettledById[incomingMsg.id]
                 ?: existingSettled.firstOrNull { MessageIdMatcher.isDuplicateMessageId(it.id, incomingMsg.id) }
             val merged = if (prev != null) {
-                MessageVisualClassifier.preserveRichFileMetadata(incomingMsg, prev)
+                RecallInfoFormatter.preserveRevealedState(
+                    incoming = MessageVisualClassifier.preserveRichFileMetadata(incomingMsg, prev),
+                    existing = prev,
+                )
             } else {
                 incomingMsg
             }
@@ -8420,8 +8429,18 @@ class AppStore(
                 emptyMap()
             }
             fetched.map { msg ->
-                val withDb = localById[msg.id]?.let { MessageVisualClassifier.preserveRichFileMetadata(msg, it) } ?: msg
-                inMemoryById[msg.id]?.let { MessageVisualClassifier.preserveRichFileMetadata(withDb, it) } ?: withDb
+                val withDb = localById[msg.id]?.let {
+                    RecallInfoFormatter.preserveRevealedState(
+                        incoming = MessageVisualClassifier.preserveRichFileMetadata(msg, it),
+                        existing = it,
+                    )
+                } ?: msg
+                inMemoryById[msg.id]?.let {
+                    RecallInfoFormatter.preserveRevealedState(
+                        incoming = MessageVisualClassifier.preserveRichFileMetadata(withDb, it),
+                        existing = it,
+                    )
+                } ?: withDb
             }
         }
     }
@@ -11650,6 +11669,69 @@ class AppStore(
         val notice = RecallInfoFormatter.buildSelfRecallNoticeMessage(roomId, target, currentSelfUin())
         requestAnimatedRemoveMessages(roomId, listOf(target.id), notice) {
             applyRemoveMessages(roomId, listOf(target.id), notice)
+        }
+    }
+
+    fun revealMessage(roomId: Long, messageId: String) {
+        if (AiAssistantIds.isAiAssistantRoom(roomId)) return
+        val trimmedId = messageId.trim()
+        if (trimmedId.isEmpty() || trimmedId.startsWith("pending-")) return
+        var canonicalId: String? = null
+        var updatedForDb: Message? = null
+        val current = messagesByRoom[roomId]
+        if (current != null) {
+            var updatedList: ArrayList<Message>? = null
+            for (i in current.indices) {
+                val msg = current[i]
+                if (!MessageIdMatcher.isDuplicateMessageId(msg.id, trimmedId)) continue
+                if (canonicalId == null) canonicalId = msg.id
+                if (msg.deleted && !msg.system && !msg.reveal && RecallInfoFormatter.hasPreservedContent(msg)) {
+                    val revealed = msg.copy(reveal = true)
+                    val mutable = updatedList ?: ArrayList(current).also { updatedList = it }
+                    mutable[i] = revealed
+                    updatedForDb = revealed
+                }
+            }
+            updatedList?.let {
+                messagesByRoom = messagesByRoom + (roomId to it)
+            }
+        }
+        deferredIncomingByRoom[roomId]?.let { buf ->
+            for (i in buf.indices) {
+                val msg = buf[i]
+                if (!MessageIdMatcher.isDuplicateMessageId(msg.id, trimmedId)) continue
+                if (canonicalId == null) canonicalId = msg.id
+                if (msg.deleted && !msg.system && !msg.reveal && RecallInfoFormatter.hasPreservedContent(msg)) {
+                    val revealed = msg.copy(reveal = true)
+                    buf[i] = revealed
+                    if (updatedForDb == null) updatedForDb = revealed
+                }
+            }
+        }
+        liveTailCacheByRoom[roomId]?.let { tail ->
+            var changed = false
+            val nextTail = tail.map { msg ->
+                if (!MessageIdMatcher.isDuplicateMessageId(msg.id, trimmedId)) {
+                    msg
+                } else {
+                    if (canonicalId == null) canonicalId = msg.id
+                    if (msg.deleted && !msg.system && !msg.reveal && RecallInfoFormatter.hasPreservedContent(msg)) {
+                        changed = true
+                        msg.copy(reveal = true).also { if (updatedForDb == null) updatedForDb = it }
+                    } else {
+                        msg
+                    }
+                }
+            }
+            if (changed) {
+                liveTailCacheByRoom[roomId] = nextTail
+            }
+        }
+        updatedForDb?.let { revealed ->
+            persistRoomMessages(roomId, listOf(revealed))
+        }
+        canonicalId?.let { id ->
+            bridgeClient.revealMessage(roomId, id)
         }
     }
 

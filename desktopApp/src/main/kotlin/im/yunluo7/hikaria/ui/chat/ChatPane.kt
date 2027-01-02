@@ -328,7 +328,7 @@ private fun resolveMessageContentType(
     antiRecallEnabled: Boolean = false,
 ): String = when {
     msg.system -> "system"
-    msg.deleted -> "recalled"
+    msg.deleted -> if (shouldRenderAsRecalledBubble(msg, antiRecallEnabled)) "recalled_bubble" else "recalled"
     !msg.code.isNullOrBlank() -> if (msg.isSelf) "self_card" else "other_card"
     msg.files.any { it.isAudio } -> if (msg.isSelf) "self_voice" else "other_voice"
     msg.files.any { it.isVideo } -> if (msg.isSelf) "self_video" else "other_video"
@@ -4705,6 +4705,12 @@ private fun ChatMessageContextMenuHost(
             focusController?.endFocus()
             val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
             store.recallMessage(targetRoomId, msg.id)
+        },
+        onRevealRecalled = if (readOnlyMode) null else { msg ->
+            menuAnchorState.value = null
+            focusController?.endFocus()
+            val targetRoomId = msg.roomId.takeIf { it != 0L } ?: roomId
+            store.revealMessage(targetRoomId, msg.id)
         },
         onDelete = { msg ->
             menuAnchorState.value = null

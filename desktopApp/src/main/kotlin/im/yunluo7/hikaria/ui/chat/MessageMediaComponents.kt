@@ -273,7 +273,7 @@ private fun computeChatPhotoDecodeMaxDimPx(
 }
 
 internal fun shouldRenderAsRecalledBubble(message: Message, antiRecallEnabled: Boolean): Boolean =
-    message.deleted && !message.system && antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message)
+    RecallInfoFormatter.isRecalledContentVisible(message, antiRecallEnabled)
 
 internal fun computeInlineTimestampLayout(
     textWidth: Int,

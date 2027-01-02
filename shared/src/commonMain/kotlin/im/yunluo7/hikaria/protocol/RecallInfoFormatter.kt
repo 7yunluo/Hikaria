@@ -101,6 +101,27 @@ object RecallInfoFormatter {
             !message.code.isNullOrBlank() ||
             message.replyTo != null
 
+    fun isRecalledContentVisible(message: Message, antiRecallEnabled: Boolean): Boolean =
+        message.deleted &&
+            !message.system &&
+            (antiRecallEnabled || message.reveal) &&
+            hasPreservedContent(message)
+
+    fun canRevealRecalledMessage(message: Message, antiRecallEnabled: Boolean): Boolean =
+        message.deleted &&
+            !message.system &&
+            !antiRecallEnabled &&
+            !message.reveal &&
+            hasPreservedContent(message)
+
+    // 防止旧版桥接或过期快照覆盖本地已展开的单条撤回状态；新撤回消息 existing.deleted 为 false，不会被误置为 true。
+    fun preserveRevealedState(incoming: Message, existing: Message): Message =
+        if (incoming.deleted && !incoming.reveal && existing.deleted && existing.reveal) {
+            incoming.copy(reveal = true)
+        } else {
+            incoming
+        }
+
     fun sanitizePreservedBody(message: Message): String =
         if (message.deleted && isFallbackRecallContent(message.content, message.recallInfo)) {
             ""

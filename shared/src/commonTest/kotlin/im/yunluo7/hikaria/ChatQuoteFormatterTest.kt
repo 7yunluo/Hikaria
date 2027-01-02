@@ -67,6 +67,7 @@ class ChatQuoteFormatterTest {
         assertFalse(ChatQuoteFormatter.canQuoteMessage(recalledEmpty, antiRecallEnabled = true))
         assertFalse(ChatQuoteFormatter.canQuoteMessage(recalledPreserved, antiRecallEnabled = false))
         assertTrue(ChatQuoteFormatter.canQuoteMessage(recalledPreserved, antiRecallEnabled = true))
+        assertTrue(ChatQuoteFormatter.canQuoteMessage(recalledPreserved.copy(reveal = true), antiRecallEnabled = false))
     }
 
     @Test

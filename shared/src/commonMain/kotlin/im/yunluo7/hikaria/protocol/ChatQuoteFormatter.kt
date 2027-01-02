@@ -87,7 +87,7 @@ object ChatQuoteFormatter {
         antiRecallEnabled: Boolean,
     ): Boolean = !message.system && (
         !message.deleted ||
-            (antiRecallEnabled && RecallInfoFormatter.hasPreservedContent(message))
+            RecallInfoFormatter.isRecalledContentVisible(message, antiRecallEnabled)
     )
 
     fun resolveSenderColorSeed(
