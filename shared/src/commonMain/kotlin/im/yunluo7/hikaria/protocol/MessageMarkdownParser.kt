@@ -369,14 +369,19 @@ object MessageMarkdownParser {
     private const val EMOTICON_ADJACENT_CHARS = "=^<>~"
     private const val MAX_TEX_RECURSION_DEPTH = 24
 
+    private val BOLD_ITALIC_FORMAT = FormatDelimiter("***") { children -> MarkdownInline.BoldItalic(children) }
+    private val BOLD_FORMAT = FormatDelimiter("**") { children -> MarkdownInline.Bold(children) }
+    private val ITALIC_STAR_FORMAT = FormatDelimiter("*") { children -> MarkdownInline.Italic(children) }
+
     private val INLINE_FORMATS = listOf(
-        FormatDelimiter("***") { children -> MarkdownInline.BoldItalic(children) },
-        FormatDelimiter("**") { children -> MarkdownInline.Bold(children) },
+        BOLD_ITALIC_FORMAT,
+        BOLD_FORMAT,
         FormatDelimiter("__") { children -> MarkdownInline.BoldUnderline(children) },
         FormatDelimiter("~~") { children -> MarkdownInline.Strikethrough(children) },
+        FormatDelimiter("++") { children -> MarkdownInline.Underline(children) },
         FormatDelimiter("==") { children -> MarkdownInline.Highlight(children) },
         FormatDelimiter("||") { children -> MarkdownInline.Spoiler(children) },
-        FormatDelimiter("*") { children -> MarkdownInline.Italic(children) },
+        ITALIC_STAR_FORMAT,
         FormatDelimiter("_") { children -> MarkdownInline.Italic(children) },
     )
 
@@ -1031,12 +1036,25 @@ object MessageMarkdownParser {
         var sawHrAfterContent = false
         var consecutiveListCount = 0
         var lastListOrdered: Boolean? = null
+        val paragraphBuffer = mutableListOf<String>()
         var i = 0
+
+        fun flushParagraphBuffer(): Boolean {
+            if (paragraphBuffer.isEmpty()) return false
+            val text = if (paragraphBuffer.size == 1) {
+                paragraphBuffer[0]
+            } else {
+                paragraphBuffer.joinToString("\n")
+            }
+            paragraphBuffer.clear()
+            return hasInlineMarkdownSyntax(text, context)
+        }
 
         while (i < lines.size) {
             val line = lines[i]
             val firstNonWs = firstNonWhitespaceIndex(line)
             if (firstNonWs < 0) {
+                if (flushParagraphBuffer()) return true
                 i++
                 continue
             }
@@ -1076,6 +1094,7 @@ object MessageMarkdownParser {
             if ((firstChar == '`' || firstChar == '~') && firstNonWs <= 3) {
                 val fence = matchCodeFence(line)
                 if (fence != null) {
+                    if (flushParagraphBuffer()) return true
                     var closingIdx = -1
                     var hasNonBlankBody = false
                     for (j in (i + 1) until lines.size) {
@@ -1101,6 +1120,7 @@ object MessageMarkdownParser {
                 firstNonWs <= 3 &&
                 HORIZONTAL_RULE_REGEX.matches(line)
             ) {
+                if (flushParagraphBuffer()) return true
                 val isBareAsteriskCensorship = firstChar == '*' && trimmed.all { it == '*' }
                 if (!isBareAsteriskCensorship && sawContentBeforeHr) {
                     sawHrAfterContent = true
@@ -1143,6 +1163,7 @@ object MessageMarkdownParser {
                 null
             }
             if (listMatch != null) {
+                if (flushParagraphBuffer()) return true
                 if (!listMatch.ordered && TASK_LIST_PREFIX_REGEX.matches(listMatch.content)) {
                     return true
                 }
@@ -1173,13 +1194,11 @@ object MessageMarkdownParser {
             consecutiveListCount = 0
             lastListOrdered = null
 
-            if (hasInlineMarkdownSyntax(trimmed, context)) {
-                return true
-            }
+            paragraphBuffer.add(trimmed)
             i++
         }
 
-        return false
+        return flushParagraphBuffer()
     }
 
     private fun isMeaningfulBlockQuoteBody(quoteBody: String): Boolean {
@@ -1294,7 +1313,7 @@ object MessageMarkdownParser {
                         continue
                     }
                 }
-                '*', '_', '~', '=', '|' -> {
+                '*', '_', '~', '=', '|', '+' -> {
                     val matched = matchFormattingRaw(line, index)
                     if (matched != null) {
                         if (isStrongFormattingDetectionMatch(matched.delimiter, matched.inner)) {
@@ -1335,8 +1354,9 @@ object MessageMarkdownParser {
         if (trimmed.all { it == delimChar }) return false
         return when (delimiter) {
             "__" -> !ASCII_DUNDER_IDENTIFIER_REGEX.matches(trimmed)
-            "*" -> trimmed.any { it.isLetterOrDigit() }
+            "*" -> trimmed != "_" && trimmed.any { it.isLetterOrDigit() }
             "_" -> trimmed.any { it.isLetter() }
+            "++" -> trimmed.any { it.isLetterOrDigit() }
             else -> true
         }
     }
@@ -2029,7 +2049,7 @@ object MessageMarkdownParser {
                 paragraphLines.add(trimmed)
                 index++
             }
-            result.add(MarkdownBlock.Paragraph(lines = paragraphLines.map { parseInlines(it, context) }))
+            result.add(MarkdownBlock.Paragraph(lines = parseParagraphLines(paragraphLines, context)))
         }
 
         return result
@@ -2165,7 +2185,7 @@ object MessageMarkdownParser {
             val taskMatch = if (!first.ordered) TASK_LIST_PREFIX_REGEX.matchEntire(current.content) else null
             val checked = taskMatch?.groupValues?.get(1)?.let { it.equals("x", ignoreCase = true) }
             val firstLineContent = taskMatch?.groupValues?.get(2) ?: current.content
-            val itemLines = mutableListOf(parseInlines(firstLineContent, context))
+            val rawItemLines = mutableListOf(firstLineContent)
             val nestedLists = mutableListOf<MarkdownBlock.BulletList>()
             index++
 
@@ -2182,12 +2202,18 @@ object MessageMarkdownParser {
                 }
                 val contTrimmed = lines[index].trim()
                 if (!isMetadataLine(contTrimmed)) {
-                    itemLines.add(parseInlines(contTrimmed, context))
+                    rawItemLines.add(contTrimmed)
                 }
                 index++
             }
 
-            items.add(MarkdownListItem(lines = itemLines, nestedLists = nestedLists, checked = checked))
+            items.add(
+                MarkdownListItem(
+                    lines = parseParagraphLines(rawItemLines, context),
+                    nestedLists = nestedLists,
+                    checked = checked,
+                ),
+            )
         }
 
         return MarkdownBlock.BulletList(
@@ -2286,10 +2312,82 @@ object MessageMarkdownParser {
         return cells
     }
 
+    private fun parseParagraphLines(
+        paragraphLines: List<String>,
+        context: ParseContext,
+    ): List<List<MarkdownInline>> {
+        if (paragraphLines.isEmpty()) return emptyList()
+        if (paragraphLines.size == 1) return listOf(parseInlines(paragraphLines[0], context))
+        val joined = paragraphLines.joinToString("\n")
+        val parsed = parseInlines(joined, context)
+        return splitInlinesByNewline(parsed)
+    }
+
+    private fun splitInlinesByNewline(inlines: List<MarkdownInline>): List<List<MarkdownInline>> {
+        val lines = mutableListOf(mutableListOf<MarkdownInline>())
+        for (inline in inlines) {
+            val parts = splitSingleInlineByNewline(inline)
+            for (pIdx in parts.indices) {
+                if (pIdx > 0) {
+                    lines.add(mutableListOf())
+                }
+                if (parts[pIdx].isNotEmpty()) {
+                    appendCoalesced(lines.last(), parts[pIdx])
+                }
+            }
+        }
+        return lines
+    }
+
+    private fun splitSingleInlineByNewline(inline: MarkdownInline): List<List<MarkdownInline>> = when (inline) {
+        is MarkdownInline.Text -> {
+            if ('\n' !in inline.text) {
+                listOf(listOf(inline))
+            } else {
+                inline.text.split('\n').map { seg ->
+                    if (seg.isEmpty()) emptyList() else listOf(MarkdownInline.Text(seg))
+                }
+            }
+        }
+        is MarkdownInline.Code -> {
+            if ('\n' !in inline.code) {
+                listOf(listOf(inline))
+            } else {
+                inline.code.split('\n').map { seg ->
+                    if (seg.isEmpty()) emptyList() else listOf(MarkdownInline.Code(seg))
+                }
+            }
+        }
+        is MarkdownInline.Bold -> splitWrappedInline(inline, inline.children) { MarkdownInline.Bold(it) }
+        is MarkdownInline.BoldUnderline -> splitWrappedInline(inline, inline.children) { MarkdownInline.BoldUnderline(it) }
+        is MarkdownInline.Italic -> splitWrappedInline(inline, inline.children) { MarkdownInline.Italic(it) }
+        is MarkdownInline.BoldItalic -> splitWrappedInline(inline, inline.children) { MarkdownInline.BoldItalic(it) }
+        is MarkdownInline.Strikethrough -> splitWrappedInline(inline, inline.children) { MarkdownInline.Strikethrough(it) }
+        is MarkdownInline.Underline -> splitWrappedInline(inline, inline.children) { MarkdownInline.Underline(it) }
+        is MarkdownInline.Highlight -> splitWrappedInline(inline, inline.children) { MarkdownInline.Highlight(it) }
+        is MarkdownInline.Spoiler -> splitWrappedInline(inline, inline.children) { MarkdownInline.Spoiler(it) }
+        is MarkdownInline.Subscript -> splitWrappedInline(inline, inline.children) { MarkdownInline.Subscript(it) }
+        is MarkdownInline.Superscript -> splitWrappedInline(inline, inline.children) { MarkdownInline.Superscript(it) }
+        is MarkdownInline.Link -> splitWrappedInline(inline, inline.label) { MarkdownInline.Link(it, inline.url) }
+        else -> listOf(listOf(inline))
+    }
+
+    private inline fun splitWrappedInline(
+        original: MarkdownInline,
+        children: List<MarkdownInline>,
+        wrap: (List<MarkdownInline>) -> MarkdownInline,
+    ): List<List<MarkdownInline>> {
+        val childLines = splitInlinesByNewline(children)
+        if (childLines.size == 1) return listOf(listOf(original))
+        return childLines.map { lineChildren ->
+            if (lineChildren.isEmpty()) emptyList() else listOf(wrap(lineChildren))
+        }
+    }
+
     private fun hasInlineTrigger(source: String): Boolean {
         for (i in 0 until source.length) {
             when (source[i]) {
-                '$', '\\', '`', '!', '[', '<', '*', '_', '~', '=', '|' -> return true
+                '$', '\\', '`', '!', '[', '<', '*', '_', '~', '=', '|', '+' -> return true
                 ':' -> {
                     if (i >= 4 && source.regionMatches(i - 4, "http://", 0, 7, ignoreCase = true)) return true
                     if (i >= 5 && source.regionMatches(i - 5, "https://", 0, 8, ignoreCase = true)) return true
@@ -2347,7 +2445,8 @@ object MessageMarkdownParser {
                 }
                 '\\' -> {
                     if (index + 1 < len) {
-                        if (source[index + 1] == '(') {
+                        val nextCh = source[index + 1]
+                        if (nextCh == '(') {
                             val inlineMath = readParenthesizedLatexMath(source, index)
                             if (inlineMath != null) {
                                 flushText()
@@ -2361,9 +2460,11 @@ object MessageMarkdownParser {
                                 continue
                             }
                         }
-                        textBuf.append(source[index + 1])
-                        index += 2
-                        continue
+                        if (isAsciiPunctuation(nextCh)) {
+                            textBuf.append(nextCh)
+                            index += 2
+                            continue
+                        }
                     }
                 }
                 '`' -> {
@@ -2531,7 +2632,7 @@ object MessageMarkdownParser {
                         continue
                     }
                 }
-                '*', '_', '~', '=', '|' -> {
+                '*', '_', '~', '=', '|', '+' -> {
                     val formatted = matchFormatting(source, index, context)
                     if (formatted != null) {
                         flushText()
@@ -2645,6 +2746,31 @@ object MessageMarkdownParser {
     private fun isAsciiAlphaNum(ch: Char): Boolean =
         ch in '0'..'9' || ch in 'a'..'z' || ch in 'A'..'Z'
 
+    private fun isCjkChar(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0x4E00..0x9FFF ||
+            code in 0x3400..0x4DBF ||
+            code in 0x3040..0x30FF ||
+            code in 0xAC00..0xD7AF ||
+            code in 0xF900..0xFAFF
+    }
+
+    private fun isNonCjkWordChar(ch: Char): Boolean =
+        ch.isLetterOrDigit() && !isCjkChar(ch)
+
+    private fun isAsciiPunctuation(ch: Char): Boolean =
+        ch in '!'..'/' || ch in ':'..'@' || ch in '['..'`' || ch in '{'..'~'
+
+    private fun isAsciiMathLike(text: String): Boolean {
+        if (text.isEmpty()) return false
+        for (ch in text) {
+            if (!isAsciiAlphaNum(ch) && ch != '.' && ch != '+' && ch != '-' && ch != '*' && ch != '/' && ch != '=' && ch != '(' && ch != ')' && ch != ' ') {
+                return false
+            }
+        }
+        return true
+    }
+
     private fun matchFormatting(
         source: String,
         index: Int,
@@ -2655,9 +2781,13 @@ object MessageMarkdownParser {
     }
 
     private fun matchFormattingRaw(source: String, index: Int): RawFormatMatch? {
+        val ch = source[index]
+        if (ch == '*') {
+            return matchStarFormattingRaw(source, index)
+        }
         for (format in INLINE_FORMATS) {
             val delim = format.delimiter
-            if (!source.startsWith(delim, index)) continue
+            if (delim[0] != ch || !source.startsWith(delim, index)) continue
             val delimChar = delim[0]
             val contentStart = index + delim.length
             if (contentStart >= source.length) continue
@@ -2665,13 +2795,20 @@ object MessageMarkdownParser {
             if (source[contentStart].isWhitespace()) continue
 
             if (delimChar == '_') {
-                if (index > 0 && (source[index - 1].isLetterOrDigit() || source[index - 1] == '_' || source[index - 1] in EMOTICON_ADJACENT_CHARS)) {
+                if (index > 0 && (isNonCjkWordChar(source[index - 1]) || source[index - 1] == '_' || source[index - 1] in EMOTICON_ADJACENT_CHARS)) {
                     continue
                 }
                 if (source[contentStart] == '_') continue
             } else if (delimChar == '~') {
                 // Only exact `~~...~~` matches strikethrough; 3+ tildes (`~~~`) remain literal waves.
                 if ((index > 0 && source[index - 1] == '~') || source[contentStart] == '~') continue
+            } else if (delimChar == '+') {
+                // Only exact `++...++` matches underline; protect `+++`, `c++`, `i++`, `a++ + b++`.
+                if ((index > 0 && (source[index - 1] == '+' || isAsciiAlphaNum(source[index - 1]) || source[index - 1] == '_')) ||
+                    source[contentStart] == '+'
+                ) {
+                    continue
+                }
             } else if (delimChar == '=') {
                 // Only exact `==...==` matches highlight; protect `===`, `x==1 && y==2`, `!=`.
                 if ((index > 0 && (source[index - 1] == '=' || isAsciiAlphaNum(source[index - 1]) || source[index - 1] in "_!<>")) ||
@@ -2686,66 +2823,293 @@ object MessageMarkdownParser {
                 ) {
                     continue
                 }
-            } else if (delim == "*") {
-                if (source[contentStart] == '*') continue
             }
 
-            var searchFrom = contentStart
-            while (searchFrom < source.length) {
-                val contentEnd = source.indexOf(delim, searchFrom)
-                if (contentEnd <= contentStart) break
-                val afterEnd = contentEnd + delim.length
-                // Closing delimiter cannot be immediately preceded by whitespace.
-                if (source[contentEnd - 1].isWhitespace()) {
-                    searchFrom = afterEnd
-                    continue
-                }
-                if (delimChar == '_') {
-                    if (afterEnd < source.length && (source[afterEnd].isLetterOrDigit() || source[afterEnd] == '_' || source[afterEnd] in EMOTICON_ADJACENT_CHARS)) {
-                        searchFrom = afterEnd
-                        continue
-                    }
-                    if (source[contentEnd - 1] == '_') {
-                        searchFrom = afterEnd
-                        continue
-                    }
-                } else if (delimChar == '~') {
-                    if (source[contentEnd - 1] == '~' || (afterEnd < source.length && source[afterEnd] == '~')) {
-                        searchFrom = afterEnd
-                        continue
-                    }
-                } else if (delimChar == '=') {
-                    if (source[contentEnd - 1] == '=' ||
-                        (afterEnd < source.length && (source[afterEnd] == '=' || isAsciiAlphaNum(source[afterEnd]) || source[afterEnd] == '_'))
-                    ) {
-                        searchFrom = afterEnd
-                        continue
-                    }
-                } else if (delimChar == '|') {
-                    if (source[contentEnd - 1] == '|' ||
-                        (afterEnd < source.length && (source[afterEnd] == '|' || isAsciiAlphaNum(source[afterEnd])))
-                    ) {
-                        searchFrom = afterEnd
-                        continue
-                    }
-                } else if (delim == "*") {
-                    // Protect numeric/algebraic multiplication like `2*3*4`, `1920*1080*60`, `a*b*c`.
-                    val prevIsAsciiAlnum = index > 0 && isAsciiAlphaNum(source[index - 1])
-                    val nextIsAsciiAlnum = afterEnd < source.length && isAsciiAlphaNum(source[afterEnd])
-                    if (prevIsAsciiAlnum && (nextIsAsciiAlnum || source[contentStart].isDigit())) {
-                        searchFrom = afterEnd
-                        continue
-                    }
-                }
+            val contentEnd = findClosingSimpleDelimiter(source, contentStart, delim)
+            if (contentEnd > contentStart) {
                 val inner = source.substring(contentStart, contentEnd)
-                if (inner.all { it == delimChar }) {
-                    searchFrom = afterEnd
-                    continue
-                }
-                return RawFormatMatch(format = format, delimiter = delim, inner = inner, end = afterEnd)
+                return RawFormatMatch(format = format, delimiter = delim, inner = inner, end = contentEnd + delim.length)
             }
         }
         return null
+    }
+
+    private fun matchStarFormattingRaw(source: String, index: Int): RawFormatMatch? {
+        val len = source.length
+        var runLen = 0
+        while (index + runLen < len && source[index + runLen] == '*') runLen++
+        if (runLen == 0 || runLen >= 4) return null
+
+        val prevIsStar = index > 0 && source[index - 1] == '*'
+        if (prevIsStar && (runLen >= 2 || (index >= 2 && source[index - 2] == '*'))) {
+            return null
+        }
+
+        if (runLen == 3) {
+            val cStart = index + 3
+            if (cStart >= len || source[cStart].isWhitespace()) return null
+            // 1. Standard ***bold italic***
+            val end3 = findClosingTripleStar(source, cStart)
+            if (end3 > cStart) {
+                val inner = source.substring(cStart, end3)
+                if (!inner.all { it == '*' }) {
+                    return RawFormatMatch(BOLD_ITALIC_FORMAT, "***", inner, end3 + 3)
+                }
+            }
+            // 2. Asymmetric ***bold** and italic* -> outer * with inner **
+            val endOuter1 = findClosingSingleStar(source, index, scanStart = cStart, initialDoubleDepth = 1)
+            if (endOuter1 > index + 1) {
+                val inner = source.substring(index + 1, endOuter1)
+                if (!inner.all { it == '*' }) {
+                    return RawFormatMatch(ITALIC_STAR_FORMAT, "*", inner, endOuter1 + 1)
+                }
+            }
+            // 3. Asymmetric ***italic* and bold** -> outer ** with inner *
+            val endOuter2 = findClosingDoubleStar(source, scanStart = cStart, initialSingleDepth = 1)
+            if (endOuter2 > index + 2) {
+                val inner = source.substring(index + 2, endOuter2)
+                if (!inner.all { it == '*' }) {
+                    return RawFormatMatch(BOLD_FORMAT, "**", inner, endOuter2 + 2)
+                }
+            }
+            return null
+        }
+
+        if (runLen == 2) {
+            val cStart = index + 2
+            if (cStart >= len || source[cStart].isWhitespace()) return null
+            val end2 = findClosingDoubleStar(source, scanStart = cStart, initialSingleDepth = 0)
+            if (end2 > cStart) {
+                val inner = source.substring(cStart, end2)
+                if (!inner.all { it == '*' }) {
+                    return RawFormatMatch(BOLD_FORMAT, "**", inner, end2 + 2)
+                }
+            }
+            return null
+        }
+
+        // runLen == 1
+        val cStart = index + 1
+        if (cStart >= len || source[cStart].isWhitespace() || source[cStart] == '*') return null
+        if (index > 0 && source[index - 1].isDigit() && source[cStart].isDigit()) return null
+        val end1 = findClosingSingleStar(source, index, scanStart = cStart, initialDoubleDepth = 0)
+        if (end1 > cStart) {
+            val inner = source.substring(cStart, end1)
+            if (inner != "_" && !inner.all { it == '*' }) {
+                return RawFormatMatch(ITALIC_STAR_FORMAT, "*", inner, end1 + 1)
+            }
+        }
+        return null
+    }
+
+    private fun findClosingTripleStar(source: String, contentStart: Int): Int {
+        val len = source.length
+        var p = contentStart
+        while (p <= len - 3) {
+            val c = source[p]
+            if (c == '\\' && p + 1 < len && isAsciiPunctuation(source[p + 1])) {
+                p += 2
+                continue
+            }
+            if (c == '`') {
+                val code = readInlineCode(source, p)
+                if (code != null) {
+                    p = code.second
+                    continue
+                }
+            }
+            if (c == '*') {
+                var rLen = 0
+                while (p + rLen < len && source[p + rLen] == '*') rLen++
+                if (rLen == 3 && !source[p - 1].isWhitespace()) {
+                    return p
+                }
+                p += rLen
+                continue
+            }
+            p++
+        }
+        return -1
+    }
+
+    private fun findClosingDoubleStar(
+        source: String,
+        scanStart: Int,
+        initialSingleDepth: Int,
+    ): Int {
+        val len = source.length
+        var p = scanStart
+        var singleDepth = initialSingleDepth
+        while (p <= len - 2) {
+            val c = source[p]
+            if (c == '\\' && p + 1 < len && isAsciiPunctuation(source[p + 1])) {
+                p += 2
+                continue
+            }
+            if (c == '`') {
+                val code = readInlineCode(source, p)
+                if (code != null) {
+                    p = code.second
+                    continue
+                }
+            }
+            if (c == '*') {
+                var rLen = 0
+                while (p + rLen < len && source[p + rLen] == '*') rLen++
+                val prevNotWs = p > 0 && !source[p - 1].isWhitespace()
+                val nextNotWs = p + rLen < len && !source[p + rLen].isWhitespace()
+                when (rLen) {
+                    1 -> {
+                        if (singleDepth > 0 && prevNotWs) {
+                            singleDepth--
+                        } else if (nextNotWs) {
+                            singleDepth++
+                        }
+                    }
+                    2 -> {
+                        if (prevNotWs) {
+                            return p
+                        }
+                    }
+                    3 -> {
+                        if (prevNotWs) {
+                            if (singleDepth > 0) {
+                                return p + 1
+                            }
+                            return p
+                        }
+                    }
+                }
+                p += rLen
+                continue
+            }
+            p++
+        }
+        return -1
+    }
+
+    private fun findClosingSingleStar(
+        source: String,
+        openIndex: Int,
+        scanStart: Int,
+        initialDoubleDepth: Int,
+    ): Int {
+        val len = source.length
+        val contentStart = openIndex + 1
+        var p = scanStart
+        var doubleDepth = initialDoubleDepth
+        var fallbackClose = -1
+        while (p < len) {
+            val c = source[p]
+            if (c == '\\' && p + 1 < len && isAsciiPunctuation(source[p + 1])) {
+                p += 2
+                continue
+            }
+            if (c == '`') {
+                val code = readInlineCode(source, p)
+                if (code != null) {
+                    p = code.second
+                    continue
+                }
+            }
+            if (c == '*') {
+                var rLen = 0
+                while (p + rLen < len && source[p + rLen] == '*') rLen++
+                val prevNotWs = p > 0 && !source[p - 1].isWhitespace()
+                val nextNotWs = p + rLen < len && !source[p + rLen].isWhitespace()
+                when (rLen) {
+                    1 -> {
+                        if (prevNotWs) {
+                            val afterEnd = p + 1
+                            val prevIsAsciiAlnum = openIndex > 0 && isAsciiAlphaNum(source[openIndex - 1])
+                            val nextIsAsciiAlnum = afterEnd < len && isAsciiAlphaNum(source[afterEnd])
+                            val inner = source.substring(contentStart, p)
+                            val looksLikeMul = prevIsAsciiAlnum &&
+                                (nextIsAsciiAlnum || source[contentStart].isDigit()) &&
+                                isAsciiMathLike(inner)
+                            if (looksLikeMul) {
+                                return -1
+                            }
+                            if (inner != "_") {
+                                if (doubleDepth == 0) {
+                                    return p
+                                } else if (fallbackClose < 0 && initialDoubleDepth == 0) {
+                                    fallbackClose = p
+                                }
+                            }
+                        }
+                    }
+                    2 -> {
+                        if (doubleDepth > 0 && prevNotWs) {
+                            doubleDepth--
+                        } else if (nextNotWs) {
+                            doubleDepth++
+                        }
+                    }
+                    3 -> {
+                        if (doubleDepth > 0 && prevNotWs) {
+                            return p + 2
+                        }
+                    }
+                }
+                p += rLen
+                continue
+            }
+            p++
+        }
+        return fallbackClose
+    }
+
+    private fun findClosingSimpleDelimiter(
+        source: String,
+        contentStart: Int,
+        delim: String,
+    ): Int {
+        val len = source.length
+        val delimChar = delim[0]
+        val dLen = delim.length
+        var p = contentStart
+        while (p <= len - dLen) {
+            val c = source[p]
+            if (c == '\\' && p + 1 < len && isAsciiPunctuation(source[p + 1])) {
+                p += 2
+                continue
+            }
+            if (c == '`') {
+                val code = readInlineCode(source, p)
+                if (code != null) {
+                    p = code.second
+                    continue
+                }
+            }
+            if (c == delimChar && source.startsWith(delim, p)) {
+                val afterEnd = p + dLen
+                if (!source[p - 1].isWhitespace()) {
+                    val boundaryOk = when (delimChar) {
+                        '_' -> source[p - 1] != '_' &&
+                            (afterEnd >= len || (!isNonCjkWordChar(source[afterEnd]) && source[afterEnd] != '_' && source[afterEnd] !in EMOTICON_ADJACENT_CHARS))
+                        '~' -> source[p - 1] != '~' && (afterEnd >= len || source[afterEnd] != '~')
+                        '+' -> source[p - 1] != '+' &&
+                            (afterEnd >= len || (source[afterEnd] != '+' && !isAsciiAlphaNum(source[afterEnd]) && source[afterEnd] != '_'))
+                        '=' -> source[p - 1] != '=' &&
+                            (afterEnd >= len || (source[afterEnd] != '=' && !isAsciiAlphaNum(source[afterEnd]) && source[afterEnd] != '_'))
+                        '|' -> source[p - 1] != '|' &&
+                            (afterEnd >= len || (source[afterEnd] != '|' && !isAsciiAlphaNum(source[afterEnd])))
+                        else -> true
+                    }
+                    if (boundaryOk) {
+                        val inner = source.substring(contentStart, p)
+                        if (!inner.all { it == delimChar }) {
+                            return p
+                        }
+                    }
+                }
+                p = afterEnd
+                continue
+            }
+            p++
+        }
+        return -1
     }
 
     private fun readMention(source: String, start: Int): Pair<MarkdownInline.Mention, Int>? {
@@ -2927,7 +3291,7 @@ object MessageMarkdownParser {
         val contentStart = start + delimiter.length
         if (contentStart >= source.length) return null
         if (!isDouble && source[contentStart].isWhitespace()) return null
-        val end = findLatexDelimiter(source, contentStart, delimiter)
+        val end = findLatexDelimiter(source, contentStart, delimiter, stopAtNewline = !isDouble)
         if (end <= contentStart) return null
         if (!isDouble) {
             if (source[end - 1].isWhitespace()) return null
@@ -2949,11 +3313,17 @@ object MessageMarkdownParser {
         )
     }
 
-    private fun findLatexDelimiter(source: String, start: Int, delimiter: String): Int {
+    private fun findLatexDelimiter(
+        source: String,
+        start: Int,
+        delimiter: String,
+        stopAtNewline: Boolean = false,
+    ): Int {
         var escaped = false
         var index = start
         val limit = source.length - delimiter.length
         while (index <= limit) {
+            if (stopAtNewline && source[index] == '\n') return -1
             if (escaped) {
                 escaped = false
                 index++

@@ -4044,4 +4044,52 @@ class AppStoreTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun composerMarkdownPreferenceDefaultsTrueAndPersists() {
+        assertTrue(AppPreferencesState().composerMarkdownEnabled)
+        assertTrue(AppPreferencesState().markdownEnabled)
+
+        val tempRoot = Files.createTempDirectory("hikaria_desktop_composer_md_prefs_").toFile()
+        try {
+            val singleFile = File(tempRoot, "single-prefs.json")
+            val singlePrefs = DesktopPreferences(singleFile)
+            assertTrue(singlePrefs.load().composerMarkdownEnabled)
+
+            val store = AppStore(prefs = singlePrefs)
+            try {
+                assertTrue(store.prefsState.composerMarkdownEnabled)
+                assertTrue(store.prefsState.markdownEnabled)
+
+                store.setComposerMarkdownEnabled(false)
+                store.flushPendingPersistenceForTest()
+                assertFalse(store.prefsState.composerMarkdownEnabled)
+                assertTrue(store.prefsState.markdownEnabled)
+                assertFalse(DesktopPreferences(singleFile).load().composerMarkdownEnabled)
+                assertTrue(DesktopPreferences(singleFile).load().markdownEnabled)
+                val persistedJson = JSONObject(singleFile.readText(Charsets.UTF_8))
+                assertFalse(persistedJson.getBoolean("composer_markdown_enabled"))
+
+                store.setComposerMarkdownEnabled(true)
+                store.flushPendingPersistenceForTest()
+                assertTrue(store.prefsState.composerMarkdownEnabled)
+                assertTrue(DesktopPreferences(singleFile).load().composerMarkdownEnabled)
+            } finally {
+                store.close()
+            }
+
+            // Split global/account mode: composer_markdown_enabled is global
+            val globalFile = File(tempRoot, "global-prefs.json")
+            val accountFile = File(tempRoot, "account-prefs.json")
+            val splitPrefs = DesktopPreferences(prefsFile = accountFile, globalPrefsFile = globalFile)
+            assertTrue(splitPrefs.load().composerMarkdownEnabled)
+            splitPrefs.save(AppPreferencesState(composerMarkdownEnabled = false))
+            assertFalse(DesktopPreferences(prefsFile = accountFile, globalPrefsFile = globalFile).load().composerMarkdownEnabled)
+            assertFalse(JSONObject(globalFile.readText(Charsets.UTF_8)).getBoolean("composer_markdown_enabled"))
+            splitPrefs.save(AppPreferencesState(composerMarkdownEnabled = true))
+            assertTrue(DesktopPreferences(prefsFile = accountFile, globalPrefsFile = globalFile).load().composerMarkdownEnabled)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

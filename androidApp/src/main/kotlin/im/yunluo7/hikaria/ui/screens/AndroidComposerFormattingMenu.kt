@@ -65,6 +65,7 @@ import im.yunluo7.hikaria.protocol.ComposerFormatAction
 import im.yunluo7.hikaria.protocol.ComposerMarkdownFormatter
 import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ComposerFormatIcons
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownDeletionEngine
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
@@ -79,6 +80,104 @@ private val AndroidToolbarPillShape = RoundedCornerShape(14.dp)
 private val AndroidFormatMenuShape = RoundedCornerShape(16.dp)
 private val AndroidFormatRowShape = RoundedCornerShape(10.dp)
 
+internal data class AndroidComposerCutResult(
+    val copiedText: String,
+    val nextText: String,
+    val selectionStart: Int,
+    val selectionEnd: Int,
+)
+
+internal fun applyAndroidComposerCut(
+    fullText: String,
+    selectionStart: Int,
+    selectionEnd: Int,
+    composerMarkdownEnabled: Boolean,
+): AndroidComposerCutResult {
+    val selMin = minOf(selectionStart, selectionEnd).coerceIn(0, fullText.length)
+    val selMax = maxOf(selectionStart, selectionEnd).coerceIn(selMin, fullText.length)
+    if (selMin == selMax) {
+        return AndroidComposerCutResult(
+            copiedText = "",
+            nextText = fullText,
+            selectionStart = selMin,
+            selectionEnd = selMax,
+        )
+    }
+    if (composerMarkdownEnabled) {
+        val adjusted = ComposerMarkdownDeletionEngine.transformDeletion(
+            beforeText = fullText,
+            beforeSelectionStart = selMin,
+            beforeSelectionEnd = selMax,
+            deletedStart = selMin,
+            deletedEnd = selMax,
+        )
+        if (adjusted != null) {
+            var prefix = 0
+            val minLen = minOf(fullText.length, adjusted.text.length)
+            while (prefix < minLen && fullText[prefix] == adjusted.text[prefix]) {
+                prefix++
+            }
+            var suffix = 0
+            val maxSuffix = minLen - prefix
+            while (suffix < maxSuffix &&
+                fullText[fullText.length - 1 - suffix] == adjusted.text[adjusted.text.length - 1 - suffix]
+            ) {
+                suffix++
+            }
+            val delEnd = fullText.length - suffix
+            val copied = if (prefix < delEnd) {
+                fullText.substring(prefix, delEnd)
+            } else {
+                fullText.substring(selMin, selMax)
+            }
+            return AndroidComposerCutResult(
+                copiedText = copied,
+                nextText = adjusted.text,
+                selectionStart = adjusted.selectionStart.coerceIn(0, adjusted.text.length),
+                selectionEnd = adjusted.selectionEnd.coerceIn(0, adjusted.text.length),
+            )
+        }
+    }
+    return AndroidComposerCutResult(
+        copiedText = fullText.substring(selMin, selMax),
+        nextText = fullText.substring(0, selMin) + fullText.substring(selMax),
+        selectionStart = selMin,
+        selectionEnd = selMin,
+    )
+}
+
+private fun replaceTextFieldStateMinimal(
+    textFieldState: TextFieldState,
+    fullText: String,
+    targetText: String,
+    selectionStart: Int,
+    selectionEnd: Int,
+) {
+    var prefixLen = 0
+    val minLen = minOf(fullText.length, targetText.length)
+    while (prefixLen < minLen && fullText[prefixLen] == targetText[prefixLen]) {
+        prefixLen++
+    }
+    var suffixLen = 0
+    val maxSuffix = minLen - prefixLen
+    while (suffixLen < maxSuffix &&
+        fullText[fullText.length - 1 - suffixLen] == targetText[targetText.length - 1 - suffixLen]
+    ) {
+        suffixLen++
+    }
+    textFieldState.edit {
+        val replaceEnd = (length - suffixLen).coerceIn(prefixLen, length)
+        val replacementEnd = (targetText.length - suffixLen).coerceIn(prefixLen, targetText.length)
+        if (prefixLen != replaceEnd || prefixLen != replacementEnd) {
+            replace(prefixLen, replaceEnd, targetText.substring(prefixLen, replacementEnd))
+        }
+        selection = TextRange(
+            selectionStart.coerceIn(0, length),
+            selectionEnd.coerceIn(0, length),
+        )
+    }
+}
+
 private fun applyFormatActionToAndroidField(
     textFieldState: TextFieldState,
     action: ComposerFormatAction,
@@ -87,8 +186,10 @@ private fun applyFormatActionToAndroidField(
     onSyncDraft: (String) -> Unit,
 ) {
     val fullText = textFieldState.text.toString()
-    val selMin = overrideRange?.first ?: textFieldState.selection.min
-    val selMax = overrideRange?.second ?: textFieldState.selection.max
+    val rawStart = overrideRange?.first ?: textFieldState.selection.min
+    val rawEnd = overrideRange?.second ?: textFieldState.selection.max
+    val selMin = minOf(rawStart, rawEnd).coerceIn(0, fullText.length)
+    val selMax = maxOf(rawStart, rawEnd).coerceIn(selMin, fullText.length)
     val formatted = ComposerMarkdownFormatter.applyAction(
         fullText = fullText,
         selectionStart = selMin,
@@ -97,17 +198,17 @@ private fun applyFormatActionToAndroidField(
         linkUrl = linkUrl,
     )
     if (formatted.text != fullText ||
-        formatted.selectionStart != textFieldState.selection.min ||
-        formatted.selectionEnd != textFieldState.selection.max
+        formatted.selectionStart != selMin ||
+        formatted.selectionEnd != selMax
     ) {
-        textFieldState.edit {
-            replace(0, length, formatted.text)
-            selection = TextRange(
-                formatted.selectionStart.coerceIn(0, length),
-                formatted.selectionEnd.coerceIn(0, length),
-            )
-        }
-        onSyncDraft(formatted.text)
+        replaceTextFieldStateMinimal(
+            textFieldState = textFieldState,
+            fullText = fullText,
+            targetText = formatted.text,
+            selectionStart = formatted.selectionStart,
+            selectionEnd = formatted.selectionEnd,
+        )
+        onSyncDraft(textFieldState.text.toString())
     }
 }
 
@@ -142,7 +243,9 @@ private class AndroidComposerMenuProvider : TextContextMenuProvider {
 @Composable
 internal fun AndroidComposerTextToolbarHost(
     textFieldState: TextFieldState,
+    composerMarkdownEnabled: Boolean = false,
     onSyncDraft: (String) -> Unit,
+    onPasteText: (pastedText: String, fullDraft: String) -> Unit = { _, _ -> },
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -168,8 +271,10 @@ internal fun AndroidComposerTextToolbarHost(
                     dataProvider = activeEntry.dataProvider,
                     anchorLayoutCoordinates = { coords },
                     textFieldState = textFieldState,
+                    composerMarkdownEnabled = composerMarkdownEnabled,
                     clipboard = clipboard,
                     onSyncDraft = onSyncDraft,
+                    onPasteText = onPasteText,
                     onOpenLinkDialog = { s, e ->
                         activeEntry.session.close()
                         pendingLinkRange = s to e
@@ -207,10 +312,13 @@ private fun AndroidComposerSelectionPopup(
     dataProvider: TextContextMenuDataProvider,
     anchorLayoutCoordinates: () -> LayoutCoordinates,
     textFieldState: TextFieldState,
+    composerMarkdownEnabled: Boolean,
     clipboard: ClipboardManager?,
     onSyncDraft: (String) -> Unit,
+    onPasteText: (pastedText: String, fullDraft: String) -> Unit,
     onOpenLinkDialog: (selMin: Int, selMax: Int) -> Unit,
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val gapPx = with(density) { 10.dp.roundToPx() }
     val marginPx = with(density) { 10.dp.roundToPx() }
@@ -220,11 +328,11 @@ private fun AndroidComposerSelectionPopup(
     val selMin = textFieldState.selection.min.coerceIn(0, fullText.length)
     val selMax = textFieldState.selection.max.coerceIn(selMin, fullText.length)
     val hasSelection = selMax > selMin
-    val clipboardText = remember(session, clipboard) {
+    val clipboardText = remember(session, clipboard, context) {
         runCatching {
             val clip = clipboard?.primaryClip
             if (clip != null && clip.itemCount > 0) {
-                clip.getItemAt(0)?.coerceToText(null)?.toString()?.takeIf { it.isNotEmpty() }
+                clip.getItemAt(0)?.coerceToText(context)?.toString()?.takeIf { it.isNotEmpty() }
             } else {
                 null
             }
@@ -302,11 +410,20 @@ private fun AndroidComposerSelectionPopup(
             ) {
                 if (hasSelection) {
                     AndroidToolbarPillAction(label = "剪切", textColor = fgColor) {
-                        clipboard?.setPrimaryClip(ClipData.newPlainText("text", fullText.substring(selMin, selMax)))
-                        textFieldState.edit {
-                            replace(selMin, selMax, "")
-                            selection = TextRange(selMin)
-                        }
+                        val cut = applyAndroidComposerCut(
+                            fullText = fullText,
+                            selectionStart = selMin,
+                            selectionEnd = selMax,
+                            composerMarkdownEnabled = composerMarkdownEnabled,
+                        )
+                        clipboard?.setPrimaryClip(ClipData.newPlainText("text", cut.copiedText))
+                        replaceTextFieldStateMinimal(
+                            textFieldState = textFieldState,
+                            fullText = fullText,
+                            targetText = cut.nextText,
+                            selectionStart = cut.selectionStart,
+                            selectionEnd = cut.selectionEnd,
+                        )
                         onSyncDraft(textFieldState.text.toString())
                         session.close()
                     }
@@ -317,13 +434,16 @@ private fun AndroidComposerSelectionPopup(
                 }
                 if (clipboardText != null) {
                     AndroidToolbarPillAction(label = "粘贴", textColor = fgColor) {
+                        val normalizedClip = clipboardText.replace("\r\n", "\n").replace('\r', '\n')
                         textFieldState.edit {
                             val s = selection.min.coerceIn(0, length)
                             val e = selection.max.coerceIn(s, length)
-                            replace(s, e, clipboardText)
-                            selection = TextRange((s + clipboardText.length).coerceIn(0, length))
+                            replace(s, e, normalizedClip)
+                            selection = TextRange((s + normalizedClip.length).coerceIn(0, length))
                         }
-                        onSyncDraft(textFieldState.text.toString())
+                        val updated = textFieldState.text.toString()
+                        onSyncDraft(updated)
+                        onPasteText(normalizedClip, updated)
                         session.close()
                     }
                 }
@@ -541,11 +661,21 @@ private fun AndroidCreateLinkDialog(
 ) {
     var urlInput by remember { mutableStateOf("") }
     val normalized = remember(urlInput) { ComposerMarkdownFormatter.normalizeLinkUrl(urlInput) }
+    val summaryPreview = remember(selectedLabel) {
+        val compact = selectedLabel.replace(Regex("\\s+"), " ").trim()
+        if (compact.isEmpty()) {
+            null
+        } else if (compact.length > 60) {
+            "文字：${compact.take(60)}…"
+        } else {
+            "文字：$compact"
+        }
+    }
 
     CenteredDialog(
         show = true,
         title = "创建链接",
-        summary = selectedLabel.takeIf { it.isNotBlank() }?.let { "文字：$it" },
+        summary = summaryPreview,
         onDismissRequest = onDismiss,
         footer = {
             TextButton(

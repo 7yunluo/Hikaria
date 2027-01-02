@@ -75,6 +75,8 @@ data class AppPreferencesState(
     val appFont: AppFontSelection = AppFontSelection.DEFAULT,
     val uiScale: Float = DEFAULT_UI_SCALE,
     val enterToSend: Boolean = false,
+    val markdownEnabled: Boolean = true,
+    val composerMarkdownEnabled: Boolean = true,
     val globalChatWallpaper: ChatWallpaper = ChatWallpaper(),
     val roomChatWallpapers: Map<Long, ChatWallpaper> = emptyMap(),
     val dimChatWallpaperInDarkMode: Boolean = true,
@@ -119,23 +121,23 @@ data class AppPreferencesState(
         roomChatWallpapers[roomId] ?: globalChatWallpaper
 }
 
-class AppPreferences(
-    context: Context,
+class AppPreferences internal constructor(
+    private val globalPrefs: SharedPreferences,
+    private val accountPrefs: SharedPreferences = globalPrefs,
     val accountId: String = LEGACY_ACCOUNT_ID,
 ) {
     init {
         require(isValidAccountId(accountId)) { "Invalid account id: $accountId" }
     }
 
-    private val appContext = context.applicationContext
-    private val globalPrefs: SharedPreferences =
-        appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
-    private val accountPrefs: SharedPreferences =
-        if (accountId == LEGACY_ACCOUNT_ID) {
-            globalPrefs
-        } else {
-            appContext.getSharedPreferences("hikaria_prefs_$accountId", Context.MODE_PRIVATE)
-        }
+    constructor(
+        context: Context,
+        accountId: String = LEGACY_ACCOUNT_ID,
+    ) : this(
+        globalPrefs = context.applicationContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE),
+        accountPrefs = resolveAccountPrefs(context.applicationContext, accountId),
+        accountId = accountId,
+    )
 
     private val saveLock = Any()
     @Volatile
@@ -181,6 +183,8 @@ class AppPreferences(
         uiScale = globalPrefs.getFloat(KEY_UI_SCALE, DEFAULT_UI_SCALE)
             .coerceIn(MIN_UI_SCALE, MAX_UI_SCALE),
         enterToSend = globalPrefs.getBoolean(KEY_ENTER_TO_SEND, false),
+        markdownEnabled = globalPrefs.getBoolean(KEY_MARKDOWN_ENABLED, true),
+        composerMarkdownEnabled = globalPrefs.getBoolean(KEY_COMPOSER_MARKDOWN_ENABLED, true),
         globalChatWallpaper = accountPrefs.getString(KEY_GLOBAL_CHAT_WALLPAPER, null)
             ?.takeIf { it.isNotBlank() }
             ?.let { raw -> runCatching { ChatWallpaper.fromJson(JSONObject(raw)) }.getOrNull() }
@@ -254,6 +258,10 @@ class AppPreferences(
         if (prev == null || prev.appFont != state.appFont) gEdit().putString(KEY_APP_FONT, state.appFont.toJson().toString())
         if (prev == null || prev.uiScale != normScale) gEdit().putFloat(KEY_UI_SCALE, normScale)
         if (prev == null || prev.enterToSend != state.enterToSend) gEdit().putBoolean(KEY_ENTER_TO_SEND, state.enterToSend)
+        if (prev == null || prev.markdownEnabled != state.markdownEnabled) gEdit().putBoolean(KEY_MARKDOWN_ENABLED, state.markdownEnabled)
+        if (prev == null || prev.composerMarkdownEnabled != state.composerMarkdownEnabled) {
+            gEdit().putBoolean(KEY_COMPOSER_MARKDOWN_ENABLED, state.composerMarkdownEnabled)
+        }
         if (prev == null || prev.voicePlaybackSpeed != normVoiceSpeed) gEdit().putFloat(KEY_VOICE_PLAYBACK_SPEED, normVoiceSpeed)
         if (prev == null || prev.loadOriginalImagesByDefault != state.loadOriginalImagesByDefault) gEdit().putBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
         if (prev == null || prev.twoPaneLeftRatio != normTwoPane) gEdit().putFloat(KEY_TWO_PANE_LEFT_RATIO, normTwoPane)
@@ -424,6 +432,15 @@ class AppPreferences(
         fun forActiveAccount(context: Context): AppPreferences =
             AppPreferences(context, AndroidAccountRegistryStore(context).load().activeId)
 
+        private fun resolveAccountPrefs(appContext: Context, accountId: String): SharedPreferences {
+            require(isValidAccountId(accountId)) { "Invalid account id: $accountId" }
+            return if (accountId == LEGACY_ACCOUNT_ID) {
+                appContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE)
+            } else {
+                appContext.getSharedPreferences("hikaria_prefs_$accountId", Context.MODE_PRIVATE)
+            }
+        }
+
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_COLOR_SOURCE = "color_source"
         private const val KEY_SEED_COLOR = "seed_color"
@@ -456,6 +473,8 @@ class AppPreferences(
         private const val KEY_APP_FONT = "app_font"
         private const val KEY_UI_SCALE = "ui_scale"
         private const val KEY_ENTER_TO_SEND = "enter_to_send"
+        private const val KEY_MARKDOWN_ENABLED = "markdown_enabled"
+        private const val KEY_COMPOSER_MARKDOWN_ENABLED = "composer_markdown_enabled"
         private const val KEY_GLOBAL_CHAT_WALLPAPER = "global_chat_wallpaper"
         private const val KEY_ROOM_CHAT_WALLPAPERS = "room_chat_wallpapers"
         private const val KEY_DIM_CHAT_WALLPAPER_IN_DARK_MODE = "dim_chat_wallpaper_in_dark_mode"

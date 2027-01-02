@@ -46,6 +46,9 @@ import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.protocol.ComposerFormatAction
 import im.yunluo7.hikaria.protocol.ComposerMarkdownFormatter
 import im.yunluo7.hikaria.ui.components.ComposerFormatIcons
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownDeleteResult
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownDeletionEngine
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownEditResult
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuItem
 import im.yunluo7.hikaria.ui.components.LiuliContextMenuRepresentation
 import im.yunluo7.hikaria.ui.dialogs.DesktopModalDialog
@@ -62,7 +65,7 @@ import top.yukonga.miuix.kmp.icon.extended.SelectAll
 import java.awt.Toolkit
 import java.awt.datatransfer.DataFlavor
 
-private fun readDesktopClipboardText(): String? = runCatching {
+internal fun readDesktopClipboardText(): String? = runCatching {
     val clipboard = Toolkit.getDefaultToolkit().systemClipboard
     if (clipboard.isDataFlavorAvailable(DataFlavor.stringFlavor)) {
         clipboard.getData(DataFlavor.stringFlavor) as? String
@@ -71,17 +74,38 @@ private fun readDesktopClipboardText(): String? = runCatching {
     }
 }.getOrNull()
 
-private fun applyFormatActionToDesktopField(
+internal fun computeCommonPrefixAndSuffixLengths(
+    oldText: String,
+    newText: String,
+): Pair<Int, Int> {
+    val minLen = minOf(oldText.length, newText.length)
+    var prefix = 0
+    while (prefix < minLen && oldText[prefix] == newText[prefix]) {
+        prefix++
+    }
+    var suffix = 0
+    val remainingMin = minLen - prefix
+    while (suffix < remainingMin &&
+        oldText[oldText.length - 1 - suffix] == newText[newText.length - 1 - suffix]
+    ) {
+        suffix++
+    }
+    return prefix to suffix
+}
+
+internal fun applyFormatActionToTextFieldState(
     textState: TextFieldState,
     action: ComposerFormatAction,
     linkUrl: String? = null,
     overrideRange: Pair<Int, Int>? = null,
-    onSyncDraft: () -> Unit,
-    onRequestFocus: () -> Unit,
-) {
+): Boolean {
     val fullText = textState.text.toString()
-    val selMin = overrideRange?.first ?: textState.selection.min
-    val selMax = overrideRange?.second ?: textState.selection.max
+    val rawStart = overrideRange?.first ?: textState.selection.min
+    val rawEnd = overrideRange?.second ?: textState.selection.max
+    val selMin = minOf(rawStart, rawEnd).coerceIn(0, fullText.length)
+    val selMax = maxOf(rawStart, rawEnd).coerceIn(selMin, fullText.length)
+    if (selMax <= selMin) return false
+
     val formatted = ComposerMarkdownFormatter.applyAction(
         fullText = fullText,
         selectionStart = selMin,
@@ -89,17 +113,154 @@ private fun applyFormatActionToDesktopField(
         action = action,
         linkUrl = linkUrl,
     )
-    if (formatted.text != fullText ||
-        formatted.selectionStart != textState.selection.min ||
-        formatted.selectionEnd != textState.selection.max
+    val nextStart = formatted.selectionStart.coerceIn(0, formatted.text.length)
+    val nextEnd = formatted.selectionEnd.coerceIn(nextStart, formatted.text.length)
+    if (formatted.text == fullText &&
+        nextStart == textState.selection.min &&
+        nextEnd == textState.selection.max
     ) {
-        textState.edit {
-            replace(0, length, formatted.text)
-            selection = TextRange(
-                formatted.selectionStart.coerceIn(0, length),
-                formatted.selectionEnd.coerceIn(0, length),
+        return false
+    }
+    textState.edit {
+        if (formatted.text != fullText) {
+            val (prefixLen, suffixLen) = computeCommonPrefixAndSuffixLengths(fullText, formatted.text)
+            replace(
+                prefixLen,
+                length - suffixLen,
+                formatted.text.substring(prefixLen, formatted.text.length - suffixLen),
             )
         }
+        selection = TextRange(
+            nextStart.coerceIn(0, length),
+            nextEnd.coerceIn(0, length),
+        )
+    }
+    return true
+}
+
+internal fun applyComposerDeleteResultToTextFieldState(
+    textState: TextFieldState,
+    result: ComposerMarkdownDeleteResult,
+) {
+    replaceTextFieldStateMinimal(
+        textState = textState,
+        nextText = result.text,
+        selectionStart = result.selectionStart,
+        selectionEnd = result.selectionEnd,
+    )
+}
+
+internal fun applyComposerEditResultToTextFieldState(
+    textState: TextFieldState,
+    result: ComposerMarkdownEditResult,
+) {
+    replaceTextFieldStateMinimal(
+        textState = textState,
+        nextText = result.text,
+        selectionStart = result.selectionStart,
+        selectionEnd = result.selectionEnd,
+    )
+}
+
+private fun replaceTextFieldStateMinimal(
+    textState: TextFieldState,
+    nextText: String,
+    selectionStart: Int,
+    selectionEnd: Int,
+) {
+    val fullText = textState.text.toString()
+    val nextStart = selectionStart.coerceIn(0, nextText.length)
+    val nextEnd = selectionEnd.coerceIn(nextStart, nextText.length)
+    textState.edit {
+        if (nextText != fullText) {
+            val (prefixLen, suffixLen) = computeCommonPrefixAndSuffixLengths(fullText, nextText)
+            replace(
+                prefixLen,
+                length - suffixLen,
+                nextText.substring(prefixLen, nextText.length - suffixLen),
+            )
+        }
+        selection = TextRange(
+            nextStart.coerceIn(0, length),
+            nextEnd.coerceIn(0, length),
+        )
+    }
+}
+
+internal fun cutSelectionFromTextFieldState(
+    textState: TextFieldState,
+    selMin: Int,
+    selMax: Int,
+    composerMarkdownEnabled: Boolean,
+): String? {
+    val fullText = textState.text.toString()
+    val start = minOf(selMin, selMax).coerceIn(0, fullText.length)
+    val end = maxOf(selMin, selMax).coerceIn(start, fullText.length)
+    if (end <= start) return null
+
+    val adjusted = if (composerMarkdownEnabled) {
+        ComposerMarkdownDeletionEngine.transformDeletion(
+            beforeText = fullText,
+            beforeSelectionStart = start,
+            beforeSelectionEnd = end,
+            deletedStart = start,
+            deletedEnd = end,
+        )
+    } else {
+        null
+    }
+
+    if (adjusted != null) {
+        val (prefixLen, suffixLen) = computeCommonPrefixAndSuffixLengths(fullText, adjusted.text)
+        val delEnd = fullText.length - suffixLen
+        val copied = if (prefixLen < delEnd) {
+            fullText.substring(prefixLen, delEnd)
+        } else {
+            fullText.substring(start, end)
+        }
+        applyComposerDeleteResultToTextFieldState(textState, adjusted)
+        return copied
+    }
+
+    val copied = fullText.substring(start, end)
+    textState.edit {
+        replace(start, end, "")
+        selection = TextRange(start.coerceIn(0, length))
+    }
+    return copied
+}
+
+internal fun deleteSelectionFromTextFieldState(
+    textState: TextFieldState,
+    selMin: Int,
+    selMax: Int,
+    composerMarkdownEnabled: Boolean,
+): Boolean = cutSelectionFromTextFieldState(
+    textState = textState,
+    selMin = selMin,
+    selMax = selMax,
+    composerMarkdownEnabled = composerMarkdownEnabled,
+) != null
+
+internal fun applyFormatActionToDesktopField(
+    textState: TextFieldState,
+    action: ComposerFormatAction,
+    linkUrl: String? = null,
+    overrideRange: Pair<Int, Int>? = null,
+    onSyncDraft: () -> Unit,
+    onRequestFocus: () -> Unit,
+    onEndComposition: () -> Unit = {},
+) {
+    if (textState.composition != null) {
+        onEndComposition()
+    }
+    val changed = applyFormatActionToTextFieldState(
+        textState = textState,
+        action = action,
+        linkUrl = linkUrl,
+        overrideRange = overrideRange,
+    )
+    if (changed) {
         onSyncDraft()
     }
     onRequestFocus()
@@ -109,12 +270,20 @@ private fun buildDesktopFormattingSubmenuItems(
     textState: TextFieldState,
     onSyncDraft: () -> Unit,
     onRequestFocus: () -> Unit,
+    onEndComposition: () -> Unit,
     onOpenLinkDialog: (selMin: Int, selMax: Int) -> Unit,
 ): List<LiuliContextMenuItem> {
     val fullText = textState.text.toString()
     val selMin = textState.selection.min.coerceIn(0, fullText.length)
     val selMax = textState.selection.max.coerceIn(selMin, fullText.length)
     val canClear = ComposerMarkdownFormatter.hasFormatting(fullText, selMin, selMax)
+
+    fun resolveOverrideRange(): Pair<Int, Int>? =
+        if (textState.selection.collapsed && textState.text.toString() == fullText && selMax > selMin) {
+            selMin to selMax
+        } else {
+            null
+        }
 
     fun styleItem(action: ComposerFormatAction): LiuliContextMenuItem = LiuliContextMenuItem(
         label = action.label,
@@ -123,8 +292,10 @@ private fun buildDesktopFormattingSubmenuItems(
             applyFormatActionToDesktopField(
                 textState = textState,
                 action = action,
+                overrideRange = resolveOverrideRange(),
                 onSyncDraft = onSyncDraft,
                 onRequestFocus = onRequestFocus,
+                onEndComposition = onEndComposition,
             )
         },
     )
@@ -154,8 +325,10 @@ private fun buildDesktopFormattingSubmenuItems(
                 applyFormatActionToDesktopField(
                     textState = textState,
                     action = ComposerFormatAction.CLEAR_FORMATTING,
+                    overrideRange = resolveOverrideRange(),
                     onSyncDraft = onSyncDraft,
                     onRequestFocus = onRequestFocus,
+                    onEndComposition = onEndComposition,
                 )
             },
         ),
@@ -165,9 +338,12 @@ private fun buildDesktopFormattingSubmenuItems(
 @OptIn(ExperimentalFoundationApi::class)
 private fun buildDesktopComposerContextMenuItems(
     textState: TextFieldState,
+    composerMarkdownEnabled: Boolean,
     onSyncDraft: () -> Unit,
     onTryPasteMedia: () -> Boolean,
+    onTextPasted: (pastedText: String, fullDraft: String, forcePlainText: Boolean) -> Unit,
     onRequestFocus: () -> Unit,
+    onEndComposition: () -> Unit,
     onOpenLinkDialog: (selMin: Int, selMax: Int) -> Unit,
 ): List<ContextMenuItem> {
     val fullText = textState.text.toString()
@@ -211,13 +387,17 @@ private fun buildDesktopComposerContextMenuItems(
                 dividerBefore = true,
                 onClick = {
                     if (hasSelection) {
-                        val selected = fullText.substring(selMin, selMax)
-                        DesktopPlatform.copyTextToClipboard(selected)
-                        textState.edit {
-                            replace(selMin, selMax, "")
-                            selection = TextRange(selMin)
+                        if (textState.composition != null) onEndComposition()
+                        val copied = cutSelectionFromTextFieldState(
+                            textState = textState,
+                            selMin = selMin,
+                            selMax = selMax,
+                            composerMarkdownEnabled = composerMarkdownEnabled,
+                        )
+                        if (copied != null) {
+                            DesktopPlatform.copyTextToClipboard(copied)
+                            onSyncDraft()
                         }
-                        onSyncDraft()
                     }
                     onRequestFocus()
                 },
@@ -242,8 +422,10 @@ private fun buildDesktopComposerContextMenuItems(
                 icon = MiuixIcons.Paste,
                 onClick = {
                     if (!onTryPasteMedia()) {
-                        val pasted = readDesktopClipboardText()
-                        if (!pasted.isNullOrEmpty()) {
+                        val rawPasted = readDesktopClipboardText()
+                        if (!rawPasted.isNullOrEmpty()) {
+                            if (textState.composition != null) onEndComposition()
+                            val pasted = rawPasted.replace("\r\n", "\n").replace('\r', '\n')
                             textState.edit {
                                 val s = selection.min.coerceIn(0, length)
                                 val e = selection.max.coerceIn(s, length)
@@ -251,6 +433,7 @@ private fun buildDesktopComposerContextMenuItems(
                                 selection = TextRange((s + pasted.length).coerceIn(0, length))
                             }
                             onSyncDraft()
+                            onTextPasted(pasted, textState.text.toString(), false)
                         }
                     }
                     onRequestFocus()
@@ -264,11 +447,16 @@ private fun buildDesktopComposerContextMenuItems(
                 isEnabled = hasSelection,
                 onClick = {
                     if (hasSelection) {
-                        textState.edit {
-                            replace(selMin, selMax, "")
-                            selection = TextRange(selMin)
+                        if (textState.composition != null) onEndComposition()
+                        if (deleteSelectionFromTextFieldState(
+                                textState = textState,
+                                selMin = selMin,
+                                selMax = selMax,
+                                composerMarkdownEnabled = composerMarkdownEnabled,
+                            )
+                        ) {
+                            onSyncDraft()
                         }
-                        onSyncDraft()
                     }
                     onRequestFocus()
                 },
@@ -285,6 +473,7 @@ private fun buildDesktopComposerContextMenuItems(
                         textState = textState,
                         onSyncDraft = onSyncDraft,
                         onRequestFocus = onRequestFocus,
+                        onEndComposition = onEndComposition,
                         onOpenLinkDialog = onOpenLinkDialog,
                     ),
                 ),
@@ -338,20 +527,33 @@ private class DesktopComposerDropdownProvider : TextContextMenuProvider {
 @Composable
 internal fun DesktopComposerContextMenuHost(
     textState: TextFieldState,
+    composerMarkdownEnabled: Boolean = false,
     onSyncDraft: () -> Unit,
     onTryPasteMedia: () -> Boolean,
+    onTextPasted: (pastedText: String, fullDraft: String, forcePlainText: Boolean) -> Unit = { _, _, _ -> },
     onRequestFocus: () -> Unit,
+    onEndComposition: () -> Unit = {},
+    externalLinkDialogRequest: Pair<Long, Pair<Int, Int>>? = null,
+    onConsumeExternalLinkDialogRequest: (Long) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     var pendingLinkRange by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     var anchorCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val dropdownProvider = remember { DesktopComposerDropdownProvider() }
+    LaunchedEffect(externalLinkDialogRequest) {
+        val req = externalLinkDialogRequest ?: return@LaunchedEffect
+        pendingLinkRange = req.second
+        onConsumeExternalLinkDialogRequest(req.first)
+    }
     val itemsProvider: () -> List<ContextMenuItem> = {
         buildDesktopComposerContextMenuItems(
             textState = textState,
+            composerMarkdownEnabled = composerMarkdownEnabled,
             onSyncDraft = onSyncDraft,
             onTryPasteMedia = onTryPasteMedia,
+            onTextPasted = onTextPasted,
             onRequestFocus = onRequestFocus,
+            onEndComposition = onEndComposition,
             onOpenLinkDialog = { s, e -> pendingLinkRange = s to e },
         )
     }
@@ -422,6 +624,7 @@ internal fun DesktopComposerContextMenuHost(
                     overrideRange = safeStart to safeEnd,
                     onSyncDraft = onSyncDraft,
                     onRequestFocus = onRequestFocus,
+                    onEndComposition = onEndComposition,
                 )
             },
             onDismiss = {
@@ -442,9 +645,18 @@ private fun DesktopCreateLinkDialog(
     var urlInput by remember { mutableStateOf("") }
     val normalized = remember(urlInput) { ComposerMarkdownFormatter.normalizeLinkUrl(urlInput) }
 
+    val subtitleText = remember(selectedLabel) {
+        val compact = selectedLabel.replace(Regex("\\s+"), " ").trim()
+        when {
+            compact.isEmpty() -> null
+            compact.length > 60 -> "文字：${compact.take(60)}…"
+            else -> "文字：$compact"
+        }
+    }
+
     DesktopModalDialog(
         title = "创建链接",
-        subtitle = selectedLabel.takeIf { it.isNotBlank() }?.let { "文字：$it" },
+        subtitle = subtitleText,
         onDismiss = onDismiss,
         width = 400.dp,
         maxHeight = 260.dp,

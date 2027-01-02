@@ -334,6 +334,7 @@ fun ChatQuoteDialog(
     val selfUin = selfAccount?.uin ?: 0L
     val selfNick = selfAccount?.nick.orEmpty()
     val antiRecallEnabled = store.prefsState.antiRecallEnabled
+    val markdownEnabled = store.prefsState.markdownEnabled
     val textOptions = store.prefsState.chatTextDisplayOptions
 
     val mentionLookup = remember(groupMembersById, selfUin, selfNick) {
@@ -356,6 +357,7 @@ fun ChatQuoteDialog(
         selfUin,
         selfNick,
         antiRecallEnabled,
+        markdownEnabled,
         rawMarkdownMessageIds,
     ) {
         ChatQuoteFormatter.prepare(
@@ -365,7 +367,7 @@ fun ChatQuoteDialog(
             selfUin = selfUin,
             selfNick = selfNick,
             antiRecallEnabled = antiRecallEnabled,
-            markdownEnabled = true,
+            markdownEnabled = markdownEnabled,
             rawMarkdownMessageIds = rawMarkdownMessageIds,
         )
     }

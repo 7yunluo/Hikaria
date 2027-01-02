@@ -1754,6 +1754,22 @@ fun ChatSettingsScreen(
                 )
                 GroupDivider()
                 GlassSwitchPreference(
+                    title = "Markdown 渲染",
+                    summary = "自动识别并渲染聊天中的 Markdown（标题、粗体、代码、表格、流程图等），可在长按菜单切换原文",
+                    startAction = { SettingIcon(MiuixIcons.Tune) },
+                    checked = prefs.markdownEnabled,
+                    onCheckedChange = store::setMarkdownEnabled,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
+                    title = "输入框 Markdown 渲染",
+                    summary = "开启后在聊天输入框中实时渲染 Markdown 格式并隐藏语法标记，关闭后显示原始文本",
+                    startAction = { SettingIcon(MiuixIcons.Edit) },
+                    checked = prefs.composerMarkdownEnabled,
+                    onCheckedChange = store::setComposerMarkdownEnabled,
+                )
+                GroupDivider()
+                GlassSwitchPreference(
                     title = "动态emoji",
                     summary = "开启后聊天与回应中的 emoji 将以动态效果展示，单独发送 1~9 个 emoji 时无气泡放大播放",
                     startAction = { SettingIcon(MiuixIcons.Theme) },

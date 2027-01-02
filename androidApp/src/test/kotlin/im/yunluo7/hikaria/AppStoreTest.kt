@@ -3619,4 +3619,31 @@ class AppStoreTest {
             tempFile.delete()
         }
     }
+
+    @Test
+    fun markdownRenderPreferencesDefaultEnabledAndToggleIndependently() {
+        val store = AppStore()
+        try {
+            assertTrue(store.prefsState.markdownEnabled)
+            assertTrue(store.prefsState.composerMarkdownEnabled)
+
+            store.setComposerMarkdownEnabled(false)
+            assertTrue(store.prefsState.markdownEnabled)
+            assertFalse(store.prefsState.composerMarkdownEnabled)
+
+            store.setMarkdownEnabled(false)
+            assertFalse(store.prefsState.markdownEnabled)
+            assertFalse(store.prefsState.composerMarkdownEnabled)
+
+            store.setComposerMarkdownEnabled(true)
+            assertFalse(store.prefsState.markdownEnabled)
+            assertTrue(store.prefsState.composerMarkdownEnabled)
+
+            store.setMarkdownEnabled(true)
+            assertTrue(store.prefsState.markdownEnabled)
+            assertTrue(store.prefsState.composerMarkdownEnabled)
+        } finally {
+            store.close()
+        }
+    }
 }

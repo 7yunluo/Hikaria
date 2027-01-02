@@ -31,7 +31,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.TextStyle
@@ -131,27 +133,51 @@ fun MarkdownAlertIcon(
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val strokeW = 1.4.dp.toPx()
+        val iconSizePx = minOf(size.width, size.height)
+        if (iconSizePx <= 0f) return@Canvas
+        drawMarkdownAlertIcon(
+            kind = kind,
+            color = color,
+            topLeft = Offset(
+                x = (size.width - iconSizePx) * 0.5f,
+                y = (size.height - iconSizePx) * 0.5f,
+            ),
+            iconSizePx = iconSizePx,
+        )
+    }
+}
+
+/**
+ * Draws a vector alert icon directly on a [DrawScope] so sent [MarkdownAlertCard]s
+ * and live composer Canvas decorations share pixel-identical iconography.
+ */
+fun DrawScope.drawMarkdownAlertIcon(
+    kind: MarkdownAlertKind,
+    color: Color,
+    topLeft: Offset,
+    iconSizePx: Float,
+) {
+    if (iconSizePx <= 0f) return
+    translate(left = topLeft.x, top = topLeft.y) {
+        val w = iconSizePx
+        val h = iconSizePx
+        val strokeW = (1.4.dp.toPx() * (iconSizePx / 15.dp.toPx())).coerceIn(1.dp.toPx(), 2.2.dp.toPx())
         val stroke = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round)
         when (kind) {
             MarkdownAlertKind.NOTE -> {
                 val r = (minOf(w, h) - strokeW) / 2f
-                drawCircle(color = color, radius = r, style = stroke)
-                drawCircle(color = color, radius = 1.05.dp.toPx(), center = Offset(w * 0.5f, h * 0.30f))
+                drawCircle(color = color, radius = r, center = Offset(w * 0.5f, h * 0.5f), style = stroke)
+                drawCircle(color = color, radius = w * 0.07f, center = Offset(w * 0.5f, h * 0.30f))
                 drawLine(color = color, start = Offset(w * 0.5f, h * 0.45f), end = Offset(w * 0.5f, h * 0.72f), strokeWidth = strokeW, cap = StrokeCap.Round)
             }
 
             MarkdownAlertKind.TIP -> {
-                // Lightbulb outline
                 drawCircle(color = color, radius = w * 0.28f, center = Offset(w * 0.5f, h * 0.38f), style = stroke)
                 drawLine(color = color, start = Offset(w * 0.37f, h * 0.76f), end = Offset(w * 0.63f, h * 0.76f), strokeWidth = strokeW, cap = StrokeCap.Round)
                 drawLine(color = color, start = Offset(w * 0.41f, h * 0.90f), end = Offset(w * 0.59f, h * 0.90f), strokeWidth = strokeW, cap = StrokeCap.Round)
             }
 
             MarkdownAlertKind.IMPORTANT -> {
-                // Rounded speech / info badge with exclamation
                 val path = Path().apply {
                     moveTo(w * 0.16f, h * 0.16f)
                     lineTo(w * 0.84f, h * 0.16f)
@@ -164,7 +190,7 @@ fun MarkdownAlertIcon(
                 }
                 drawPath(path = path, color = color, style = stroke)
                 drawLine(color = color, start = Offset(w * 0.5f, h * 0.30f), end = Offset(w * 0.5f, h * 0.49f), strokeWidth = strokeW, cap = StrokeCap.Round)
-                drawCircle(color = color, radius = 0.95.dp.toPx(), center = Offset(w * 0.5f, h * 0.60f))
+                drawCircle(color = color, radius = w * 0.065f, center = Offset(w * 0.5f, h * 0.60f))
             }
 
             MarkdownAlertKind.WARNING -> {
@@ -176,11 +202,10 @@ fun MarkdownAlertIcon(
                 }
                 drawPath(path = path, color = color, style = stroke)
                 drawLine(color = color, start = Offset(w * 0.5f, h * 0.38f), end = Offset(w * 0.5f, h * 0.61f), strokeWidth = strokeW, cap = StrokeCap.Round)
-                drawCircle(color = color, radius = 0.95.dp.toPx(), center = Offset(w * 0.5f, h * 0.74f))
+                drawCircle(color = color, radius = w * 0.065f, center = Offset(w * 0.5f, h * 0.74f))
             }
 
             MarkdownAlertKind.CAUTION -> {
-                // Octagon stop badge with exclamation
                 val c = 0.28f
                 val path = Path().apply {
                     moveTo(w * c, h * 0.10f)
@@ -195,7 +220,7 @@ fun MarkdownAlertIcon(
                 }
                 drawPath(path = path, color = color, style = stroke)
                 drawLine(color = color, start = Offset(w * 0.5f, h * 0.30f), end = Offset(w * 0.5f, h * 0.57f), strokeWidth = strokeW, cap = StrokeCap.Round)
-                drawCircle(color = color, radius = 0.95.dp.toPx(), center = Offset(w * 0.5f, h * 0.71f))
+                drawCircle(color = color, radius = w * 0.065f, center = Offset(w * 0.5f, h * 0.71f))
             }
         }
     }

@@ -120,6 +120,7 @@ data class AppPreferencesState(
     val emojiPanelPinned: Boolean = false,
     val closeToTray: Boolean = true,
     val markdownEnabled: Boolean = true,
+    val composerMarkdownEnabled: Boolean = true,
     val voicePlaybackSpeed: Float = 1.0f,
     val playedVoiceIds: Set<String> = emptySet(),
     val loadOriginalImagesByDefault: Boolean = true,
@@ -279,6 +280,7 @@ class DesktopPreferences(
                 emojiPanelPinned = obj.optBoolean(KEY_EMOJI_PANEL_PINNED, false),
                 closeToTray = obj.optBoolean(KEY_CLOSE_TO_TRAY, true),
                 markdownEnabled = obj.optBoolean(KEY_MARKDOWN_ENABLED, true),
+                composerMarkdownEnabled = obj.optBoolean(KEY_COMPOSER_MARKDOWN_ENABLED, true),
                 voicePlaybackSpeed = normalizeVoiceSpeed(obj.optDouble(KEY_VOICE_PLAYBACK_SPEED, 1.0).toFloat()),
                 playedVoiceIds = decodePlayedVoiceIds(obj.optJSONArray(KEY_PLAYED_VOICE_IDS)),
                 loadOriginalImagesByDefault = obj.optBoolean(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, true),
@@ -445,6 +447,7 @@ class DesktopPreferences(
         put(KEY_EMOJI_PANEL_PINNED, state.emojiPanelPinned)
         put(KEY_CLOSE_TO_TRAY, state.closeToTray)
         put(KEY_MARKDOWN_ENABLED, state.markdownEnabled)
+        put(KEY_COMPOSER_MARKDOWN_ENABLED, state.composerMarkdownEnabled)
         put(KEY_VOICE_PLAYBACK_SPEED, normalizeVoiceSpeed(state.voicePlaybackSpeed).toDouble())
         put(KEY_PLAYED_VOICE_IDS, encodePlayedVoiceIds(state.playedVoiceIds))
         put(KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT, state.loadOriginalImagesByDefault)
@@ -613,6 +616,7 @@ class DesktopPreferences(
         private const val KEY_EMOJI_PANEL_PINNED = "emoji_panel_pinned"
         private const val KEY_CLOSE_TO_TRAY = "close_to_tray"
         private const val KEY_MARKDOWN_ENABLED = "markdown_enabled"
+        private const val KEY_COMPOSER_MARKDOWN_ENABLED = "composer_markdown_enabled"
         private const val KEY_VOICE_PLAYBACK_SPEED = "voice_playback_speed"
         private const val KEY_PLAYED_VOICE_IDS = "played_voice_ids"
         private const val KEY_LOAD_ORIGINAL_IMAGES_BY_DEFAULT = "load_original_images_by_default"

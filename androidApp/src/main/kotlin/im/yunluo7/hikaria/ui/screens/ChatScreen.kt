@@ -93,11 +93,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.KeyboardActionHandler
+import androidx.compose.foundation.text.input.TextFieldBuffer
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.text.input.then
 import im.yunluo7.hikaria.ui.components.SafeSelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -136,6 +139,7 @@ import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -179,6 +183,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalViewConfiguration
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -319,6 +324,16 @@ import im.yunluo7.hikaria.ui.components.ComposerAttachAction
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionGrid
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionKind
 import im.yunluo7.hikaria.ui.components.ComposerGlassSurface
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownBannerMode
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownBannerState
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownDeletionEngine
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownEditingEngine
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownInputTransformation
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownModeBanner
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownOutputTransformation
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownTransformer
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownVisualStyle
+import im.yunluo7.hikaria.ui.components.composerMarkdownCanvasDecoration
 import im.yunluo7.hikaria.ui.menu.MessageFocusController
 import im.yunluo7.hikaria.ui.menu.rememberMessageFocusController
 import im.yunluo7.hikaria.ui.components.GlassCard
@@ -358,6 +373,7 @@ import im.yunluo7.hikaria.ui.media.resolvePhysicalDecodePx
 import im.yunluo7.hikaria.ui.media.saveFileToDownloads
 import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
+import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalWindowVisible
@@ -649,6 +665,9 @@ fun ChatScreen(
     }
     val antiRecallEnabled by remember(store) {
         derivedStateOf { store.prefsState.antiRecallEnabled }
+    }
+    val markdownEnabled by remember(store) {
+        derivedStateOf { store.prefsState.markdownEnabled }
     }
     val quoteEnabled by remember(store) {
         derivedStateOf { store.prefsState.quoteEnabled }
@@ -2938,7 +2957,7 @@ fun ChatScreen(
                                 classifyMessageRowContentType(
                                     message = msg,
                                     antiRecallEnabled = antiRecallEnabled,
-                                    showRawMarkdown = store.isMessageShowingRawMarkdown(
+                                    showRawMarkdown = !markdownEnabled || store.isMessageShowingRawMarkdown(
                                         msg.roomId.takeIf { it != 0L } ?: room.roomId,
                                         msg.id,
                                     ),
@@ -2954,8 +2973,8 @@ fun ChatScreen(
                                 derivedStateOf { highlightedMessageId == msg.id }
                             }
                             val effRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                            val showRawMarkdown by remember(effRoomId, msg.id, store) {
-                                derivedStateOf { store.isMessageShowingRawMarkdown(effRoomId, msg.id) }
+                            val showRawMarkdown by remember(effRoomId, msg.id, store, markdownEnabled) {
+                                derivedStateOf { !markdownEnabled || store.isMessageShowingRawMarkdown(effRoomId, msg.id) }
                             }
                             val hasAudio = remember(msg.id, msg.files) { msg.files.any { it.isAudio } }
                             val isVoicePreparing by remember(msg.id, hasAudio, voicePlayer) {
@@ -3304,7 +3323,7 @@ fun ChatScreen(
                                 classifyMessageRowContentType(
                                     message = itemMsg,
                                     antiRecallEnabled = antiRecallEnabled,
-                                    showRawMarkdown = store.isMessageShowingRawMarkdown(
+                                    showRawMarkdown = !markdownEnabled || store.isMessageShowingRawMarkdown(
                                         itemMsg.roomId.takeIf { it != 0L } ?: room.roomId,
                                         itemMsg.id,
                                     ),
@@ -3414,8 +3433,8 @@ fun ChatScreen(
                                     }
                                 }
                                 val effRoomId = msg.roomId.takeIf { it != 0L } ?: room.roomId
-                                val showRawMarkdown by remember(effRoomId, msg.id, store) {
-                                    derivedStateOf { store.isMessageShowingRawMarkdown(effRoomId, msg.id) }
+                                val showRawMarkdown by remember(effRoomId, msg.id, store, markdownEnabled) {
+                                    derivedStateOf { !markdownEnabled || store.isMessageShowingRawMarkdown(effRoomId, msg.id) }
                                 }
                                 ChatMessageListRow(
                                     message = msg,
@@ -6977,6 +6996,9 @@ private fun ChatContextMenusHost(
     val antiRecallEnabled by remember(store) {
         derivedStateOf { store.prefsState.antiRecallEnabled }
     }
+    val markdownEnabled by remember(store) {
+        derivedStateOf { store.prefsState.markdownEnabled }
+    }
     val isAiAssistantRoom = AiAssistantIds.isAiAssistantRoom(roomId)
     LaunchedEffect(menuAnchor?.message?.id, roomId, chatSelfRole, isAiAssistantRoom) {
         val anchorMsg = menuAnchor?.message
@@ -6988,6 +7010,7 @@ private fun ChatContextMenusHost(
         anchor = menuAnchor,
         isGroup = isGroup,
         antiRecallEnabled = antiRecallEnabled,
+        markdownEnabled = markdownEnabled,
         canSetMessageReaction = !isAiAssistantRoom && store.canSetMessageReaction,
         isAiAssistantRoom = isAiAssistantRoom,
         recentReactionKeys = recentReactionKeys,
@@ -8703,6 +8726,39 @@ private fun ChatComposer(
         }
     }
     val attachSnapshot = attachDisplacement.captureCompositionSnapshot()
+    val composerMarkdownSettingEnabled by remember(store) {
+        derivedStateOf { store.prefsState.composerMarkdownEnabled }
+    }
+    val currentDraftForBanner by remember(store, roomId) {
+        derivedStateOf { store.draftFor(roomId) }
+    }
+    var markdownBannerState by remember(roomId) {
+        mutableStateOf(
+            ComposerMarkdownBannerState().onDraftChanged(
+                draft = store.draftFor(roomId),
+                settingEnabled = store.prefsState.composerMarkdownEnabled,
+            ),
+        )
+    }
+    var lastMarkdownSettingForBanner by remember(roomId) {
+        mutableStateOf(composerMarkdownSettingEnabled)
+    }
+    LaunchedEffect(roomId, composerMarkdownSettingEnabled) {
+        if (lastMarkdownSettingForBanner != composerMarkdownSettingEnabled) {
+            lastMarkdownSettingForBanner = composerMarkdownSettingEnabled
+            markdownBannerState = markdownBannerState.onSettingChanged(
+                newSettingEnabled = composerMarkdownSettingEnabled,
+                currentDraft = store.draftFor(roomId),
+            )
+        }
+    }
+    LaunchedEffect(roomId, currentDraftForBanner) {
+        markdownBannerState = markdownBannerState.onDraftChanged(
+            draft = currentDraftForBanner,
+            settingEnabled = composerMarkdownSettingEnabled,
+        )
+    }
+    val effectiveComposerMarkdownEnabled = markdownBannerState.effectiveMarkdownEnabled(composerMarkdownSettingEnabled)
 
     Column(
         modifier = Modifier
@@ -8795,12 +8851,53 @@ private fun ChatComposer(
                     onPickImage = onPickImage,
                 )
             }
+
+            val bannerTitleColor = MiuixTheme.colorScheme.onSurface
+            val bannerSubtitleColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
+            val bannerAccentColor = MiuixTheme.colorScheme.primary
+            val bannerDividerColor = bannerTitleColor.copy(alpha = 0.14f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = if (markdownBannerState.mode != ComposerMarkdownBannerMode.HIDDEN) 8.dp else 0.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                ComposerMarkdownModeBanner(
+                    state = markdownBannerState,
+                    settingEnabled = composerMarkdownSettingEnabled,
+                    onToggleMode = {
+                        markdownBannerState = markdownBannerState.onToggleMode(composerMarkdownSettingEnabled)
+                    },
+                    onToastTimeout = {
+                        markdownBannerState = markdownBannerState.onToastTimeout()
+                    },
+                    accentColor = bannerAccentColor,
+                    titleColor = bannerTitleColor,
+                    subtitleColor = bannerSubtitleColor,
+                    dividerColor = bannerDividerColor,
+                    appFontFamily = LocalAppFontFamily.current,
+                    surface = { shape, content ->
+                        Box(
+                            modifier = Modifier
+                                .focusProperties { canFocus = false }
+                                .glassPillSurface(
+                                    shape = shape,
+                                    backdrop = backdrop,
+                                )
+                                .clip(shape),
+                        ) {
+                            content()
+                        }
+                    },
+                )
+            }
         }
 
         ComposerStickerPanelSection(
             store = store,
             roomId = roomId,
             backdrop = backdrop,
+            composerMarkdownEnabled = effectiveComposerMarkdownEnabled,
             showStickerPanel = showStickerPanel,
             premountStickerPanel = premountStickerPanel,
             dismissStickerPanelImmediately = dismissStickerPanelImmediately,
@@ -8852,6 +8949,21 @@ private fun ChatComposer(
                 roomId = roomId,
                 backdrop = backdrop,
                 chatFontSizeSp = chatFontSizeSp,
+                effectiveComposerMarkdownEnabled = effectiveComposerMarkdownEnabled,
+                onMarkdownPasteDetected = { pasted ->
+                    markdownBannerState = markdownBannerState.onPasteDetected(
+                        pastedText = pasted,
+                        settingEnabled = composerMarkdownSettingEnabled,
+                    )
+                },
+                onPasteText = { pastedText, fullDraft ->
+                    markdownBannerState = markdownBannerState.onPaste(
+                        pastedText = pastedText,
+                        fullDraft = fullDraft,
+                        settingEnabled = composerMarkdownSettingEnabled,
+                        forcePlainText = false,
+                    )
+                },
                 hasPendingAttachments = pendingAttachments.isNotEmpty(),
                 showAttachPanel = showAttachPanel,
                 stickerPanelActiveIndicator = stickerPanelActiveIndicator,
@@ -9505,6 +9617,7 @@ private fun ComposerStickerPanelSection(
     store: AppStore,
     roomId: Long,
     backdrop: LayerBackdrop?,
+    composerMarkdownEnabled: Boolean,
     showStickerPanel: Boolean,
     premountStickerPanel: Boolean,
     dismissStickerPanelImmediately: Boolean,
@@ -9563,8 +9676,17 @@ private fun ComposerStickerPanelSection(
                 }
             }
         }
+        val currentComposerMarkdownEnabled by rememberUpdatedState(composerMarkdownEnabled)
         val onBackspace = remember(store, roomId) {
-            { store.updateDraft(roomId, deleteLastComposerToken(store.draftFor(roomId))) }
+            {
+                store.updateDraft(
+                    roomId,
+                    applyAndroidComposerPanelBackspace(
+                        draft = store.draftFor(roomId),
+                        composerMarkdownEnabled = currentComposerMarkdownEnabled,
+                    ),
+                )
+            }
         }
         val onRefreshStamps = remember(store) { { store.loadRoamingStamps(forceRefresh = true) } }
         val onSearchStickers = remember(store) { { query: String -> store.searchStickers(query) } }
@@ -10006,6 +10128,9 @@ private fun ComposerDraftTextField(
     store: AppStore,
     roomId: Long,
     chatFontSizeSp: Float,
+    effectiveComposerMarkdownEnabled: Boolean,
+    onMarkdownPasteDetected: (String) -> Unit,
+    onPasteText: (pastedText: String, fullDraft: String) -> Unit,
     hasPendingAttachments: Boolean,
     inputFocusRequester: FocusRequester,
     transitionController: MessageEnterTransitionController,
@@ -10029,12 +10154,39 @@ private fun ComposerDraftTextField(
     val body1 = MiuixTheme.textStyles.body1
     val onSurface = MiuixTheme.colorScheme.onSurface
     val primary = MiuixTheme.colorScheme.primary
-    val placeholderColor = MiuixTheme.colorScheme.onBackgroundVariant.copy(alpha = 0.6f)
+    val onBackgroundVariant = MiuixTheme.colorScheme.onBackgroundVariant
+    val isDarkTheme = LocalChatColors.current.isDark
+    val placeholderColor = onBackgroundVariant.copy(alpha = 0.6f)
     val textStyle = remember(body1, onSurface, chatFontSizeSp) {
         body1.copy(color = onSurface, fontSize = chatFontSizeSp.sp)
     }
     val placeholderStyle = remember(body1, chatFontSizeSp) {
         body1.copy(fontSize = chatFontSizeSp.sp)
+    }
+    val composerMarkdownStyle = remember(onSurface, primary, onBackgroundVariant, isDarkTheme, chatFontSizeSp) {
+        ComposerMarkdownVisualStyle(
+            textColor = onSurface,
+            accentColor = primary,
+            secondaryTextColor = onBackgroundVariant,
+            codeTextColor = onSurface,
+            codeBackgroundColor = onSurface.copy(alpha = if (isDarkTheme) 0.14f else 0.08f),
+            highlightBackgroundColor = if (isDarkTheme) Color(0x52FACC15) else Color(0x70FEF08A),
+            spoilerTextColor = onSurface.copy(alpha = if (isDarkTheme) 0.56f else 0.48f),
+            spoilerBackgroundColor = onSurface.copy(alpha = if (isDarkTheme) 0.24f else 0.18f),
+            quoteTextColor = onSurface.copy(alpha = 0.78f),
+            quotePrefixColor = primary.copy(alpha = 0.78f),
+            headingColor = onSurface,
+            mathColor = primary,
+            syntaxMarkerColor = onSurface.copy(alpha = 0.42f),
+            baseFontSizeSp = chatFontSizeSp,
+        )
+    }
+    val composerOutputTransformation = remember(effectiveComposerMarkdownEnabled, composerMarkdownStyle) {
+        if (effectiveComposerMarkdownEnabled) {
+            ComposerMarkdownOutputTransformation(composerMarkdownStyle)
+        } else {
+            null
+        }
     }
     val cursorBrush = remember(primary) { SolidColor(primary) }
     val keyboardOptions = remember(enterToSend) {
@@ -10044,10 +10196,46 @@ private fun ComposerDraftTextField(
     val currentOnSend by rememberUpdatedState(onSend)
     val currentHasPendingAttachments by rememberUpdatedState(hasPendingAttachments)
     val currentEnterToSend by rememberUpdatedState(enterToSend)
+    val currentComposerMarkdownEnabled by rememberUpdatedState(effectiveComposerMarkdownEnabled)
+    val currentOnMarkdownPasteDetected by rememberUpdatedState(onMarkdownPasteDetected)
+    val currentOnPasteText by rememberUpdatedState(onPasteText)
 
     val textFieldState = remember(roomId) {
         val initial = store.draftFor(roomId)
         TextFieldState(initialText = initial, initialSelection = TextRange(initial.length))
+    }
+    val textScrollState = rememberScrollState()
+    var textLayoutResult by remember(roomId) { mutableStateOf<TextLayoutResult?>(null) }
+    val rawFieldText = textFieldState.text.toString()
+    val cachedMarkdownPlan = remember(rawFieldText, effectiveComposerMarkdownEnabled, composerMarkdownStyle) {
+        if (effectiveComposerMarkdownEnabled && rawFieldText.isNotEmpty()) {
+            ComposerMarkdownTransformer.buildPlan(rawFieldText, composerMarkdownStyle)
+        } else {
+            null
+        }
+    }
+    val composerInputTransformation: InputTransformation? = remember(
+        effectiveComposerMarkdownEnabled,
+        enterToSend,
+        textFieldState,
+    ) {
+        if (!effectiveComposerMarkdownEnabled) {
+            null
+        } else {
+            val deletionAndPaste = ComposerMarkdownInputTransformation(
+                hasActiveComposition = { textFieldState.composition != null },
+                onMarkdownPasteDetected = { pasted -> currentOnMarkdownPasteDetected(pasted) },
+            )
+            if (!enterToSend) {
+                deletionAndPaste.then(
+                    AndroidSmartNewlineInputTransformation(
+                        hasActiveComposition = { textFieldState.composition != null },
+                    ),
+                )
+            } else {
+                deletionAndPaste
+            }
+        }
     }
     val syncState = remember(roomId) {
         object {
@@ -10086,6 +10274,16 @@ private fun ComposerDraftTextField(
                     syncState.lastSyncedText = ""
                     textFieldState.setTextAndPlaceCursorAtEnd("")
                     return@collect
+                }
+                val prevSyncedText = syncState.lastSyncedText
+                if (!currentComposerMarkdownEnabled && textFieldState.composition == null) {
+                    val inserted = extractAndroidInsertedSlice(prevSyncedText, currentText)
+                    if (inserted != null &&
+                        inserted.length >= 2 &&
+                        MessageMarkdownParser.hasMarkdownSyntax(inserted)
+                    ) {
+                        currentOnPasteText(inserted, currentText)
+                    }
                 }
                 currentOnDraftChange(currentText)
                 val resolvedDraft = store.draftFor(roomId)
@@ -10139,24 +10337,36 @@ private fun ComposerDraftTextField(
         }
         AndroidComposerTextToolbarHost(
             textFieldState = textFieldState,
+            composerMarkdownEnabled = effectiveComposerMarkdownEnabled,
             onSyncDraft = { updated ->
-                currentOnDraftChange(updated)
+                syncState.lastSyncedText = updated
+                store.updateDraft(roomId, updated)
+            },
+            onPasteText = { pastedText, fullDraft ->
+                currentOnPasteText(pastedText, fullDraft)
             },
         ) {
             BasicTextField(
                 state = textFieldState,
+                inputTransformation = composerInputTransformation,
+                scrollState = textScrollState,
                 lineLimits = TextFieldLineLimits.MultiLine(
                     minHeightInLines = 1,
                     maxHeightInLines = Int.MAX_VALUE,
                 ),
                 onTextLayout = { getResult ->
-                    val nextLineCount = getResult()?.lineCount?.coerceAtLeast(1) ?: 1
+                    val layout = getResult()
+                    if (textLayoutResult !== layout) {
+                        textLayoutResult = layout
+                    }
+                    val nextLineCount = layout?.lineCount?.coerceAtLeast(1) ?: 1
                     if (layoutLineCount != nextLineCount) {
                         layoutLineCount = nextLineCount
                     }
                 },
                 textStyle = textStyle,
                 cursorBrush = cursorBrush,
+                outputTransformation = composerOutputTransformation,
                 keyboardOptions = keyboardOptions,
                 onKeyboardAction = keyboardActionHandler,
                 modifier = Modifier
@@ -10166,13 +10376,41 @@ private fun ComposerDraftTextField(
                     .onGloballyPositioned { transitionController.updateInputFieldRect(it) }
                     .graphicsLayer { alpha = transitionController.composerFieldAlpha }
                     .onPreviewKeyEvent { keyEvent ->
-                        if (currentEnterToSend &&
-                            keyEvent.type == KeyEventType.KeyDown &&
-                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
-                            !keyEvent.isShiftPressed &&
-                            !keyEvent.isCtrlPressed &&
+                        val isPlainOrShift = !keyEvent.isCtrlPressed &&
                             !keyEvent.isAltPressed &&
                             !keyEvent.isMetaPressed
+                        if (keyEvent.type == KeyEventType.KeyDown &&
+                            keyEvent.key == Key.Backspace &&
+                            isPlainOrShift &&
+                            !keyEvent.isShiftPressed &&
+                            tryHandleAndroidCollapsedBackspaceAtVisualStart(
+                                textFieldState = textFieldState,
+                                composerMarkdownEnabled = currentComposerMarkdownEnabled,
+                            )
+                        ) {
+                            val updated = textFieldState.text.toString()
+                            syncState.lastSyncedText = updated
+                            store.updateDraft(roomId, updated)
+                            true
+                        } else if (keyEvent.type == KeyEventType.KeyDown &&
+                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                            isPlainOrShift &&
+                            ((!currentEnterToSend && !keyEvent.isShiftPressed) ||
+                                (currentEnterToSend && keyEvent.isShiftPressed)) &&
+                            tryHandleAndroidComposerSmartNewline(
+                                textFieldState = textFieldState,
+                                composerMarkdownEnabled = currentComposerMarkdownEnabled,
+                            )
+                        ) {
+                            val updated = textFieldState.text.toString()
+                            syncState.lastSyncedText = updated
+                            store.updateDraft(roomId, updated)
+                            true
+                        } else if (currentEnterToSend &&
+                            keyEvent.type == KeyEventType.KeyDown &&
+                            (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                            isPlainOrShift &&
+                            !keyEvent.isShiftPressed
                         ) {
                             triggerSendAndSyncClear()
                             true
@@ -10186,18 +10424,194 @@ private fun ComposerDraftTextField(
                         }
                     },
                 decorator = TextFieldDecorator { inner ->
-                    if (isFieldEmpty) {
-                        Text(
-                            text = composerPlaceholder,
-                            style = placeholderStyle,
-                            color = placeholderColor,
-                        )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .composerMarkdownCanvasDecoration(
+                                plan = cachedMarkdownPlan,
+                                textLayoutResult = textLayoutResult,
+                                scrollState = textScrollState,
+                                style = composerMarkdownStyle,
+                            ),
+                    ) {
+                        if (isFieldEmpty) {
+                            Text(
+                                text = composerPlaceholder,
+                                style = placeholderStyle,
+                                color = placeholderColor,
+                            )
+                        }
+                        inner()
                     }
-                    inner()
                 },
             )
         }
     }
+}
+
+internal fun extractAndroidInsertedSlice(
+    before: String,
+    after: String,
+): String? {
+    if (after.length <= before.length) return null
+    var prefix = 0
+    val minLen = minOf(before.length, after.length)
+    while (prefix < minLen && before[prefix] == after[prefix]) {
+        prefix++
+    }
+    var suffix = 0
+    val maxSuffix = minLen - prefix
+    while (suffix < maxSuffix &&
+        before[before.length - 1 - suffix] == after[after.length - 1 - suffix]
+    ) {
+        suffix++
+    }
+    val insertedEnd = after.length - suffix
+    return if (insertedEnd > prefix) after.substring(prefix, insertedEnd) else null
+}
+
+internal fun tryHandleAndroidComposerSmartNewline(
+    textFieldState: TextFieldState,
+    composerMarkdownEnabled: Boolean,
+): Boolean {
+    if (!composerMarkdownEnabled) return false
+    if (textFieldState.composition != null) return false
+    val sel = textFieldState.selection
+    if (!sel.collapsed) return false
+    val currentText = textFieldState.text.toString()
+    val result = ComposerMarkdownEditingEngine.handleNewline(
+        text = currentText,
+        caret = sel.start,
+    ) ?: return false
+    var prefixLen = 0
+    val minLen = minOf(currentText.length, result.text.length)
+    while (prefixLen < minLen && currentText[prefixLen] == result.text[prefixLen]) {
+        prefixLen++
+    }
+    var suffixLen = 0
+    val maxSuffix = minLen - prefixLen
+    while (suffixLen < maxSuffix &&
+        currentText[currentText.length - 1 - suffixLen] == result.text[result.text.length - 1 - suffixLen]
+    ) {
+        suffixLen++
+    }
+    textFieldState.edit {
+        val replaceEnd = (length - suffixLen).coerceIn(prefixLen, length)
+        val replacementEnd = (result.text.length - suffixLen).coerceIn(prefixLen, result.text.length)
+        if (prefixLen != replaceEnd || prefixLen != replacementEnd) {
+            replace(prefixLen, replaceEnd, result.text.substring(prefixLen, replacementEnd))
+        }
+        selection = TextRange(
+            result.selectionStart.coerceIn(0, length),
+            result.selectionEnd.coerceIn(0, length),
+        )
+    }
+    return true
+}
+
+@Immutable
+private class AndroidSmartNewlineInputTransformation(
+    private val hasActiveComposition: () -> Boolean,
+) : InputTransformation {
+
+    @OptIn(ExperimentalFoundationApi::class)
+    override fun TextFieldBuffer.transformInput() {
+        if (hasActiveComposition()) return
+        if (changes.changeCount != 1) return
+        val origRange = changes.getOriginalRange(0)
+        val newRange = changes.getRange(0)
+        if (!origRange.collapsed || !originalSelection.collapsed) return
+        if (newRange.length != 1 || charAt(newRange.min) != '\n') return
+        val beforeText = originalText.toString()
+        val result = ComposerMarkdownEditingEngine.handleNewline(
+            text = beforeText,
+            caret = origRange.min,
+        ) ?: return
+        val current = asCharSequence().toString()
+        if (result.text != current) {
+            var prefix = 0
+            val minLen = minOf(current.length, result.text.length)
+            while (prefix < minLen && current[prefix] == result.text[prefix]) prefix++
+            var suffix = 0
+            while (suffix < (minLen - prefix) &&
+                current[current.length - 1 - suffix] == result.text[result.text.length - 1 - suffix]
+            ) {
+                suffix++
+            }
+            replace(
+                prefix,
+                current.length - suffix,
+                result.text.substring(prefix, result.text.length - suffix),
+            )
+        }
+        selection = TextRange(
+            result.selectionStart.coerceIn(0, length),
+            result.selectionEnd.coerceIn(0, length),
+        )
+    }
+
+    override fun equals(other: Any?): Boolean =
+        this === other || (other is AndroidSmartNewlineInputTransformation && hasActiveComposition == other.hasActiveComposition)
+
+    override fun hashCode(): Int = hasActiveComposition.hashCode()
+}
+
+internal fun tryHandleAndroidCollapsedBackspaceAtVisualStart(
+    textFieldState: TextFieldState,
+    composerMarkdownEnabled: Boolean,
+): Boolean {
+    if (!composerMarkdownEnabled) return false
+    if (textFieldState.composition != null) return false
+    val sel = textFieldState.selection
+    if (!sel.collapsed || sel.start <= 0) return false
+    val currentText = textFieldState.text.toString()
+    val result = ComposerMarkdownDeletionEngine.handleCollapsedBackspaceAtVisualStart(
+        text = currentText,
+        caret = sel.start,
+    ) ?: return false
+    var prefixLen = 0
+    val minLen = minOf(currentText.length, result.text.length)
+    while (prefixLen < minLen && currentText[prefixLen] == result.text[prefixLen]) {
+        prefixLen++
+    }
+    var suffixLen = 0
+    val maxSuffix = minLen - prefixLen
+    while (suffixLen < maxSuffix &&
+        currentText[currentText.length - 1 - suffixLen] == result.text[result.text.length - 1 - suffixLen]
+    ) {
+        suffixLen++
+    }
+    textFieldState.edit {
+        val replaceEnd = (length - suffixLen).coerceIn(prefixLen, length)
+        val replacementEnd = (result.text.length - suffixLen).coerceIn(prefixLen, result.text.length)
+        if (prefixLen != replaceEnd || prefixLen != replacementEnd) {
+            replace(prefixLen, replaceEnd, result.text.substring(prefixLen, replacementEnd))
+        }
+        selection = TextRange(
+            result.selectionStart.coerceIn(0, length),
+            result.selectionEnd.coerceIn(0, length),
+        )
+    }
+    return true
+}
+
+internal fun applyAndroidComposerPanelBackspace(
+    draft: String,
+    composerMarkdownEnabled: Boolean,
+): String {
+    if (draft.isEmpty()) return draft
+    val afterTokenDelete = deleteLastComposerToken(draft)
+    if (!composerMarkdownEnabled || afterTokenDelete.length >= draft.length) {
+        return afterTokenDelete
+    }
+    val transformed = ComposerMarkdownDeletionEngine.transformDeletion(
+        beforeText = draft,
+        beforeSelectionStart = draft.length,
+        beforeSelectionEnd = draft.length,
+        deletedStart = afterTokenDelete.length,
+        deletedEnd = draft.length,
+    )
+    return transformed?.text ?: afterTokenDelete
 }
 
 @Composable
@@ -10306,6 +10720,9 @@ private fun ComposerInputRowSection(
     roomId: Long,
     backdrop: LayerBackdrop?,
     chatFontSizeSp: Float,
+    effectiveComposerMarkdownEnabled: Boolean,
+    onMarkdownPasteDetected: (String) -> Unit,
+    onPasteText: (pastedText: String, fullDraft: String) -> Unit,
     hasPendingAttachments: Boolean,
     showAttachPanel: Boolean,
     stickerPanelActiveIndicator: Boolean,
@@ -10509,6 +10926,9 @@ private fun ComposerInputRowSection(
                         store = store,
                         roomId = roomId,
                         chatFontSizeSp = chatFontSizeSp,
+                        effectiveComposerMarkdownEnabled = effectiveComposerMarkdownEnabled,
+                        onMarkdownPasteDetected = onMarkdownPasteDetected,
+                        onPasteText = onPasteText,
                         hasPendingAttachments = hasPendingAttachments,
                         inputFocusRequester = inputFocusRequester,
                         transitionController = transitionController,

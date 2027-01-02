@@ -73,6 +73,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.Composable
@@ -100,6 +101,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -133,6 +135,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -162,6 +165,7 @@ import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.platform.DesktopVoiceRecorder
 import im.yunluo7.hikaria.platform.macos.MacOsAudioPermission
 import im.yunluo7.hikaria.platform.macos.MacOsMicAuthStatus
+import im.yunluo7.hikaria.protocol.ComposerFormatAction
 import im.yunluo7.hikaria.protocol.GroupMentionPolicy
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
@@ -173,6 +177,15 @@ import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.ComposerAttachAction
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionGrid
 import im.yunluo7.hikaria.ui.components.ComposerAttachActionKind
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownBannerState
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownDeletionEngine
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownEditingEngine
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownInputTransformation
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownModeBanner
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownOutputTransformation
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownTransformer
+import im.yunluo7.hikaria.ui.components.ComposerMarkdownVisualStyle
+import im.yunluo7.hikaria.ui.components.composerMarkdownCanvasDecoration
 import im.yunluo7.hikaria.ui.components.DesktopHorizontalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.resolveAttachPopoverEndPaddingDp
@@ -349,6 +362,33 @@ internal fun shouldInterceptComposerKeyDuringIme(
     isImeSensitiveKey: Boolean,
 ): Boolean = !hasComposition || !isImeSensitiveKey
 
+internal fun resolveDesktopComposerFormatShortcut(
+    key: Key,
+    isPrimaryModifierPressed: Boolean,
+    isShiftPressed: Boolean,
+    isAltPressed: Boolean,
+): ComposerFormatAction? {
+    if (!isPrimaryModifierPressed || isAltPressed) return null
+    return if (!isShiftPressed) {
+        when (key) {
+            Key.B -> ComposerFormatAction.BOLD
+            Key.I -> ComposerFormatAction.ITALIC
+            Key.U -> ComposerFormatAction.UNDERLINE
+            Key.K -> ComposerFormatAction.LINK
+            else -> null
+        }
+    } else {
+        when (key) {
+            Key.X -> ComposerFormatAction.STRIKETHROUGH
+            Key.M, Key.E -> ComposerFormatAction.MONOSPACE
+            Key.P -> ComposerFormatAction.SPOILER
+            Key.Period -> ComposerFormatAction.QUOTE
+            Key.N -> ComposerFormatAction.CLEAR_FORMATTING
+            else -> null
+        }
+    }
+}
+
 internal fun shouldAutoRefocusComposerOnAllowedReturn(
     previousCanAutoFocus: Boolean,
     currentCanAutoFocus: Boolean,
@@ -363,17 +403,92 @@ internal fun applyComposerBackspace(
     text: String,
     selectionStart: Int,
     selectionEnd: Int,
+    markdownLiveEnabled: Boolean = false,
 ): Pair<String, Int> {
     val start = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
     val end = maxOf(selectionStart, selectionEnd).coerceIn(start, text.length)
     if (end > start) {
+        if (markdownLiveEnabled) {
+            ComposerMarkdownDeletionEngine.transformDeletion(
+                beforeText = text,
+                beforeSelectionStart = start,
+                beforeSelectionEnd = end,
+                deletedStart = start,
+                deletedEnd = end,
+            )?.let { adjusted ->
+                return adjusted.text to adjusted.selectionStart.coerceIn(0, adjusted.text.length)
+            }
+        }
         return (text.substring(0, start) + text.substring(end)) to start
     }
     if (start == 0) {
         return text to 0
     }
+    if (markdownLiveEnabled) {
+        ComposerMarkdownDeletionEngine.handleCollapsedBackspaceAtVisualStart(
+            text = text,
+            caret = start,
+        )?.let { adjusted ->
+            return adjusted.text to adjusted.selectionStart.coerceIn(0, adjusted.text.length)
+        }
+    }
     val before = deleteLastComposerToken(text.substring(0, start))
+    if (markdownLiveEnabled) {
+        ComposerMarkdownDeletionEngine.transformDeletion(
+            beforeText = text,
+            beforeSelectionStart = start,
+            beforeSelectionEnd = start,
+            deletedStart = before.length,
+            deletedEnd = start,
+        )?.let { adjusted ->
+            return adjusted.text to adjusted.selectionStart.coerceIn(0, adjusted.text.length)
+        }
+    }
     return (before + text.substring(start)) to before.length
+}
+
+internal fun tryHandleCollapsedBackspaceAtVisualStart(
+    textState: TextFieldState,
+    composerMarkdownEnabled: Boolean,
+    hasComposition: Boolean,
+): Boolean {
+    if (!composerMarkdownEnabled || hasComposition || !textState.selection.collapsed) return false
+    val curText = textState.text.toString()
+    val caret = textState.selection.start.coerceIn(0, curText.length)
+    if (caret <= 0) return false
+    val adjusted = ComposerMarkdownDeletionEngine.handleCollapsedBackspaceAtVisualStart(
+        text = curText,
+        caret = caret,
+    ) ?: return false
+    applyComposerDeleteResultToTextFieldState(textState, adjusted)
+    return true
+}
+
+internal fun applyComposerNewline(
+    textState: TextFieldState,
+    composerMarkdownEnabled: Boolean,
+): Boolean {
+    if (!composerMarkdownEnabled || !textState.selection.collapsed) return false
+    val curText = textState.text.toString()
+    val caret = textState.selection.start.coerceIn(0, curText.length)
+    val handled = ComposerMarkdownEditingEngine.handleNewline(curText, caret) ?: return false
+    applyComposerEditResultToTextFieldState(textState, handled)
+    return true
+}
+
+internal fun pastePlainTextIntoTextFieldState(
+    textState: TextFieldState,
+    rawClipboardText: String,
+): String? {
+    val normalized = rawClipboardText.replace("\r\n", "\n").replace('\r', '\n')
+    if (normalized.isEmpty()) return null
+    textState.edit {
+        val s = selection.min.coerceIn(0, length)
+        val e = selection.max.coerceIn(s, length)
+        replace(s, e, normalized)
+        selection = TextRange((s + normalized.length).coerceIn(0, length))
+    }
+    return normalized
 }
 
 internal fun buildPendingImageViewerTarget(
@@ -429,6 +544,7 @@ private val DESKTOP_ATTACH_POPOVER_SHADOW_BLEED = 24.dp
 internal val DESKTOP_COMPOSER_OVERLAY_SHADOW_BLEED = 22.dp
 private const val DESKTOP_REPLY_BANNER_LAYOUT_ID = "desktop_composer_reply_banner"
 private const val DESKTOP_EDIT_RESEND_BANNER_LAYOUT_ID = "desktop_composer_edit_resend_banner"
+private const val DESKTOP_MARKDOWN_BANNER_LAYOUT_ID = "desktop_composer_markdown_banner"
 
 @Composable
 fun ChatComposer(
@@ -486,12 +602,38 @@ fun ChatComposer(
         val draft = store.draftFor(room.roomId)
         TextFieldState(initialText = draft, initialSelection = TextRange(draft.length))
     }
+    val composerMarkdownSettingEnabled by remember(store) {
+        derivedStateOf { store.prefsState.composerMarkdownEnabled }
+    }
+    var markdownBannerState by remember(room.roomId) {
+        mutableStateOf(
+            ComposerMarkdownBannerState().onDraftChanged(
+                draft = textState.text.toString(),
+                settingEnabled = store.prefsState.composerMarkdownEnabled,
+            ),
+        )
+    }
+    val effectiveMarkdownEnabled = markdownBannerState.effectiveMarkdownEnabled(composerMarkdownSettingEnabled)
+    var lastMarkdownSetting by remember(room.roomId) { mutableStateOf(composerMarkdownSettingEnabled) }
+    LaunchedEffect(room.roomId, composerMarkdownSettingEnabled) {
+        if (lastMarkdownSetting != composerMarkdownSettingEnabled) {
+            lastMarkdownSetting = composerMarkdownSettingEnabled
+            markdownBannerState = markdownBannerState.onSettingChanged(
+                newSettingEnabled = composerMarkdownSettingEnabled,
+                currentDraft = textState.text.toString(),
+            )
+        }
+    }
 
     LaunchedEffect(room.roomId, textState) {
         snapshotFlow { textState.text.toString() }
             .distinctUntilChanged()
             .collect { currentText ->
                 store.updateDraft(room.roomId, currentText)
+                markdownBannerState = markdownBannerState.onDraftChanged(
+                    draft = currentText,
+                    settingEnabled = store.prefsState.composerMarkdownEnabled,
+                )
             }
     }
 
@@ -542,6 +684,8 @@ fun ChatComposer(
     var showAttachPanel by remember(room.roomId) { mutableStateOf(false) }
     var showScheduleSendDialog by remember(room.roomId) { mutableStateOf(false) }
     var scheduleDialogIsVoice by remember(room.roomId) { mutableStateOf(false) }
+    var linkDialogRequest by remember(room.roomId) { mutableStateOf<Pair<Long, Pair<Int, Int>>?>(null) }
+    var linkDialogSeq by remember(room.roomId) { mutableLongStateOf(0L) }
     var editAndResendTarget by remember(room.roomId) { mutableStateOf<Message?>(null) }
     var isLoadingEditAttachments by remember(room.roomId) { mutableStateOf(false) }
     var editLoadSeq by remember(room.roomId) { mutableIntStateOf(0) }
@@ -627,7 +771,7 @@ fun ChatComposer(
         DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(hostWindow, inputFieldBoundsInRoot)
     }
 
-    LaunchedEffect(isInputFocused, textState, hostWindow) {
+    LaunchedEffect(isInputFocused, textState, hostWindow, effectiveMarkdownEnabled) {
         if (!isInputFocused) return@LaunchedEffect
         snapshotFlow {
             Triple(textState.selection, textState.text.length, textState.composition) to inputFieldBoundsInRoot
@@ -1015,6 +1159,7 @@ fun ChatComposer(
                     text = curText,
                     selectionStart = curSel.start,
                     selectionEnd = curSel.end,
+                    markdownLiveEnabled = effectiveMarkdownEnabled,
                 )
                 replaceComposerText(nextText, nextCursor)
                 store.updateDraft(room.roomId, nextText)
@@ -1554,6 +1699,44 @@ fun ChatComposer(
                 onPreviewVideo = onPreviewVideo,
             )
 
+            if (recMode == VoiceRecordingMode.IDLE) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .layoutId(DESKTOP_MARKDOWN_BANNER_LAYOUT_ID),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ComposerMarkdownModeBanner(
+                        state = markdownBannerState,
+                        settingEnabled = composerMarkdownSettingEnabled,
+                        onToggleMode = {
+                            markdownBannerState = markdownBannerState.onToggleMode(composerMarkdownSettingEnabled)
+                        },
+                        onToastTimeout = {
+                            markdownBannerState = markdownBannerState.onToastTimeout()
+                        },
+                        accentColor = liuli.brand,
+                        titleColor = liuli.onGlass,
+                        subtitleColor = liuli.onGlassSecondary,
+                        dividerColor = liuli.hairline,
+                        expandedShape = ComposerOverlayPanelShape,
+                        compactShape = CircleShape,
+                        appFontFamily = fontFamily,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                        surface = { shape, content ->
+                            GlassPanel(
+                                role = GlassPanelRole.CAPSULE,
+                                elevated = true,
+                                shape = shape,
+                                modifier = Modifier.focusProperties { canFocus = false },
+                            ) {
+                                content()
+                            }
+                        },
+                    )
+                }
+            }
+
             // 对齐安卓版 Hikaria：左侧悬浮胶囊输入框 + 右侧独立圆形发送/语音按钮
             var isHoldGestureActive by remember(room.roomId) { mutableStateOf(false) }
         var holdInCancelZone by remember(room.roomId) { mutableStateOf(false) }
@@ -1937,21 +2120,67 @@ fun ChatComposer(
                                         )
                                     }
                                     val inputCursorBrush = remember(liuli.brand) { SolidColor(liuli.brand) }
+                                    val composerMarkdownStyle = remember(
+                                        liuli.onGlass,
+                                        liuli.brand,
+                                        liuli.onGlassSecondary,
+                                        liuli.isDark,
+                                        chatFontSizeSp,
+                                    ) {
+                                        ComposerMarkdownVisualStyle(
+                                            textColor = liuli.onGlass,
+                                            accentColor = liuli.brand,
+                                            secondaryTextColor = liuli.onGlassSecondary,
+                                            codeTextColor = liuli.onGlass,
+                                            codeBackgroundColor = liuli.onGlass.copy(alpha = if (liuli.isDark) 0.12f else 0.08f),
+                                            highlightBackgroundColor = if (liuli.isDark) Color(0x52FACC15) else Color(0x70FEF08A),
+                                            spoilerTextColor = liuli.onGlass.copy(alpha = if (liuli.isDark) 0.52f else 0.46f),
+                                            spoilerBackgroundColor = liuli.onGlass.copy(alpha = if (liuli.isDark) 0.22f else 0.16f),
+                                            quoteTextColor = liuli.onGlass.copy(alpha = 0.80f),
+                                            quotePrefixColor = liuli.brand.copy(alpha = 0.78f),
+                                            headingColor = liuli.onGlass,
+                                            mathColor = liuli.brand,
+                                            syntaxMarkerColor = liuli.onGlassSecondary.copy(alpha = 0.50f),
+                                            baseFontSizeSp = chatFontSizeSp,
+                                        )
+                                    }
+                                    val currentBannerSettingEnabled by rememberUpdatedState(composerMarkdownSettingEnabled)
                                     DesktopComposerContextMenuHost(
                                         textState = textState,
+                                        composerMarkdownEnabled = effectiveMarkdownEnabled,
                                         onSyncDraft = { store.updateDraft(room.roomId, textState.text.toString()) },
                                         onTryPasteMedia = { tryPasteClipboardMediaToAttachments(pendingAttachments) },
+                                        onTextPasted = { pasted, fullDraft, forcePlain ->
+                                            markdownBannerState = markdownBannerState.onPaste(
+                                                pastedText = pasted,
+                                                fullDraft = fullDraft,
+                                                settingEnabled = currentBannerSettingEnabled,
+                                                forcePlainText = forcePlain,
+                                            )
+                                        },
                                         onRequestFocus = { requestComposerFocus() },
+                                        onEndComposition = { DesktopInputFocusBridge.endActiveComposition(hostWindow) },
+                                        externalLinkDialogRequest = linkDialogRequest,
+                                        onConsumeExternalLinkDialogRequest = { seq ->
+                                            if (linkDialogRequest?.first == seq) {
+                                                linkDialogRequest = null
+                                            }
+                                        },
                                     ) {
-                                    BasicTextField(
-                                        state = textState,
-                                        textStyle = inputTextStyle,
-                                        cursorBrush = inputCursorBrush,
-                                        lineLimits = TextFieldLineLimits.MultiLine(
-                                            maxHeightInLines = DESKTOP_COMPOSER_MAX_VISIBLE_LINES,
-                                        ),
-                                        onTextLayout = { getResult ->
-                                            val nextLineCount = getResult()?.lineCount?.coerceAtLeast(1) ?: 1
+                                    DesktopComposerMarkdownTextField(
+                                        roomId = room.roomId,
+                                        textState = textState,
+                                        inputTextStyle = inputTextStyle,
+                                        inputCursorBrush = inputCursorBrush,
+                                        effectiveMarkdownEnabled = effectiveMarkdownEnabled,
+                                        composerMarkdownStyle = composerMarkdownStyle,
+                                        onMarkdownPasteDetected = { pasted ->
+                                            markdownBannerState = markdownBannerState.onPasteDetected(
+                                                pastedText = pasted,
+                                                settingEnabled = currentBannerSettingEnabled,
+                                            )
+                                        },
+                                        onLineCountChanged = { nextLineCount ->
                                             if (inputLayoutLineCount != nextLineCount) {
                                                 inputLayoutLineCount = nextLineCount
                                             }
@@ -1980,14 +2209,78 @@ fun ChatComposer(
                                                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                                 val hasComposition = textState.composition != null
 
-                                                // Ctrl+V / Cmd+V 优先处理剪贴板图片、视频或文件
+                                                // Ctrl+Shift+V / Cmd+Shift+V：以纯文本形式粘贴并触发切换横幅
                                                 if ((event.isCtrlPressed || event.isMetaPressed) &&
+                                                    event.isShiftPressed &&
                                                     !event.isAltPressed &&
-                                                    event.key == Key.V &&
-                                                    tryPasteClipboardMediaToAttachments(pendingAttachments)
+                                                    event.key == Key.V
                                                 ) {
+                                                    if (hasComposition) {
+                                                        DesktopInputFocusBridge.endActiveComposition(hostWindow)
+                                                    }
+                                                    val pasted = readDesktopClipboardText()?.let {
+                                                        pastePlainTextIntoTextFieldState(textState, it)
+                                                    }
+                                                    if (pasted != null) {
+                                                        val fullDraft = textState.text.toString()
+                                                        store.updateDraft(room.roomId, fullDraft)
+                                                        markdownBannerState = markdownBannerState.onPaste(
+                                                            pastedText = pasted,
+                                                            fullDraft = fullDraft,
+                                                            settingEnabled = composerMarkdownSettingEnabled,
+                                                            forcePlainText = true,
+                                                        )
+                                                    }
                                                     requestComposerFocus()
                                                     return@onPreviewKeyEvent true
+                                                }
+
+                                                // Ctrl+V / Cmd+V 优先处理剪贴板图片、视频或文件；纯文本模式粘贴 Markdown 时触发横幅
+                                                if ((event.isCtrlPressed || event.isMetaPressed) &&
+                                                    !event.isShiftPressed &&
+                                                    !event.isAltPressed &&
+                                                    event.key == Key.V
+                                                ) {
+                                                    if (tryPasteClipboardMediaToAttachments(pendingAttachments)) {
+                                                        requestComposerFocus()
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    if (!effectiveMarkdownEnabled && !hasComposition) {
+                                                        val rawClip = readDesktopClipboardText()
+                                                        if (!rawClip.isNullOrEmpty()) {
+                                                            val normalized = rawClip.replace("\r\n", "\n").replace('\r', '\n')
+                                                            markdownBannerState = markdownBannerState.onPasteDetected(
+                                                                pastedText = normalized,
+                                                                settingEnabled = composerMarkdownSettingEnabled,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                // Markdown 快捷格式化快捷键（选中文字且无 IME 组合态时生效）
+                                                if (!hasComposition && !textState.selection.collapsed) {
+                                                    val formatAction = resolveDesktopComposerFormatShortcut(
+                                                        key = event.key,
+                                                        isPrimaryModifierPressed = event.isCtrlPressed || event.isMetaPressed,
+                                                        isShiftPressed = event.isShiftPressed,
+                                                        isAltPressed = event.isAltPressed,
+                                                    )
+                                                    if (formatAction != null) {
+                                                        if (formatAction == ComposerFormatAction.LINK) {
+                                                            val sel = textState.selection
+                                                            linkDialogSeq += 1L
+                                                            linkDialogRequest = linkDialogSeq to (sel.min to sel.max)
+                                                        } else {
+                                                            applyFormatActionToDesktopField(
+                                                                textState = textState,
+                                                                action = formatAction,
+                                                                onSyncDraft = { store.updateDraft(room.roomId, textState.text.toString()) },
+                                                                onRequestFocus = { requestComposerFocus() },
+                                                                onEndComposition = { DesktopInputFocusBridge.endActiveComposition(hostWindow) },
+                                                            )
+                                                        }
+                                                        return@onPreviewKeyEvent true
+                                                    }
                                                 }
 
                                                 // 输入框为空且无待定组合文本时，按 Backspace 删除最后一个待发送附件
@@ -2004,6 +2297,22 @@ fun ChatComposer(
                                                     )
                                                 ) {
                                                     removeLastPendingAttachment(pendingAttachments)
+                                                    return@onPreviewKeyEvent true
+                                                }
+
+                                                // 实时 Markdown 渲染开启时，视觉偏移 0 处（如 "# |Title"、"==|Markdown=="）
+                                                // BTF2 默认退格不会触发 InputTransformation，此处原子移除前置隐藏标记
+                                                if (event.key == Key.Backspace &&
+                                                    !event.isCtrlPressed &&
+                                                    !event.isMetaPressed &&
+                                                    !event.isAltPressed &&
+                                                    tryHandleCollapsedBackspaceAtVisualStart(
+                                                        textState = textState,
+                                                        composerMarkdownEnabled = effectiveMarkdownEnabled,
+                                                        hasComposition = hasComposition,
+                                                    )
+                                                ) {
+                                                    store.updateDraft(room.roomId, textState.text.toString())
                                                     return@onPreviewKeyEvent true
                                                 }
 
@@ -2073,7 +2382,12 @@ fun ChatComposer(
                                                     if (shouldSend) {
                                                         sendCurrentPayload()
                                                         return@onPreviewKeyEvent true
-                                                    } else if (store.prefsState.enterToSend && event.isShiftPressed) {
+                                                    }
+                                                    if (applyComposerNewline(textState, effectiveMarkdownEnabled)) {
+                                                        store.updateDraft(room.roomId, textState.text.toString())
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    if (store.prefsState.enterToSend && event.isShiftPressed) {
                                                         textState.edit {
                                                             val s = selection.min.coerceIn(0, length)
                                                             val e = selection.max.coerceIn(s, length)
@@ -2268,6 +2582,82 @@ fun ChatComposer(
 }
 
 @Composable
+private fun DesktopComposerMarkdownTextField(
+    roomId: Long,
+    textState: TextFieldState,
+    inputTextStyle: TextStyle,
+    inputCursorBrush: SolidColor,
+    effectiveMarkdownEnabled: Boolean,
+    composerMarkdownStyle: ComposerMarkdownVisualStyle,
+    onMarkdownPasteDetected: (String) -> Unit,
+    onLineCountChanged: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val inputScrollState = rememberScrollState()
+    var inputTextLayoutResult by remember(roomId) { mutableStateOf<TextLayoutResult?>(null) }
+    val currentOnPasteDetected by rememberUpdatedState(onMarkdownPasteDetected)
+    val rawDraftText = if (effectiveMarkdownEnabled) textState.text.toString() else ""
+    val cachedMarkdownPlan = remember(rawDraftText, effectiveMarkdownEnabled, composerMarkdownStyle) {
+        if (effectiveMarkdownEnabled && rawDraftText.isNotEmpty()) {
+            ComposerMarkdownTransformer.buildPlan(rawDraftText, composerMarkdownStyle)
+        } else {
+            null
+        }
+    }
+    val composerOutputTransformation = remember(effectiveMarkdownEnabled, composerMarkdownStyle) {
+        if (effectiveMarkdownEnabled) {
+            ComposerMarkdownOutputTransformation(composerMarkdownStyle)
+        } else {
+            null
+        }
+    }
+    val composerInputTransformation = remember(effectiveMarkdownEnabled, textState) {
+        if (effectiveMarkdownEnabled) {
+            ComposerMarkdownInputTransformation(
+                hasActiveComposition = { textState.composition != null },
+                onMarkdownPasteDetected = { pasted -> currentOnPasteDetected(pasted) },
+            )
+        } else {
+            null
+        }
+    }
+
+    BasicTextField(
+        state = textState,
+        textStyle = inputTextStyle,
+        cursorBrush = inputCursorBrush,
+        scrollState = inputScrollState,
+        inputTransformation = composerInputTransformation,
+        outputTransformation = composerOutputTransformation,
+        decorator = TextFieldDecorator { innerTextField ->
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .composerMarkdownCanvasDecoration(
+                        plan = cachedMarkdownPlan,
+                        textLayoutResult = inputTextLayoutResult,
+                        scrollState = inputScrollState,
+                        style = composerMarkdownStyle,
+                    ),
+            ) {
+                innerTextField()
+            }
+        },
+        lineLimits = TextFieldLineLimits.MultiLine(
+            maxHeightInLines = DESKTOP_COMPOSER_MAX_VISIBLE_LINES,
+        ),
+        onTextLayout = { getResult ->
+            val layout = getResult()
+            if (inputTextLayoutResult !== layout) {
+                inputTextLayoutResult = layout
+            }
+            onLineCountChanged(layout?.lineCount?.coerceAtLeast(1) ?: 1)
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
 private fun DesktopComposerCoreColumnLayout(
     spacing: Dp,
     verticalPaddingTotal: Dp,
@@ -2292,7 +2682,8 @@ private fun DesktopComposerCoreColumnLayout(
         for (i in measurables.indices) {
             val measurable = measurables[i]
             val isDisplacedBanner = measurable.layoutId == DESKTOP_REPLY_BANNER_LAYOUT_ID ||
-                measurable.layoutId == DESKTOP_EDIT_RESEND_BANNER_LAYOUT_ID
+                measurable.layoutId == DESKTOP_EDIT_RESEND_BANNER_LAYOUT_ID ||
+                measurable.layoutId == DESKTOP_MARKDOWN_BANNER_LAYOUT_ID
             val placeable = measurable.measure(childConstraints)
             placeables.add(placeable)
             if (placeable.width > maxWidth) maxWidth = placeable.width

@@ -18994,6 +18994,8 @@ class AppStore(
     }
 
     fun setEnterToSend(enabled: Boolean) = updatePrefs { it.copy(enterToSend = enabled) }
+    fun setMarkdownEnabled(enabled: Boolean) = updatePrefs { it.copy(markdownEnabled = enabled) }
+    fun setComposerMarkdownEnabled(enabled: Boolean) = updatePrefs { it.copy(composerMarkdownEnabled = enabled) }
     fun setLoadOriginalImagesByDefault(enabled: Boolean) = updatePrefs {
         it.copy(loadOriginalImagesByDefault = enabled)
     }

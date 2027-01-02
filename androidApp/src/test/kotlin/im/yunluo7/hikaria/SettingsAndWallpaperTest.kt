@@ -3,7 +3,11 @@
 
 package im.yunluo7.hikaria
 
+import android.content.SharedPreferences
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextRange
+import im.yunluo7.hikaria.data.AppPreferences
 import im.yunluo7.hikaria.data.AppPreferencesState
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaper
@@ -29,6 +33,11 @@ import im.yunluo7.hikaria.data.normalizeWallpaperRotation
 import im.yunluo7.hikaria.data.resolveWallpaperIsDark
 import im.yunluo7.hikaria.data.shouldShowServerNotice
 import im.yunluo7.hikaria.ui.components.resolveWallpaperEdgeFadeColors
+import im.yunluo7.hikaria.ui.screens.applyAndroidComposerCut
+import im.yunluo7.hikaria.ui.screens.applyAndroidComposerPanelBackspace
+import im.yunluo7.hikaria.ui.screens.extractAndroidInsertedSlice
+import im.yunluo7.hikaria.ui.screens.tryHandleAndroidCollapsedBackspaceAtVisualStart
+import im.yunluo7.hikaria.ui.screens.tryHandleAndroidComposerSmartNewline
 import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
 import im.yunluo7.hikaria.ui.media.MAX_CHAT_MEDIA_PREVIEW_SCALE
 import im.yunluo7.hikaria.ui.media.MIN_CHAT_MEDIA_PREVIEW_SCALE
@@ -168,6 +177,20 @@ class SettingsAndWallpaperTest {
         assertFalse(store.prefsState.enterToSend)
         store.setEnterToSend(true)
         assertTrue(store.prefsState.enterToSend)
+
+        assertTrue(AppPreferencesState().markdownEnabled)
+        assertTrue(store.prefsState.markdownEnabled)
+        store.setMarkdownEnabled(false)
+        assertFalse(store.prefsState.markdownEnabled)
+        store.setMarkdownEnabled(true)
+        assertTrue(store.prefsState.markdownEnabled)
+
+        assertTrue(AppPreferencesState().composerMarkdownEnabled)
+        assertTrue(store.prefsState.composerMarkdownEnabled)
+        store.setComposerMarkdownEnabled(false)
+        assertFalse(store.prefsState.composerMarkdownEnabled)
+        store.setComposerMarkdownEnabled(true)
+        assertTrue(store.prefsState.composerMarkdownEnabled)
 
         assertTrue(AppPreferencesState().showMessageSeconds)
         assertTrue(store.prefsState.showMessageSeconds)
@@ -576,6 +599,214 @@ class SettingsAndWallpaperTest {
             assertFalse(staleFile.exists())
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun markdownPreferencesDefaultTrueAndPersistAcrossReload() {
+        val backingPrefs = InMemorySharedPreferences()
+        val initialLoader = AppPreferences(globalPrefs = backingPrefs, accountPrefs = backingPrefs)
+        val initial = initialLoader.load()
+        assertTrue(initial.markdownEnabled)
+        assertTrue(initial.composerMarkdownEnabled)
+
+        initialLoader.save(
+            initial.copy(
+                markdownEnabled = false,
+                composerMarkdownEnabled = false,
+            ),
+        )
+        val reloadedDisabled = AppPreferences(globalPrefs = backingPrefs, accountPrefs = backingPrefs).load()
+        assertFalse(reloadedDisabled.markdownEnabled)
+        assertFalse(reloadedDisabled.composerMarkdownEnabled)
+
+        val secondWriter = AppPreferences(globalPrefs = backingPrefs, accountPrefs = backingPrefs)
+        secondWriter.load()
+        secondWriter.save(
+            reloadedDisabled.copy(
+                markdownEnabled = true,
+                composerMarkdownEnabled = true,
+            ),
+        )
+        val reloadedEnabled = AppPreferences(globalPrefs = backingPrefs, accountPrefs = backingPrefs).load()
+        assertTrue(reloadedEnabled.markdownEnabled)
+        assertTrue(reloadedEnabled.composerMarkdownEnabled)
+    }
+
+    @Test
+    fun androidComposerPanelBackspaceAndCutHandleLiveMarkdownAtomically() {
+        // Atomic peeling when live composer Markdown is enabled
+        assertEquals("Markdown", applyAndroidComposerPanelBackspace("==Markdown==", composerMarkdownEnabled = true))
+        assertEquals("Markdow", applyAndroidComposerPanelBackspace("Markdown", composerMarkdownEnabled = true))
+        assertEquals("==Markdown==", applyAndroidComposerPanelBackspace("**==Markdown==**", composerMarkdownEnabled = true))
+        assertEquals("==Markdown==", applyAndroidComposerPanelBackspace("==Markdown==[Face: 12]", composerMarkdownEnabled = true))
+
+        // Raw mode preserves single-character deletion
+        assertEquals("==Markdown=", applyAndroidComposerPanelBackspace("==Markdown==", composerMarkdownEnabled = false))
+
+        // Partial cut across hidden boundary preserves untouched delimiter and copies clean content
+        val partialEndCut = applyAndroidComposerCut(
+            fullText = "==Markdown==",
+            selectionStart = 7,
+            selectionEnd = 12,
+            composerMarkdownEnabled = true,
+        )
+        assertEquals("own", partialEndCut.copiedText)
+        assertEquals("==Markd==", partialEndCut.nextText)
+
+        val partialStartCut = applyAndroidComposerCut(
+            fullText = "==Markdown==",
+            selectionStart = 0,
+            selectionEnd = 5,
+            composerMarkdownEnabled = true,
+        )
+        assertEquals("Mar", partialStartCut.copiedText)
+        assertEquals("==kdown==", partialStartCut.nextText)
+
+        // Full visible selection cut clears wrapper cleanly and copies full formatted span
+        val fullVisibleCut = applyAndroidComposerCut(
+            fullText = "==Markdown==",
+            selectionStart = 2,
+            selectionEnd = 10,
+            composerMarkdownEnabled = true,
+        )
+        assertEquals("==Markdown==", fullVisibleCut.copiedText)
+        assertEquals("", fullVisibleCut.nextText)
+
+        // Raw mode cut performs exact literal range cut
+        val rawCut = applyAndroidComposerCut(
+            fullText = "==Markdown==",
+            selectionStart = 7,
+            selectionEnd = 12,
+            composerMarkdownEnabled = false,
+        )
+        assertEquals("own==", rawCut.copiedText)
+        assertEquals("==Markd", rawCut.nextText)
+
+        // Visual-offset-0 keyboard Backspace removes hidden prefix / opening format atomically
+        val headingState = TextFieldState(initialText = "# Title", initialSelection = TextRange(2))
+        assertTrue(tryHandleAndroidCollapsedBackspaceAtVisualStart(headingState, composerMarkdownEnabled = true))
+        assertEquals("Title", headingState.text.toString())
+        assertEquals(TextRange(0), headingState.selection)
+
+        val highlightState = TextFieldState(initialText = "==Markdown==", initialSelection = TextRange(2))
+        assertTrue(tryHandleAndroidCollapsedBackspaceAtVisualStart(highlightState, composerMarkdownEnabled = true))
+        assertEquals("Markdown", highlightState.text.toString())
+        assertEquals(TextRange(0), highlightState.selection)
+
+        // Disabled mode, non-visual-start caret, and non-collapsed selection pass through untouched
+        val disabledState = TextFieldState(initialText = "==Markdown==", initialSelection = TextRange(2))
+        assertFalse(tryHandleAndroidCollapsedBackspaceAtVisualStart(disabledState, composerMarkdownEnabled = false))
+        assertEquals("==Markdown==", disabledState.text.toString())
+
+        val midState = TextFieldState(initialText = "==Markdown==", initialSelection = TextRange(4))
+        assertFalse(tryHandleAndroidCollapsedBackspaceAtVisualStart(midState, composerMarkdownEnabled = true))
+        assertEquals("==Markdown==", midState.text.toString())
+
+        val rangeState = TextFieldState(initialText = "==Markdown==", initialSelection = TextRange(2, 4))
+        assertFalse(tryHandleAndroidCollapsedBackspaceAtVisualStart(rangeState, composerMarkdownEnabled = true))
+        assertEquals("==Markdown==", rangeState.text.toString())
+    }
+
+    @Test
+    fun androidComposerSmartNewlineAndInsertedSliceExtractionWork() {
+        // Smart continuation inside Alert / Quote / Task list
+        val alertState = TextFieldState(initialText = "> [!CAUTION]\n> Danger", initialSelection = TextRange(21))
+        assertTrue(tryHandleAndroidComposerSmartNewline(alertState, composerMarkdownEnabled = true))
+        assertEquals("> [!CAUTION]\n> Danger\n> ", alertState.text.toString())
+        assertEquals(TextRange(24), alertState.selection)
+
+        // Pressing newline again on empty quote prefix exits the block cleanly
+        assertTrue(tryHandleAndroidComposerSmartNewline(alertState, composerMarkdownEnabled = true))
+        assertEquals("> [!CAUTION]\n> Danger\n", alertState.text.toString())
+        assertEquals(TextRange(22), alertState.selection)
+
+        // Disabled mode or non-collapsed selection does not intercept newline
+        val disabledQuote = TextFieldState(initialText = "> item", initialSelection = TextRange(6))
+        assertFalse(tryHandleAndroidComposerSmartNewline(disabledQuote, composerMarkdownEnabled = false))
+        assertEquals("> item", disabledQuote.text.toString())
+
+        val selectedQuote = TextFieldState(initialText = "> item", initialSelection = TextRange(2, 6))
+        assertFalse(tryHandleAndroidComposerSmartNewline(selectedQuote, composerMarkdownEnabled = true))
+        assertEquals("> item", selectedQuote.text.toString())
+
+        // Plain-mode paste slice extraction
+        assertEquals("> [!CAUTION]\nDanger", extractAndroidInsertedSlice("", "> [!CAUTION]\nDanger"))
+        assertEquals("**bold**", extractAndroidInsertedSlice("hello !", "hello **bold**!"))
+        assertEquals("a", extractAndroidInsertedSlice("", "a"))
+        assertNull(extractAndroidInsertedSlice("abc", "ab"))
+        assertNull(extractAndroidInsertedSlice("abc", "abc"))
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val data = LinkedHashMap<String, Any?>()
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
+        override fun getString(key: String?, defValue: String?): String? =
+            (data[key] as? String) ?: defValue
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (data[key] as? Set<String>)?.toMutableSet() ?: defValues
+        override fun getInt(key: String?, defValue: Int): Int =
+            (data[key] as? Int) ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long =
+            (data[key] as? Long) ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float =
+            (data[key] as? Float) ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+            (data[key] as? Boolean) ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = LinkedHashMap<String, Any?>()
+            private val removals = LinkedHashSet<String>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?) = apply {
+                if (key != null) {
+                    if (value == null) removals.add(key) else pending[key] = value
+                }
+            }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply {
+                if (key != null) {
+                    if (values == null) removals.add(key) else pending[key] = LinkedHashSet(values)
+                }
+            }
+            override fun putInt(key: String?, value: Int) = apply {
+                if (key != null) pending[key] = value
+            }
+            override fun putLong(key: String?, value: Long) = apply {
+                if (key != null) pending[key] = value
+            }
+            override fun putFloat(key: String?, value: Float) = apply {
+                if (key != null) pending[key] = value
+            }
+            override fun putBoolean(key: String?, value: Boolean) = apply {
+                if (key != null) pending[key] = value
+            }
+            override fun remove(key: String?) = apply {
+                if (key != null) removals.add(key)
+            }
+            override fun clear() = apply {
+                clearAll = true
+                pending.clear()
+                removals.clear()
+            }
+            override fun commit(): Boolean {
+                apply()
+                return true
+            }
+            override fun apply() {
+                if (clearAll) data.clear()
+                removals.forEach { data.remove(it) }
+                data.putAll(pending)
+            }
         }
     }
 }

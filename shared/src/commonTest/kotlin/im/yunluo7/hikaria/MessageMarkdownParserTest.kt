@@ -766,6 +766,119 @@ class MessageMarkdownParserTest {
     }
 
     @Test
+    fun parsesMultiLineEmphasisFromUserReportAndNestedMultiLineSpans() {
+        val fourLineItalic = """
+            *Is there a thing which is superior to love in this world?
+            A man is living with loving someone and then being loved by others.
+            We are standing here as true as we were born on this earth.
+            The moment of yesterday when we lived is never waste.*
+        """.trimIndent()
+
+        assertTrue(MessageMarkdownParser.hasMarkdownSyntax(fourLineItalic))
+        val blocks = MessageMarkdownParser.parse(fourLineItalic)
+        assertEquals(1, blocks.size)
+        val para = blocks[0] as MarkdownBlock.Paragraph
+        assertEquals(4, para.lines.size)
+        for (lineIdx in 0..3) {
+            val italic = para.lines[lineIdx].single() as MarkdownInline.Italic
+            val text = (italic.children.single() as MarkdownInline.Text).text
+            assertFalse("Line $lineIdx should not retain literal asterisk: $text", text.contains('*'))
+        }
+        assertEquals("Is there a thing which is superior to love in this world?", MessageMarkdownParser.toPlainText(fourLineItalic).lines().first())
+        assertEquals("The moment of yesterday when we lived is never waste.", MessageMarkdownParser.toPlainText(fourLineItalic).lines().last())
+
+        val outgoing = MessageMarkdownParser.buildOutgoingHikariaMarkdown(fourLineItalic, supportsPrivateProtocol = true)
+        assertTrue(outgoing != null)
+        assertFalse(outgoing!!.fallbackContent.contains('*'))
+
+        // Nested multi-line bold + italic + quote + list continuation
+        val nestedMultiLine = """
+            **第一行加粗
+            包含 *跨行斜体
+            继续斜体* 结尾**
+
+            > *引用第一行
+            > 引用第二行*
+
+            - *列表项第一行
+              列表项续行*
+        """.trimIndent()
+        assertTrue(MessageMarkdownParser.hasMarkdownSyntax(nestedMultiLine))
+        val nestedBlocks = MessageMarkdownParser.parse(nestedMultiLine)
+        val boldPara = nestedBlocks[0] as MarkdownBlock.Paragraph
+        assertEquals(3, boldPara.lines.size)
+        assertTrue(boldPara.lines[0].single() is MarkdownInline.Bold)
+        val midBold = boldPara.lines[1].single() as MarkdownInline.Bold
+        assertTrue(midBold.children.any { it is MarkdownInline.Italic })
+        val endBold = boldPara.lines[2].single() as MarkdownInline.Bold
+        assertTrue(endBold.children.any { it is MarkdownInline.Italic })
+
+        val quoteBlock = nestedBlocks.filterIsInstance<MarkdownBlock.BlockQuote>().single()
+        val quotePara = quoteBlock.blocks.single() as MarkdownBlock.Paragraph
+        assertEquals(2, quotePara.lines.size)
+        assertTrue(quotePara.lines[0].single() is MarkdownInline.Italic)
+        assertTrue(quotePara.lines[1].single() is MarkdownInline.Italic)
+
+        val listBlock = nestedBlocks.filterIsInstance<MarkdownBlock.BulletList>().single()
+        assertEquals(2, listBlock.items[0].lines.size)
+        assertTrue(listBlock.items[0].lines[0].single() is MarkdownInline.Italic)
+        assertTrue(listBlock.items[0].lines[1].single() is MarkdownInline.Italic)
+    }
+
+    @Test
+    fun parsesCjkBoundariesEscapesCodeInsideEmphasisAsymmetricStarsAndUnderline() {
+        // CJK boundaries without spaces for *, _, __, ++
+        val cjkSource = "这是*斜体*文字，这是_下划线斜体_文字，这是__粗下划线__文字，这是++双加下划线++文字，hello*中文斜体*world"
+        assertTrue(MessageMarkdownParser.hasMarkdownSyntax(cjkSource))
+        val cjkLine = (MessageMarkdownParser.parse(cjkSource).single() as MarkdownBlock.Paragraph).lines.single()
+        assertEquals(3, cjkLine.filterIsInstance<MarkdownInline.Italic>().size)
+        assertEquals(1, cjkLine.filterIsInstance<MarkdownInline.BoldUnderline>().size)
+        assertEquals(1, cjkLine.filterIsInstance<MarkdownInline.Underline>().size)
+
+        // Escaped delimiter inside emphasis, inline code delimiter inside emphasis, Windows path preserved
+        val escapedSource = """*hello \* world* 和 *foo `*` bar* 与 **C:\Users\demo\file.txt**"""
+        val escapedLine = (MessageMarkdownParser.parse(escapedSource).single() as MarkdownBlock.Paragraph).lines.single()
+        val italics = escapedLine.filterIsInstance<MarkdownInline.Italic>()
+        assertEquals(2, italics.size)
+        assertEquals(listOf(MarkdownInline.Text("hello * world")), italics[0].children)
+        assertTrue(italics[1].children.any { it is MarkdownInline.Code && it.code == "*" })
+        val boldPath = escapedLine.filterIsInstance<MarkdownInline.Bold>().single()
+        assertEquals(listOf(MarkdownInline.Text("""C:\Users\demo\file.txt""")), boldPath.children)
+
+        // Asymmetric nested star combinations
+        val bThenI = (MessageMarkdownParser.parse("**bold *italic***").single() as MarkdownBlock.Paragraph).lines.single().single() as MarkdownInline.Bold
+        assertTrue(bThenI.children.any { it is MarkdownInline.Italic })
+
+        val iThenB = (MessageMarkdownParser.parse("*italic **bold***").single() as MarkdownBlock.Paragraph).lines.single().single() as MarkdownInline.Italic
+        assertTrue(iThenB.children.any { it is MarkdownInline.Bold })
+
+        val iWrapB = (MessageMarkdownParser.parse("*italic **bold** more*").single() as MarkdownBlock.Paragraph).lines.single().single() as MarkdownInline.Italic
+        assertTrue(iWrapB.children.any { it is MarkdownInline.Bold })
+
+        val tripleOpenBoldFirst = (MessageMarkdownParser.parse("***bold** and italic*").single() as MarkdownBlock.Paragraph).lines.single().single() as MarkdownInline.Italic
+        assertTrue(tripleOpenBoldFirst.children.first() is MarkdownInline.Bold)
+
+        val tripleOpenItalicFirst = (MessageMarkdownParser.parse("***italic* and bold**").single() as MarkdownBlock.Paragraph).lines.single().single() as MarkdownInline.Bold
+        assertTrue(tripleOpenItalicFirst.children.first() is MarkdownInline.Italic)
+
+        // False positive guards for ++, *_*, multiplication expressions, and multi-line currency
+        val extraFalsePositives = listOf(
+            "C++ and i++",
+            "a++ + b++",
+            "++++",
+            "2 * 3 * 4 = 24 and 1920*1080*60 and a*b*c",
+            "a*b and c*d",
+            "这件衣服 \$50\n那件衣服 \$80",
+            "*注：第一条\n*注：第二条",
+        )
+        for (sample in extraFalsePositives) {
+            assertFalse("Unexpected false positive for: $sample", MessageMarkdownParser.hasMarkdownSyntax(sample))
+        }
+        val emoticonLine = (MessageMarkdownParser.parse("*_*").single() as MarkdownBlock.Paragraph).lines.single()
+        assertEquals(listOf(MarkdownInline.Text("*_*")), emoticonLine)
+    }
+
+    @Test
     fun parsesMermaidFencedBlocksIncludingTildeAttributesAndStreamingUnclosed() {
         val backtickMermaid = """
             ```mermaid

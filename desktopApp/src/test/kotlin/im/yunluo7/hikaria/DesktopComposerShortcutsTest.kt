@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria
 
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -11,13 +12,21 @@ import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.ReplyPreview
+import im.yunluo7.hikaria.protocol.ComposerFormatAction
 import im.yunluo7.hikaria.protocol.VoiceRecordingMode
 import im.yunluo7.hikaria.ui.chat.PendingAttachmentItem
 import im.yunluo7.hikaria.ui.chat.ReplySelectionResult
+import im.yunluo7.hikaria.ui.chat.applyComposerBackspace
+import im.yunluo7.hikaria.ui.chat.applyComposerNewline
+import im.yunluo7.hikaria.ui.chat.applyFormatActionToTextFieldState
 import im.yunluo7.hikaria.ui.chat.buildPendingImageViewerTarget
 import im.yunluo7.hikaria.ui.chat.canDoubleClickReplyMessage
+import im.yunluo7.hikaria.ui.chat.cutSelectionFromTextFieldState
+import im.yunluo7.hikaria.ui.chat.deleteSelectionFromTextFieldState
 import im.yunluo7.hikaria.ui.chat.findLastEditableOwnMessage
+import im.yunluo7.hikaria.ui.chat.pastePlainTextIntoTextFieldState
 import im.yunluo7.hikaria.ui.chat.removeLastPendingAttachment
+import im.yunluo7.hikaria.ui.chat.resolveDesktopComposerFormatShortcut
 import im.yunluo7.hikaria.ui.chat.resolveReplySelectionTarget
 import im.yunluo7.hikaria.ui.chat.resolveReplyTargetMessage
 import im.yunluo7.hikaria.ui.chat.resolveEffectiveWindowFocused
@@ -26,6 +35,7 @@ import im.yunluo7.hikaria.ui.chat.shouldAutoRefocusComposerAfterVoiceExit
 import im.yunluo7.hikaria.ui.chat.shouldAutoRefocusComposerOnAllowedReturn
 import im.yunluo7.hikaria.ui.chat.shouldInterceptComposerKeyDuringIme
 import im.yunluo7.hikaria.ui.chat.shouldRemoveLastPendingAttachmentOnBackspace
+import im.yunluo7.hikaria.ui.chat.tryHandleCollapsedBackspaceAtVisualStart
 import im.yunluo7.hikaria.ui.components.resolveDesktopOutputTransformation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -444,5 +454,179 @@ class DesktopComposerShortcutsTest {
             with(masked!!) { transformOutput() }
         }
         assertEquals("******", state.text.toString())
+    }
+
+    @Test
+    fun resolveDesktopComposerFormatShortcutMapsStandardFormattingKeysWithoutConflicts() {
+        assertEquals(
+            ComposerFormatAction.BOLD,
+            resolveDesktopComposerFormatShortcut(Key.B, isPrimaryModifierPressed = true, isShiftPressed = false, isAltPressed = false),
+        )
+        assertEquals(
+            ComposerFormatAction.ITALIC,
+            resolveDesktopComposerFormatShortcut(Key.I, isPrimaryModifierPressed = true, isShiftPressed = false, isAltPressed = false),
+        )
+        assertEquals(
+            ComposerFormatAction.UNDERLINE,
+            resolveDesktopComposerFormatShortcut(Key.U, isPrimaryModifierPressed = true, isShiftPressed = false, isAltPressed = false),
+        )
+        assertEquals(
+            ComposerFormatAction.LINK,
+            resolveDesktopComposerFormatShortcut(Key.K, isPrimaryModifierPressed = true, isShiftPressed = false, isAltPressed = false),
+        )
+        assertEquals(
+            ComposerFormatAction.STRIKETHROUGH,
+            resolveDesktopComposerFormatShortcut(Key.X, isPrimaryModifierPressed = true, isShiftPressed = true, isAltPressed = false),
+        )
+        assertEquals(
+            ComposerFormatAction.MONOSPACE,
+            resolveDesktopComposerFormatShortcut(Key.M, isPrimaryModifierPressed = true, isShiftPressed = true, isAltPressed = false),
+        )
+        assertEquals(
+            ComposerFormatAction.MONOSPACE,
+            resolveDesktopComposerFormatShortcut(Key.E, isPrimaryModifierPressed = true, isShiftPressed = true, isAltPressed = false),
+        )
+        assertEquals(
+            ComposerFormatAction.SPOILER,
+            resolveDesktopComposerFormatShortcut(Key.P, isPrimaryModifierPressed = true, isShiftPressed = true, isAltPressed = false),
+        )
+        assertEquals(
+            ComposerFormatAction.QUOTE,
+            resolveDesktopComposerFormatShortcut(Key.Period, isPrimaryModifierPressed = true, isShiftPressed = true, isAltPressed = false),
+        )
+        assertEquals(
+            ComposerFormatAction.CLEAR_FORMATTING,
+            resolveDesktopComposerFormatShortcut(Key.N, isPrimaryModifierPressed = true, isShiftPressed = true, isAltPressed = false),
+        )
+
+        // Must never hijack standard Cut (Ctrl+X) or unmodified keys or Alt combos
+        assertNull(resolveDesktopComposerFormatShortcut(Key.X, isPrimaryModifierPressed = true, isShiftPressed = false, isAltPressed = false))
+        assertNull(resolveDesktopComposerFormatShortcut(Key.B, isPrimaryModifierPressed = false, isShiftPressed = false, isAltPressed = false))
+        assertNull(resolveDesktopComposerFormatShortcut(Key.B, isPrimaryModifierPressed = true, isShiftPressed = false, isAltPressed = true))
+        assertNull(resolveDesktopComposerFormatShortcut(Key.B, isPrimaryModifierPressed = true, isShiftPressed = true, isAltPressed = false))
+    }
+
+    @Test
+    fun applyFormatActionToTextFieldStateFormatsMultiLineAndMultiParagraphSelectionsCleanly() {
+        val fourLines = listOf(
+            "Is there a thing which is superior to love in this world?",
+            "A man is living with loving someone and then being loved by others.",
+            "We are standing here as true as we were born on this earth.",
+            "The moment of yesterday when we lived is never waste.",
+        ).joinToString("\n")
+        val state = TextFieldState(
+            initialText = fourLines,
+            initialSelection = TextRange(fourLines.length, 0), // reversed selection
+        )
+
+        assertTrue(applyFormatActionToTextFieldState(state, ComposerFormatAction.ITALIC))
+        val italicized = state.text.toString()
+        assertTrue("Expected italic markers around multi-line paragraph, got: $italicized", italicized.startsWith("*") && italicized.endsWith("*"))
+        assertTrue(state.selection.min in 0..italicized.length)
+        assertTrue(state.selection.max in state.selection.min..italicized.length)
+
+        // Toggling italic again unwraps back to original text
+        assertTrue(applyFormatActionToTextFieldState(state, ComposerFormatAction.ITALIC))
+        assertEquals(fourLines, state.text.toString())
+
+        // Multi-paragraph formatting keeps both paragraphs formatted and bounds valid
+        val multiPara = "First paragraph line.\n\nSecond paragraph line."
+        val multiState = TextFieldState(
+            initialText = multiPara,
+            initialSelection = TextRange(0), // collapsed, using overrideRange fallback from context menu
+        )
+        assertFalse(applyFormatActionToTextFieldState(multiState, ComposerFormatAction.ITALIC))
+        assertTrue(
+            applyFormatActionToTextFieldState(
+                textState = multiState,
+                action = ComposerFormatAction.ITALIC,
+                overrideRange = 0 to multiPara.length,
+            ),
+        )
+        val formattedMulti = multiState.text.toString()
+        assertTrue("Expected first paragraph italic in: $formattedMulti", formattedMulti.contains("*First paragraph line.*"))
+        assertTrue("Expected second paragraph italic in: $formattedMulti", formattedMulti.contains("*Second paragraph line.*"))
+        assertTrue(multiState.selection.min in 0..formattedMulti.length)
+        assertTrue(multiState.selection.max in multiState.selection.min..formattedMulti.length)
+    }
+
+    @Test
+    fun applyComposerBackspaceAndContextMenuDeleteRespectAtomicMarkdownMode() {
+        // Live mode ON: backspacing at end of ==Markdown== removes the whole highlight format cleanly
+        assertEquals(
+            "Markdown" to 8,
+            applyComposerBackspace("==Markdown==", 12, 12, markdownLiveEnabled = true),
+        )
+        // Nested formats peel one outer layer at a time, then delete content normally
+        val step1 = applyComposerBackspace("**==Markdown==**", 16, 16, markdownLiveEnabled = true)
+        assertEquals("==Markdown==" to 12, step1)
+        val step2 = applyComposerBackspace(step1.first, step1.second, step1.second, markdownLiveEnabled = true)
+        assertEquals("Markdown" to 8, step2)
+        val step3 = applyComposerBackspace(step2.first, step2.second, step2.second, markdownLiveEnabled = true)
+        assertEquals("Markdow" to 7, step3)
+
+        // Normal in-content backspace keeps formatting intact
+        assertEquals(
+            "==Mar|down==".replace("|", "") to 5,
+            applyComposerBackspace("==Markdown==", 6, 6, markdownLiveEnabled = true),
+        )
+
+        // Raw mode OFF: deletes only a single raw character
+        assertEquals(
+            "==Markdown=" to 11,
+            applyComposerBackspace("==Markdown==", 12, 12, markdownLiveEnabled = false),
+        )
+
+        // Context-menu cut on partial selection overlapping closing delimiter preserves closing == and copies clean slice
+        val partialState = TextFieldState(initialText = "==Markdown==", initialSelection = TextRange(7, 12))
+        val copiedPartial = cutSelectionFromTextFieldState(partialState, 7, 12, composerMarkdownEnabled = true)
+        assertEquals("own", copiedPartial)
+        assertEquals("==Markd==", partialState.text.toString())
+
+        // Context-menu delete on full visible content removes surrounding == cleanly
+        val fullState = TextFieldState(initialText = "==Markdown==", initialSelection = TextRange(2, 10))
+        assertTrue(deleteSelectionFromTextFieldState(fullState, 2, 10, composerMarkdownEnabled = true))
+        assertEquals("", fullState.text.toString())
+
+        // Context-menu cut with live mode OFF performs raw cut
+        val rawState = TextFieldState(initialText = "==Markdown==", initialSelection = TextRange(7, 12))
+        val copiedRaw = cutSelectionFromTextFieldState(rawState, 7, 12, composerMarkdownEnabled = false)
+        assertEquals("own==", copiedRaw)
+        assertEquals("==Markd", rawState.text.toString())
+
+        // Visual-offset-0 Backspace helper removes hidden heading prefix / opening wrapper atomically
+        val headingState = TextFieldState(initialText = "# Title", initialSelection = TextRange(2))
+        assertFalse(tryHandleCollapsedBackspaceAtVisualStart(headingState, composerMarkdownEnabled = false, hasComposition = false))
+        assertFalse(tryHandleCollapsedBackspaceAtVisualStart(headingState, composerMarkdownEnabled = true, hasComposition = true))
+        assertTrue(tryHandleCollapsedBackspaceAtVisualStart(headingState, composerMarkdownEnabled = true, hasComposition = false))
+        assertEquals("Title", headingState.text.toString())
+        assertEquals(TextRange(0), headingState.selection)
+
+        val wrappedStartState = TextFieldState(initialText = "==Markdown==", initialSelection = TextRange(2))
+        assertTrue(tryHandleCollapsedBackspaceAtVisualStart(wrappedStartState, composerMarkdownEnabled = true, hasComposition = false))
+        assertEquals("Markdown", wrappedStartState.text.toString())
+        assertEquals(TextRange(0), wrappedStartState.selection)
+    }
+
+    @Test
+    fun pastePlainTextAndSmartNewlineWorkWithLiveMarkdownState() {
+        val pasteState = TextFieldState(initialText = "prefix ", initialSelection = TextRange(7))
+        val pasted = pastePlainTextIntoTextFieldState(pasteState, "> [!CAUTION]\r\n> Careful line")
+        assertEquals("> [!CAUTION]\n> Careful line", pasted)
+        assertEquals("prefix > [!CAUTION]\n> Careful line", pasteState.text.toString())
+        assertEquals(TextRange(pasteState.text.length), pasteState.selection)
+
+        assertNull(pastePlainTextIntoTextFieldState(pasteState, ""))
+
+        // Smart newline continues quote prefix on non-empty quote line and exits cleanly on empty quote line
+        val quoteState = TextFieldState(initialText = "> [!CAUTION]\n> Line 1", initialSelection = TextRange(21))
+        assertFalse(applyComposerNewline(quoteState, composerMarkdownEnabled = false))
+        assertTrue(applyComposerNewline(quoteState, composerMarkdownEnabled = true))
+        assertEquals("> [!CAUTION]\n> Line 1\n> ", quoteState.text.toString())
+        assertEquals(TextRange(quoteState.text.length), quoteState.selection)
+
+        assertTrue(applyComposerNewline(quoteState, composerMarkdownEnabled = true))
+        assertEquals("> [!CAUTION]\n> Line 1\n", quoteState.text.toString())
+        assertEquals(TextRange(quoteState.text.length), quoteState.selection)
     }
 }

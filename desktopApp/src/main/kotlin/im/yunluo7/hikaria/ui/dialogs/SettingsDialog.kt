@@ -1387,6 +1387,14 @@ private fun ChatSettingsTab(
         )
         SettingsGroupDivider()
         SettingsSwitchRow(
+            title = "输入框 Markdown 渲染",
+            summary = "开启后在聊天输入框中实时渲染 Markdown 格式并隐藏语法标记，关闭后显示原始文本",
+            icon = MiuixIcons.Tune,
+            checked = prefs.composerMarkdownEnabled,
+            onCheckedChange = store::setComposerMarkdownEnabled,
+        )
+        SettingsGroupDivider()
+        SettingsSwitchRow(
             title = "动态emoji",
             summary = "开启后聊天与回应中的 emoji 将以动态效果展示，单独发送 1~9 个 emoji 时无气泡放大播放",
             icon = MiuixIcons.Theme,
@@ -2413,6 +2421,7 @@ private fun AppearanceSettingsTab(
                                 store.setGlobalChatWallpaper(ChatWallpaper())
                                 store.setSenderNameColorMode(SenderNameColorMode.ANDROID_SEVEN_COLOR)
                                 store.setMarkdownEnabled(true)
+                                store.setComposerMarkdownEnabled(true)
                                 store.emitLocalToast("已恢复全部外观设置")
                             }
                             .padding(horizontal = 6.dp, vertical = 3.dp),

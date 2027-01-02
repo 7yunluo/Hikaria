@@ -683,6 +683,7 @@ internal fun MessageContextMenu(
     anchor: MessageMenuAnchor?,
     isGroup: Boolean,
     antiRecallEnabled: Boolean = false,
+    markdownEnabled: Boolean = true,
     canSetMessageReaction: Boolean = true,
     readOnlyMode: Boolean = false,
     isAiAssistantRoom: Boolean = false,
@@ -913,9 +914,10 @@ internal fun MessageContextMenu(
         msg.hikariaMarkdown,
         msg.files,
         antiRecallEnabled,
+        markdownEnabled,
         onToggleRawMarkdown,
     ) {
-        onToggleRawMarkdown != null && MessageMarkdownParser.canRenderMessageAsMarkdown(msg, antiRecallEnabled)
+        markdownEnabled && onToggleRawMarkdown != null && MessageMarkdownParser.canRenderMessageAsMarkdown(msg, antiRecallEnabled)
     }
     val showingRawMarkdown = canToggleRawMarkdown && isShowingRawMarkdown(msg)
     val copyText = remember(msg.id, msg.content, msg.code, msg.deleted, msg.recallInfo, msg.isMarkdown, msg.hikariaMarkdown, showingRawMarkdown, textOptions, mentionLookup) {

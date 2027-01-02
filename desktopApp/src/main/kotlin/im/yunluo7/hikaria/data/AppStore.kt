@@ -17243,6 +17243,7 @@ class AppStore(
     fun toggleRightSidePanel() = updatePrefs { it.copy(rightSidePanelExpanded = !it.rightSidePanelExpanded) }
     fun setCloseToTray(enabled: Boolean) = updatePrefs { it.copy(closeToTray = enabled) }
     fun setMarkdownEnabled(enabled: Boolean) = updatePrefs { it.copy(markdownEnabled = enabled) }
+    fun setComposerMarkdownEnabled(enabled: Boolean) = updatePrefs { it.copy(composerMarkdownEnabled = enabled) }
     fun setWindowSizeDp(widthDp: Float, heightDp: Float) = updatePrefs {
         it.copy(
             windowWidthDp = widthDp.coerceIn(720f, 3840f),
