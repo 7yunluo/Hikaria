@@ -232,6 +232,11 @@ data class AiBriefingOutput(
 class AiBriefingEngine(
     private val chatClient: AiChatClient = AiChatClient(),
 ) {
+    private data class PreparedRoomSection(
+        val messageCount: Int,
+        val sectionText: String,
+    )
+
     suspend fun generateBriefing(
         modelConfig: AiModelConfig,
         task: AiBriefingTask,
@@ -243,7 +248,7 @@ class AiBriefingEngine(
     ): Result<AiBriefingOutput> {
         val nonEmptyInputs = roomInputs
             .map { input ->
-                val filtered = input.messages.filter { !it.deleted && !it.system && it.time >= lookbackStartMs && it.time <= nowMs }
+                val filtered = input.messages.filter { !it.deleted && !it.system && it.time in lookbackStartMs..nowMs }
                 input.copy(messages = filtered)
             }
             .filter { it.messages.isNotEmpty() }
@@ -253,85 +258,201 @@ class AiBriefingEngine(
         val spanText = "${formatShortTime(lookbackStartMs, zoneId)} ~ ${formatShortTime(nowMs, zoneId)}"
 
         if (totalMessages == 0) {
-            if (task.skipWhenQuiet) {
-                return Result.success(
-                    AiBriefingOutput(
-                        title = task.title,
-                        markdown = "",
-                        coveredRoomCount = 0,
-                        totalMessageCount = 0,
-                        skippedQuiet = true,
-                    ),
-                )
-            }
-            return Result.success(
-                AiBriefingOutput(
-                    title = task.title,
-                    markdown = "### ${task.title}\n\n> 时段：$spanText\n\n本时段关注的聊天风平浪静，暂无新消息。",
-                    coveredRoomCount = 0,
-                    totalMessageCount = 0,
-                    skippedQuiet = false,
-                ),
-            )
+            return Result.success(buildQuietBriefingOutput(task, spanText))
         }
 
         val globalRefIndex = LinkedHashMap<Int, AiMessageJumpRef>()
-        var nextGlobalIdx = 1
         val knownJumpRefs = LinkedHashMap<String, AiMessageJumpRef>()
         val roomSections = ArrayList<String>(nonEmptyInputs.size)
-
         val customWindow = AiSummaryTimeWindow(startEpochMs = lookbackStartMs, endEpochMs = nowMs)
+        var nextGlobalIdx = 1
 
         for ((roomPos, input) in nonEmptyInputs.withIndex()) {
             val room = input.room
             onProgress("正在整理「${room.roomName}」（${roomPos + 1}/${nonEmptyInputs.size}，${input.messages.size} 条）…")
-
-            val prepared = AiMessageSummaryEngine.prepareTranscript(
-                roomName = room.roomName,
-                isGroup = room.isGroup,
-                messages = input.messages,
-                range = AiSummaryRange.CUSTOM_TIME,
-                customTimeWindow = customWindow,
+            val (section, consumedGlobalIdx) = buildRoomBriefingSection(
+                modelConfig = modelConfig,
+                room = room,
+                filteredMessages = input.messages,
+                customWindow = customWindow,
+                task = task,
+                nextGlobalIdxStart = nextGlobalIdx,
+                globalRefIndex = globalRefIndex,
+                knownJumpRefs = knownJumpRefs,
             )
-            if (prepared.refs.isEmpty()) continue
-
-            // 消息量较大的群先用分块总结压缩，小群直接附原文带全局引用索引
-            if (prepared.chunks.size > 1 || prepared.refs.size > COMPACT_ROOM_MESSAGE_THRESHOLD) {
-                val roomDigest = compressLargeRoom(
-                    modelConfig = modelConfig,
-                    room = room,
-                    prepared = prepared,
-                    task = task,
-                    knownJumpRefs = knownJumpRefs,
-                ).getOrElse { err ->
-                    // 单个大群压缩失败时降级截取最近消息，避免整份简报中断
-                    buildCompactRoomSection(
-                        room = room,
-                        refs = prepared.refs.takeLast(60),
-                        nextGlobalIdxStart = nextGlobalIdx,
-                        globalRefIndex = globalRefIndex,
-                        knownJumpRefs = knownJumpRefs,
-                    ).also { nextGlobalIdx += prepared.refs.takeLast(60).size }
-                        .plus("\n（注：完整分块压缩异常：${err.message?.take(60)}，已取近期记录）")
-                }
-                roomSections.add(
-                    "### 会话：${room.roomName}（${if (room.isGroup) "群聊" else "私聊"}，共 ${prepared.refs.size} 条，已预提炼）\n$roomDigest",
-                )
-            } else {
-                val section = buildCompactRoomSection(
-                    room = room,
-                    refs = prepared.refs,
-                    nextGlobalIdxStart = nextGlobalIdx,
-                    globalRefIndex = globalRefIndex,
-                    knownJumpRefs = knownJumpRefs,
-                )
-                nextGlobalIdx += prepared.refs.size
-                roomSections.add(
-                    "### 会话：${room.roomName}（${if (room.isGroup) "群聊" else "私聊"}，共 ${prepared.refs.size} 条）\n$section",
-                )
+            nextGlobalIdx += consumedGlobalIdx
+            if (section != null) {
+                roomSections.add(section)
             }
         }
 
+        return synthesizeBriefing(
+            modelConfig = modelConfig,
+            task = task,
+            spanText = spanText,
+            totalMessages = totalMessages,
+            roomSections = roomSections,
+            globalRefIndex = globalRefIndex,
+            knownJumpRefs = knownJumpRefs,
+            onProgress = onProgress,
+        )
+    }
+
+    /**
+     * Streaming overload that loads and processes strictly one room's messages at a time via
+     * [loadRoomInput], allowing each room's raw message list to be garbage-collected before
+     * loading the next room (eliminating upfront multi-room peak retention).
+     */
+    suspend fun generateBriefing(
+        modelConfig: AiModelConfig,
+        task: AiBriefingTask,
+        roomIds: List<Long>,
+        loadRoomInput: suspend (Long) -> AiBriefingRoomInput?,
+        lookbackStartMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        onProgress: suspend (String) -> Unit = {},
+    ): Result<AiBriefingOutput> {
+        val spanText = "${formatShortTime(lookbackStartMs, zoneId)} ~ ${formatShortTime(nowMs, zoneId)}"
+        if (roomIds.isEmpty()) {
+            return Result.success(buildQuietBriefingOutput(task, spanText))
+        }
+
+        val globalRefIndex = LinkedHashMap<Int, AiMessageJumpRef>()
+        val knownJumpRefs = LinkedHashMap<String, AiMessageJumpRef>()
+        val sectionEntries = ArrayList<PreparedRoomSection>(roomIds.size)
+        val customWindow = AiSummaryTimeWindow(startEpochMs = lookbackStartMs, endEpochMs = nowMs)
+        var nextGlobalIdx = 1
+        var totalMessages = 0
+
+        for ((roomPos, roomId) in roomIds.withIndex()) {
+            val input = loadRoomInput(roomId) ?: continue
+            val filtered = input.messages.filter { !it.deleted && !it.system && it.time in lookbackStartMs..nowMs }
+            if (filtered.isEmpty()) continue
+            totalMessages += filtered.size
+            val room = input.room
+            onProgress("正在整理「${room.roomName}」（${roomPos + 1}/${roomIds.size}，${filtered.size} 条）…")
+            val (section, consumedGlobalIdx) = buildRoomBriefingSection(
+                modelConfig = modelConfig,
+                room = room,
+                filteredMessages = filtered,
+                customWindow = customWindow,
+                task = task,
+                nextGlobalIdxStart = nextGlobalIdx,
+                globalRefIndex = globalRefIndex,
+                knownJumpRefs = knownJumpRefs,
+            )
+            nextGlobalIdx += consumedGlobalIdx
+            if (section != null) {
+                sectionEntries.add(PreparedRoomSection(messageCount = filtered.size, sectionText = section))
+            }
+        }
+
+        if (totalMessages == 0) {
+            return Result.success(buildQuietBriefingOutput(task, spanText))
+        }
+        val orderedSections = sectionEntries
+            .sortedByDescending { it.messageCount }
+            .map { it.sectionText }
+
+        return synthesizeBriefing(
+            modelConfig = modelConfig,
+            task = task,
+            spanText = spanText,
+            totalMessages = totalMessages,
+            roomSections = orderedSections,
+            globalRefIndex = globalRefIndex,
+            knownJumpRefs = knownJumpRefs,
+            onProgress = onProgress,
+        )
+    }
+
+    private fun buildQuietBriefingOutput(
+        task: AiBriefingTask,
+        spanText: String,
+    ): AiBriefingOutput = if (task.skipWhenQuiet) {
+        AiBriefingOutput(
+            title = task.title,
+            markdown = "",
+            coveredRoomCount = 0,
+            totalMessageCount = 0,
+            skippedQuiet = true,
+        )
+    } else {
+        AiBriefingOutput(
+            title = task.title,
+            markdown = "### ${task.title}\n\n> 时段：$spanText\n\n本时段关注的聊天风平浪静，暂无新消息。",
+            coveredRoomCount = 0,
+            totalMessageCount = 0,
+            skippedQuiet = false,
+        )
+    }
+
+    private suspend fun buildRoomBriefingSection(
+        modelConfig: AiModelConfig,
+        room: Room,
+        filteredMessages: List<Message>,
+        customWindow: AiSummaryTimeWindow,
+        task: AiBriefingTask,
+        nextGlobalIdxStart: Int,
+        globalRefIndex: MutableMap<Int, AiMessageJumpRef>,
+        knownJumpRefs: MutableMap<String, AiMessageJumpRef>,
+    ): Pair<String?, Int> {
+        val prepared = AiMessageSummaryEngine.prepareTranscript(
+            roomName = room.roomName,
+            isGroup = room.isGroup,
+            messages = filteredMessages,
+            range = AiSummaryRange.CUSTOM_TIME,
+            customTimeWindow = customWindow,
+        )
+        if (prepared.refs.isEmpty()) return null to 0
+
+        // 消息量较大的群先用分块总结压缩，小群直接附原文带全局引用索引
+        if (prepared.chunks.size > 1 || prepared.refs.size > COMPACT_ROOM_MESSAGE_THRESHOLD) {
+            var consumedIdx = 0
+            val roomDigest = compressLargeRoom(
+                modelConfig = modelConfig,
+                room = room,
+                prepared = prepared,
+                task = task,
+                knownJumpRefs = knownJumpRefs,
+            ).getOrElse { err ->
+                val tailRefs = prepared.refs.takeLast(60)
+                consumedIdx = tailRefs.size
+                // 单个大群压缩失败时降级截取最近消息，避免整份简报中断
+                buildCompactRoomSection(
+                    room = room,
+                    refs = tailRefs,
+                    nextGlobalIdxStart = nextGlobalIdxStart,
+                    globalRefIndex = globalRefIndex,
+                    knownJumpRefs = knownJumpRefs,
+                ).plus("\n（注：完整分块压缩异常：${err.message?.take(60)}，已取近期记录）")
+            }
+            val header = "### 会话：${room.roomName}（${if (room.isGroup) "群聊" else "私聊"}，共 ${prepared.refs.size} 条，已预提炼）\n$roomDigest"
+            return header to consumedIdx
+        }
+
+        val section = buildCompactRoomSection(
+            room = room,
+            refs = prepared.refs,
+            nextGlobalIdxStart = nextGlobalIdxStart,
+            globalRefIndex = globalRefIndex,
+            knownJumpRefs = knownJumpRefs,
+        )
+        val header = "### 会话：${room.roomName}（${if (room.isGroup) "群聊" else "私聊"}，共 ${prepared.refs.size} 条）\n$section"
+        return header to prepared.refs.size
+    }
+
+    private suspend fun synthesizeBriefing(
+        modelConfig: AiModelConfig,
+        task: AiBriefingTask,
+        spanText: String,
+        totalMessages: Int,
+        roomSections: List<String>,
+        globalRefIndex: Map<Int, AiMessageJumpRef>,
+        knownJumpRefs: MutableMap<String, AiMessageJumpRef>,
+        onProgress: suspend (String) -> Unit,
+    ): Result<AiBriefingOutput> {
         if (roomSections.isEmpty()) {
             return Result.success(
                 AiBriefingOutput(

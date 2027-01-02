@@ -121,17 +121,69 @@ object MessageFormatter {
         val date: LocalDate,
     )
 
-    private val forwardCardCache = NullableBoundedLruCache<CardCacheKey, ForwardCardInfo>(512)
-    private val richCardCache = NullableBoundedLruCache<CardCacheKey, RichCardInfo>(512)
-    private val plainPreviewCache = BoundedLruCache<PreviewCacheKey, String>(1024)
-    private val richTextNoEmojiCache = BoundedLruCache<String, List<FormattedSegment>>(1024)
-    private val richTextWithEmojiCache = BoundedLruCache<String, List<FormattedSegment>>(1024)
-    private val standaloneFaceNoEmojiCache = NullableBoundedLruCache<String, StandaloneFaceContent>(512)
-    private val standaloneFaceWithEmojiCache = NullableBoundedLruCache<String, StandaloneFaceContent>(512)
-    private val roomMinuteDateCache = BoundedLruCache<ZoneMinuteKey, RoomMinuteDateInfo>(1024)
+    private val forwardCardCache = NullableBoundedLruCache<CardCacheKey, ForwardCardInfo>(
+        maxEntries = 256,
+        maxWeightBytes = 512L * 1024L,
+        weightOf = { k, _ -> 96L + estimateStringBytes(k.content) + estimateStringBytes(k.code) },
+    )
+    private val richCardCache = NullableBoundedLruCache<CardCacheKey, RichCardInfo>(
+        maxEntries = 256,
+        maxWeightBytes = 512L * 1024L,
+        weightOf = { k, _ -> 128L + estimateStringBytes(k.content) + estimateStringBytes(k.code) },
+    )
+    private val plainPreviewCache = BoundedLruCache<PreviewCacheKey, String>(
+        maxEntries = 512,
+        maxWeightBytes = 1024L * 1024L,
+        weightOf = { k, v -> 96L + estimateStringBytes(k.content) + estimateStringBytes(k.code) + estimateStringBytes(v) },
+    )
+    private val richTextNoEmojiCache = BoundedLruCache<String, List<FormattedSegment>>(
+        maxEntries = 512,
+        maxWeightBytes = 1024L * 1024L,
+        weightOf = { k, v -> 64L + estimateStringBytes(k) * 2L + v.size.toLong() * 48L },
+    )
+    private val richTextWithEmojiCache = BoundedLruCache<String, List<FormattedSegment>>(
+        maxEntries = 512,
+        maxWeightBytes = 1024L * 1024L,
+        weightOf = { k, v -> 64L + estimateStringBytes(k) * 2L + v.size.toLong() * 48L },
+    )
+    private val standaloneFaceNoEmojiCache = NullableBoundedLruCache<String, StandaloneFaceContent>(
+        maxEntries = 256,
+        maxWeightBytes = 256L * 1024L,
+        weightOf = { k, _ -> 64L + estimateStringBytes(k) },
+    )
+    private val standaloneFaceWithEmojiCache = NullableBoundedLruCache<String, StandaloneFaceContent>(
+        maxEntries = 256,
+        maxWeightBytes = 256L * 1024L,
+        weightOf = { k, _ -> 64L + estimateStringBytes(k) },
+    )
+    private val roomMinuteDateCache = BoundedLruCache<ZoneMinuteKey, RoomMinuteDateInfo>(512)
 
     @Volatile
     private var cachedToday: CachedTodayKey? = null
+
+    internal fun trimCaches(aggressive: Boolean) {
+        forwardCardCache.trim(aggressive)
+        richCardCache.trim(aggressive)
+        plainPreviewCache.trim(aggressive)
+        richTextNoEmojiCache.trim(aggressive)
+        richTextWithEmojiCache.trim(aggressive)
+        standaloneFaceNoEmojiCache.trim(aggressive)
+        standaloneFaceWithEmojiCache.trim(aggressive)
+        roomMinuteDateCache.trim(aggressive)
+        if (aggressive) {
+            cachedToday = null
+        }
+    }
+
+    internal fun estimatedCacheEntriesForTest(): Int =
+        forwardCardCache.estimatedEntries() +
+            richCardCache.estimatedEntries() +
+            plainPreviewCache.estimatedEntries() +
+            richTextNoEmojiCache.estimatedEntries() +
+            richTextWithEmojiCache.estimatedEntries() +
+            standaloneFaceNoEmojiCache.estimatedEntries() +
+            standaloneFaceWithEmojiCache.estimatedEntries() +
+            roomMinuteDateCache.estimatedEntries()
 
     private val ICA_AT_REGEX = Regex("""<IcaAt\s+qq=["']?(\d+|all)["']?>([^<]*)</IcaAt>""", RegexOption.IGNORE_CASE)
     private val LEGACY_AT_REGEX = Regex("""<IcalinguaAt\s+qq=["']?(\d+|all)["']?>([\s\S]*?)</IcalinguaAt>""", RegexOption.IGNORE_CASE)

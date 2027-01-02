@@ -10,7 +10,7 @@ package im.yunluo7.hikaria.data
 class PendingUploadHashTracker {
     private val lock = Any()
     private val entries = HashMap<Pair<Long, String>, ArrayDeque<String>>()
-    private val pendingIdToKeys = HashMap<String, MutableList<Pair<Long, String>>>()
+    private val pendingIdToKeys = LinkedHashMap<String, MutableList<Pair<Long, String>>>()
 
     fun register(fileHash: String, roomId: Long, pendingId: String) {
         if (fileHash.isBlank() || pendingId.isBlank()) return
@@ -20,6 +20,11 @@ class PendingUploadHashTracker {
             if (!queue.contains(pendingId)) {
                 queue.addLast(pendingId)
                 pendingIdToKeys.getOrPut(pendingId) { ArrayList(1) }.add(key)
+            }
+            while (pendingIdToKeys.size > MAX_TRACKED_PENDING) {
+                val oldestId = pendingIdToKeys.keys.iterator().next()
+                if (oldestId == pendingId) break
+                removeByPendingIdLocked(oldestId)
             }
         }
     }
@@ -49,15 +54,32 @@ class PendingUploadHashTracker {
     fun removeByPendingId(pendingId: String) {
         if (pendingId.isBlank()) return
         synchronized(lock) {
-            val keys = pendingIdToKeys.remove(pendingId) ?: return
-            for (i in keys.indices) {
-                val key = keys[i]
-                val queue = entries[key] ?: continue
-                queue.remove(pendingId)
-                if (queue.isEmpty()) {
-                    entries.remove(key)
-                }
+            removeByPendingIdLocked(pendingId)
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            entries.clear()
+            pendingIdToKeys.clear()
+        }
+    }
+
+    internal fun trackedPendingCountForTest(): Int = synchronized(lock) { pendingIdToKeys.size }
+
+    private fun removeByPendingIdLocked(pendingId: String) {
+        val keys = pendingIdToKeys.remove(pendingId) ?: return
+        for (i in keys.indices) {
+            val key = keys[i]
+            val queue = entries[key] ?: continue
+            queue.remove(pendingId)
+            if (queue.isEmpty()) {
+                entries.remove(key)
             }
         }
+    }
+
+    companion object {
+        private const val MAX_TRACKED_PENDING = 256
     }
 }

@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.protocol
 
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,9 +29,11 @@ object LoginVerifyQrClient {
         "Mozilla/5.0 (Linux; Android 13; Pixel 7; wv) AppleWebKit/537.36 (KHTML, like Gecko) " +
             "Version/4.0 Chrome/131.0.0.0 Mobile Safari/537.36 QQ/8.9.50.10650"
 
+    private const val MAX_GUARANTEE_RESPONSE_BYTES = 2L * 1024L * 1024L
+    private val QQ_UA_TOKEN_REGEX = Regex("""\bQQ/\d""")
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val defaultClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        SharedHttpClients.baseClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
@@ -40,7 +43,7 @@ object LoginVerifyQrClient {
     fun buildQqWebViewUserAgent(defaultUserAgent: String?, qqVersion: String = "8.9.50.10650"): String {
         val base = defaultUserAgent?.trim().orEmpty()
         if (base.isEmpty()) return FALLBACK_QQ_MOBILE_UA
-        if (Regex("""\bQQ/\d""").containsMatchIn(base)) return base
+        if (QQ_UA_TOKEN_REGEX.containsMatchIn(base)) return base
         return "$base QQ/$qqVersion"
     }
 
@@ -138,7 +141,11 @@ object LoginVerifyQrClient {
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
             client.newCall(request).execute().use { resp ->
-                val rawBody = resp.body?.string().orEmpty()
+                val rawBody = readBoundedStringOrThrow(
+                    body = resp.body,
+                    maxBytes = MAX_GUARANTEE_RESPONSE_BYTES,
+                    tooLargeMessage = "登录验证响应体过大",
+                )
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("CreateGuarantee HTTP ${resp.code}")
                 }

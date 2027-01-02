@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
+import im.yunluo7.hikaria.protocol.SharedHttpClients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -44,7 +45,11 @@ class BridgeHealthClient(
                 .build()
             activeClient.newCall(request).execute().use { response ->
                 val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos).coerceAtLeast(1L)
-                val body = response.body?.string().orEmpty()
+                val body = readBoundedStringOrThrow(
+                    body = response.body,
+                    maxBytes = MAX_PING_RESPONSE_BYTES,
+                    tooLargeMessage = "Ping 响应体过大",
+                )
                 if (!response.isSuccessful) {
                     BridgePingResult(
                         ok = false,
@@ -85,6 +90,7 @@ class BridgeHealthClient(
     }
 
     companion object {
+        private const val MAX_PING_RESPONSE_BYTES = 256L * 1024L
         private val DATA_PONG_REGEX = Regex(""""data"\s*:\s*"pong"""")
         private val STATUS_SUCCESS_REGEX = Regex(""""status"\s*:\s*"success"""")
 
@@ -195,19 +201,23 @@ class BridgeHealthClient(
             return DATA_PONG_REGEX.containsMatchIn(body) && STATUS_SUCCESS_REGEX.containsMatchIn(body)
         }
 
-        private fun defaultClient(noProxy: Boolean): OkHttpClient = OkHttpClient.Builder()
-            .apply {
-                if (noProxy) {
-                    proxy(Proxy.NO_PROXY)
-                    connectTimeout(2, TimeUnit.SECONDS)
-                    readTimeout(2500, TimeUnit.MILLISECONDS)
-                    callTimeout(3500, TimeUnit.MILLISECONDS)
-                } else {
-                    connectTimeout(5, TimeUnit.SECONDS)
-                    readTimeout(5, TimeUnit.SECONDS)
-                    callTimeout(8, TimeUnit.SECONDS)
-                }
-            }
-            .build()
+        private val sharedDefaultClient: OkHttpClient by lazy {
+            SharedHttpClients.baseClient.newBuilder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(8, TimeUnit.SECONDS)
+                .build()
+        }
+
+        private val sharedLocalClient: OkHttpClient by lazy {
+            SharedHttpClients.baseNoProxyClient.newBuilder()
+                .connectTimeout(2, TimeUnit.SECONDS)
+                .readTimeout(2500, TimeUnit.MILLISECONDS)
+                .callTimeout(3500, TimeUnit.MILLISECONDS)
+                .build()
+        }
+
+        private fun defaultClient(noProxy: Boolean): OkHttpClient =
+            if (noProxy) sharedLocalClient else sharedDefaultClient
     }
 }

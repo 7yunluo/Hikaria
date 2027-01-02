@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.update
 import java.io.File
 import java.net.URI
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 interface MediaContentHashLookup {
     fun getOriginalMd5(cacheKey: String?, url: String?): String?
@@ -23,11 +22,28 @@ interface MediaContentHashLookup {
 
 object MediaContentHashCache : MediaContentHashLookup {
     private const val MAX_ENTRIES_PER_MAP = 1000
+    private const val MAX_BYTES_PER_MAP = 384L * 1024L
 
-    private val origByKey = ConcurrentHashMap<String, String>(128)
-    private val origByUrl = ConcurrentHashMap<String, String>(128)
-    private val thumbByKey = ConcurrentHashMap<String, String>(128)
-    private val thumbByUrl = ConcurrentHashMap<String, String>(128)
+    private val origByKey = BoundedLruCache<String, String>(
+        maxEntries = MAX_ENTRIES_PER_MAP,
+        maxWeightBytes = MAX_BYTES_PER_MAP,
+        weightOf = { k, v -> 64L + estimateStringBytes(k) + estimateStringBytes(v) },
+    )
+    private val origByUrl = BoundedLruCache<String, String>(
+        maxEntries = MAX_ENTRIES_PER_MAP,
+        maxWeightBytes = MAX_BYTES_PER_MAP,
+        weightOf = { k, v -> 64L + estimateStringBytes(k) + estimateStringBytes(v) },
+    )
+    private val thumbByKey = BoundedLruCache<String, String>(
+        maxEntries = MAX_ENTRIES_PER_MAP,
+        maxWeightBytes = MAX_BYTES_PER_MAP,
+        weightOf = { k, v -> 64L + estimateStringBytes(k) + estimateStringBytes(v) },
+    )
+    private val thumbByUrl = BoundedLruCache<String, String>(
+        maxEntries = MAX_ENTRIES_PER_MAP,
+        maxWeightBytes = MAX_BYTES_PER_MAP,
+        weightOf = { k, v -> 64L + estimateStringBytes(k) + estimateStringBytes(v) },
+    )
     private val _revision = MutableStateFlow(0L)
     val revisionFlow: StateFlow<Long> = _revision.asStateFlow()
 
@@ -57,20 +73,9 @@ object MediaContentHashCache : MediaContentHashLookup {
         return MediaCacheKey.strictUrlIdentity(trimmed).takeIf { it.isNotBlank() }
     }
 
-    private fun trimIfNeeded(target: ConcurrentHashMap<String, String>) {
-        if (target.size <= MAX_ENTRIES_PER_MAP) return
-        var removed = 0
-        val it = target.keys.iterator()
-        while (it.hasNext() && removed < 200) {
-            it.next()
-            it.remove()
-            removed++
-        }
-    }
-
     private fun putPair(
-        keyMap: ConcurrentHashMap<String, String>,
-        urlMap: ConcurrentHashMap<String, String>,
+        keyMap: BoundedLruCache<String, String>,
+        urlMap: BoundedLruCache<String, String>,
         cacheKey: String?,
         url: String?,
         md5Hex: String,
@@ -81,12 +86,16 @@ object MediaContentHashCache : MediaContentHashLookup {
         if (k == null && u == null) return
         var changed = false
         if (k != null) {
-            trimIfNeeded(keyMap)
-            if (keyMap.put(k, norm) != norm) changed = true
+            if (keyMap.get(k) != norm) {
+                keyMap.put(k, norm)
+                changed = true
+            }
         }
         if (u != null) {
-            trimIfNeeded(urlMap)
-            if (urlMap.put(u, norm) != norm) changed = true
+            if (urlMap.get(u) != norm) {
+                urlMap.put(u, norm)
+                changed = true
+            }
         }
         if (changed) {
             _revision.update { it + 1L }
@@ -103,20 +112,20 @@ object MediaContentHashCache : MediaContentHashLookup {
 
     override fun getOriginalMd5(cacheKey: String?, url: String?): String? {
         cacheKey?.trim()?.takeIf { it.isNotEmpty() }?.let { k ->
-            origByKey[k]?.let { return it }
+            origByKey.get(k)?.let { return it }
         }
         indexableUrl(url)?.let { u ->
-            origByUrl[u]?.let { return it }
+            origByUrl.get(u)?.let { return it }
         }
         return null
     }
 
     override fun getThumbnailMd5(cacheKey: String?, url: String?): String? {
         cacheKey?.trim()?.takeIf { it.isNotEmpty() }?.let { k ->
-            thumbByKey[k]?.let { return it }
+            thumbByKey.get(k)?.let { return it }
         }
         indexableUrl(url)?.let { u ->
-            thumbByUrl[u]?.let { return it }
+            thumbByUrl.get(u)?.let { return it }
         }
         return null
     }
@@ -139,9 +148,17 @@ object MediaContentHashCache : MediaContentHashLookup {
         }
     }
 
+    @JvmOverloads
+    fun trim(aggressive: Boolean = false) {
+        origByKey.trim(aggressive)
+        origByUrl.trim(aggressive)
+        thumbByKey.trim(aggressive)
+        thumbByUrl.trim(aggressive)
+    }
+
     fun clear() {
-        val hadEntries = origByKey.isNotEmpty() || origByUrl.isNotEmpty() ||
-            thumbByKey.isNotEmpty() || thumbByUrl.isNotEmpty()
+        val hadEntries = !origByKey.isEmpty() || !origByUrl.isEmpty() ||
+            !thumbByKey.isEmpty() || !thumbByUrl.isEmpty()
         if (hadEntries) {
             origByKey.clear()
             origByUrl.clear()

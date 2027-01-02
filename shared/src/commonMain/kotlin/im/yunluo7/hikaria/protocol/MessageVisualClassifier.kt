@@ -8,7 +8,6 @@ import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.ui.media.DEFAULT_CHAT_MEDIA_PREVIEW_SCALE
 import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 enum class ImageVisualKind {
     PHOTO,
@@ -38,38 +37,33 @@ data class DecodedMediaMeta(
 
 object MediaVisualMetaCache {
     private const val MAX_ENTRIES = 1000
-    private val byKey = ConcurrentHashMap<String, DecodedMediaMeta>(128)
-    private val byUrl = ConcurrentHashMap<String, DecodedMediaMeta>(128)
-
-    private fun trimIfNeeded(target: ConcurrentHashMap<String, DecodedMediaMeta>) {
-        if (target.size <= MAX_ENTRIES) return
-        var removed = 0
-        val it = target.keys.iterator()
-        while (it.hasNext() && removed < 200) {
-            it.next()
-            it.remove()
-            removed++
-        }
-    }
+    private val byKey = BoundedLruCache<String, DecodedMediaMeta>(
+        maxEntries = MAX_ENTRIES,
+        maxWeightBytes = 512L * 1024L,
+        weightOf = { k, _ -> 96L + estimateStringBytes(k) },
+    )
+    private val byUrl = BoundedLruCache<String, DecodedMediaMeta>(
+        maxEntries = MAX_ENTRIES,
+        maxWeightBytes = 512L * 1024L,
+        weightOf = { k, _ -> 96L + estimateStringBytes(k) },
+    )
 
     fun put(cacheKey: String?, url: String?, meta: DecodedMediaMeta) {
         if (meta.width <= 0 || meta.height <= 0) return
         if (!cacheKey.isNullOrBlank()) {
-            trimIfNeeded(byKey)
-            byKey[cacheKey] = meta
+            byKey.put(cacheKey, meta)
         }
         if (!url.isNullOrBlank()) {
-            trimIfNeeded(byUrl)
-            byUrl[url] = meta
+            byUrl.put(url, meta)
         }
     }
 
     fun get(cacheKey: String?, url: String?): DecodedMediaMeta? {
         if (!cacheKey.isNullOrBlank()) {
-            byKey[cacheKey]?.let { return it }
+            byKey.get(cacheKey)?.let { return it }
         }
         if (!url.isNullOrBlank()) {
-            byUrl[url]?.let { return it }
+            byUrl.get(url)?.let { return it }
         }
         return null
     }
@@ -77,6 +71,12 @@ object MediaVisualMetaCache {
     fun alias(fromKey: String?, fromUrl: String?, toKey: String?, toUrl: String?) {
         val existing = get(fromKey, fromUrl) ?: return
         put(toKey, toUrl, existing)
+    }
+
+    @JvmOverloads
+    fun trim(aggressive: Boolean = false) {
+        byKey.trim(aggressive)
+        byUrl.trim(aggressive)
     }
 
     fun clear() {

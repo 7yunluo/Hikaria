@@ -212,13 +212,15 @@ object ScheduledMessageCodec {
         val revision = obj.optLong("revision", 0L)
         val serverTime = obj.optLong("serverTime", System.currentTimeMillis())
         val arr = obj.optJSONArray("items")
-        val items = buildList {
-            if (arr != null) {
+        val items = if (arr != null && arr.length() > 0) {
+            buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     parseItem(arr.optJSONObject(i))?.let(::add)
                 }
-            }
-        }.sortedWith(ITEM_COMPARATOR)
+            }.sortedWith(ITEM_COMPARATOR)
+        } else {
+            emptyList()
+        }
         return ScheduledMessagesSnapshot(
             revision = revision,
             serverTime = serverTime,
@@ -318,6 +320,7 @@ object ScheduledMessageFormatter {
     private val DATE_YMD_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日 HH:mm", Locale.getDefault())
     private val DATE_MD: DateTimeFormatter = DateTimeFormatter.ofPattern("M月d日", Locale.getDefault())
     private val DATE_YMD: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy年M月d日", Locale.getDefault())
+    private val WHITESPACE_REGEX: Regex = Regex("\\s+")
 
     fun formatScheduledTime(
         scheduledAtMs: Long,
@@ -397,7 +400,7 @@ object ScheduledMessageFormatter {
         val cleanText = MessageFormatter.formatOutgoingWithMentions(item.content, item.atMentions)
             .replace("\r\n", " ")
             .replace('\n', ' ')
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
 
         val body = when {

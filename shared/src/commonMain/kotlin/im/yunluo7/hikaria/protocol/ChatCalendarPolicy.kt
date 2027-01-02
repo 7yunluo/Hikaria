@@ -10,7 +10,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Shared chat date formatting & local-day bucketing helpers used by both Android and Desktop.
@@ -31,7 +30,11 @@ public object ChatDateFormatter {
         val rules = defaultZone.rules
         if (rules.isFixedOffset) rules.getOffset(Instant.EPOCH).totalSeconds * 1000L else null
     }
-    private val defaultLabelCache = ConcurrentHashMap<Long, String>()
+    private val defaultLabelCache = BoundedLruCache<Long, String>(512)
+
+    internal fun trimCaches(aggressive: Boolean) {
+        defaultLabelCache.trim(aggressive)
+    }
 
     @Volatile
     private var cachedTodayEpochDay: Long = Long.MIN_VALUE

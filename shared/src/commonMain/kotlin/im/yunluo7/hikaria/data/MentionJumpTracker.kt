@@ -8,7 +8,6 @@ import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
-import java.util.Base64
 
 enum class MentionJumpDirection {
     ABOVE,
@@ -59,7 +58,7 @@ class MentionJumpTracker {
     private val pending = ArrayList<PendingMentionItem>()
     private val pendingExactIds = HashSet<String>()
     private var pendingBase64Buckets: HashMap<Long, MutableList<String>>? = null
-    private val consumedExactIds = HashSet<String>()
+    private val consumedExactIds = LinkedHashSet<String>()
     private var consumedBase64Buckets: HashMap<Long, MutableList<String>>? = null
     private var directMeCount: Int = 0
     private var dismissedAll: Boolean = false
@@ -395,12 +394,33 @@ class MentionJumpTracker {
             val map = consumedBase64Buckets
                 ?: HashMap<Long, MutableList<String>>().also { consumedBase64Buckets = it }
             val list = map.getOrPut(bucket) { ArrayList(2) }
+            var alreadyEquivalent = false
             for (i in list.indices) {
-                if (MessageIdMatcher.isEquivalent(list[i], messageId)) return
+                if (MessageIdMatcher.isEquivalent(list[i], messageId)) {
+                    alreadyEquivalent = true
+                    break
+                }
             }
-            list.add(messageId)
+            if (!alreadyEquivalent) {
+                list.add(messageId)
+            }
+        }
+        while (consumedExactIds.size > MAX_CONSUMED_IDS) {
+            val oldest = consumedExactIds.iterator().next()
+            consumedExactIds.remove(oldest)
+            val oldestBucket = computeEquivalenceBucket(oldest)
+            if (oldestBucket != NO_BASE64_BUCKET) {
+                val map = consumedBase64Buckets
+                val list = map?.get(oldestBucket)
+                if (list != null) {
+                    list.remove(oldest)
+                    if (list.isEmpty()) map.remove(oldestBucket)
+                }
+            }
         }
     }
+
+    internal fun consumedCountForTest(): Int = consumedExactIds.size
 
     private fun mergeMentionType(existing: MentionType, incoming: MentionType): MentionType = when {
         existing == MentionType.ME || incoming == MentionType.ME -> MentionType.ME
@@ -622,7 +642,8 @@ class MentionJumpTracker {
     }
 
     companion object {
-        private const val NO_BASE64_BUCKET = Long.MIN_VALUE
+        private const val NO_BASE64_BUCKET = MessageIdMatcher.NO_EQUIVALENCE_BUCKET
+        private const val MAX_CONSUMED_IDS = 1024
 
         private fun findIndexLinear(messages: List<Message>, targetId: String): Int {
             if (targetId.isBlank()) return -1
@@ -639,32 +660,7 @@ class MentionJumpTracker {
             return -1
         }
 
-        private fun computeEquivalenceBucket(rawId: String): Long {
-            val trimmed = rawId.trim()
-            if (trimmed.length !in 22..28 || trimmed.startsWith("pending-")) return NO_BASE64_BUCKET
-            val bytes = runCatching { Base64.getDecoder().decode(trimmed) }.getOrNull() ?: return NO_BASE64_BUCKET
-            return when (bytes.size) {
-                21 -> {
-                    val groupId = readUInt32BE(bytes, 0)
-                    val seq = readUInt32BE(bytes, 8)
-                    val pktnum = bytes[20].toLong() and 0xFFL
-                    val h = (1L shl 62) xor (groupId * 0x9E3779B97F4A7C15UL.toLong()) xor (seq shl 8) xor pktnum
-                    if (h == NO_BASE64_BUCKET) 1L else h
-                }
-                17 -> {
-                    val peerId = readUInt32BE(bytes, 0)
-                    val seq = readUInt32BE(bytes, 4)
-                    val h = (2L shl 62) xor (peerId * 0x9E3779B97F4A7C15UL.toLong()) xor seq
-                    if (h == NO_BASE64_BUCKET) 2L else h
-                }
-                else -> NO_BASE64_BUCKET
-            }
-        }
-
-        private fun readUInt32BE(bytes: ByteArray, offset: Int): Long =
-            ((bytes[offset].toLong() and 0xFFL) shl 24) or
-                ((bytes[offset + 1].toLong() and 0xFFL) shl 16) or
-                ((bytes[offset + 2].toLong() and 0xFFL) shl 8) or
-                (bytes[offset + 3].toLong() and 0xFFL)
+        private fun computeEquivalenceBucket(rawId: String): Long =
+            MessageIdMatcher.computeEquivalenceBucket(rawId)
     }
 }

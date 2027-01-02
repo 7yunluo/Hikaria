@@ -45,8 +45,8 @@ class OutgoingSendTracker(
     )
 
     private val lock = Any()
-    private val records = HashMap<String, Record>()
-    private val claimedServerIdsByRoom = HashMap<Long, LinkedHashSet<String>>()
+    private val records = LinkedHashMap<String, Record>()
+    private val claimedServerIdsByRoom = LinkedHashMap<Long, LinkedHashSet<String>>(16, 0.75f, true)
 
     fun registerInitial(
         roomId: Long,
@@ -70,6 +70,7 @@ class OutgoingSendTracker(
                 baselineSelfIds = baselineSelfIds,
                 baselineServerMaxTimeMs = baselineMaxTime,
             )
+            pruneRecordsLocked(clockMs())
             return nextToken
         }
     }
@@ -231,6 +232,7 @@ class OutgoingSendTracker(
                     baselineServerMaxTimeMs = baselineMaxTime,
                 )
                 records[pendingId] = next
+                pruneRecordsLocked(clockMs())
                 return OutgoingRetryTicket(attemptToken = 1L, needsServerVerification = false)
             }
             if (existing.inFlight) return null
@@ -279,6 +281,11 @@ class OutgoingSendTracker(
             while (set.size > MAX_CLAIMED_IDS_PER_ROOM) {
                 val oldest = set.iterator().next()
                 set.remove(oldest)
+            }
+            while (claimedServerIdsByRoom.size > MAX_TRACKED_ROOMS) {
+                val oldestRoom = claimedServerIdsByRoom.keys.iterator().next()
+                if (oldestRoom == roomId) break
+                claimedServerIdsByRoom.remove(oldestRoom)
             }
         }
     }
@@ -375,11 +382,39 @@ class OutgoingSendTracker(
         return selfIds to maxServerTime
     }
 
+    private fun pruneRecordsLocked(nowMs: Long) {
+        if (records.size <= MAX_TRACKED_RECORDS) return
+        val it = records.entries.iterator()
+        while (it.hasNext() && records.size > MAX_TRACKED_RECORDS) {
+            val record = it.next().value
+            if (record.inFlight) continue
+            val expiredAmbiguous = !record.deliveryAmbiguous ||
+                (record.lastAmbiguousDispatchAtMs > 0L && nowMs - record.lastAmbiguousDispatchAtMs > AMBIGUOUS_FETCH_ECHO_WINDOW_MS)
+            if (expiredAmbiguous) {
+                it.remove()
+            }
+        }
+        if (records.size > MAX_TRACKED_RECORDS * 2) {
+            val fallbackIt = records.entries.iterator()
+            while (fallbackIt.hasNext() && records.size > MAX_TRACKED_RECORDS * 2) {
+                if (!fallbackIt.next().value.inFlight) {
+                    fallbackIt.remove()
+                }
+            }
+        }
+    }
+
+    internal fun recordCountForTest(): Int = synchronized(lock) { records.size }
+
+    internal fun trackedRoomCountForTest(): Int = synchronized(lock) { claimedServerIdsByRoom.size }
+
     companion object {
         const val SERVER_TIME_SKEW_GRACE_MS = 5_000L
         const val FETCH_ECHO_PAST_SKEW_MS = 60_000L
         const val AMBIGUOUS_LIVE_ECHO_WINDOW_MS = 180_000L
         const val AMBIGUOUS_FETCH_ECHO_WINDOW_MS = 300_000L
         private const val MAX_CLAIMED_IDS_PER_ROOM = 128
+        private const val MAX_TRACKED_ROOMS = 64
+        private const val MAX_TRACKED_RECORDS = 128
     }
 }

@@ -97,6 +97,44 @@ interface StickerSyncTransport {
     suspend fun deleteEntries(paths: List<String>, dirs: List<String>): Result<Unit>
     suspend fun downloadFile(token: String, relPath: String): Result<DownloadedStickerPayload>
     suspend fun uploadFile(token: String, relPath: String, bytes: ByteArray, mtime: Long): Result<StickerSyncFileMeta>
+
+    /**
+     * Streams a remote sticker directly to [destFile] enforcing [maxBytes], returning `(sha256, mtime?)`
+     * without buffering the entire file in heap memory. Default implementation delegates to [downloadFile].
+     */
+    suspend fun downloadFileToFile(
+        token: String,
+        relPath: String,
+        destFile: File,
+        maxBytes: Long,
+    ): Result<Pair<String, Long?>> {
+        val payload = downloadFile(token, relPath).getOrElse { return Result.failure(it) }
+        return runCatching {
+            if (payload.bytes.isEmpty() || payload.bytes.size.toLong() > maxBytes) {
+                throw BoundedReadLimitException("表情文件大小超出限制")
+            }
+            destFile.parentFile?.mkdirs()
+            FileOutputStream(destFile).use { out ->
+                out.write(payload.bytes)
+                out.fd.sync()
+            }
+            LocalStickerScanner.sha256Bytes(payload.bytes) to payload.mtime
+        }
+    }
+
+    /**
+     * Streams a local sticker [file] directly to the remote endpoint without reading it into a
+     * full-file [ByteArray]. Default implementation delegates to [uploadFile].
+     */
+    suspend fun uploadFileFromFile(
+        token: String,
+        relPath: String,
+        file: File,
+        mtime: Long,
+    ): Result<StickerSyncFileMeta> {
+        val bytes = runCatching { file.readBytes() }.getOrElse { return Result.failure(it) }
+        return uploadFile(token, relPath, bytes, mtime)
+    }
 }
 
 private const val SYNC_MAX_STICKER_BYTES = 15L * 1024L * 1024L
@@ -386,6 +424,14 @@ internal object LocalStickerScanner {
         return files to dirs
     }
 
+    internal fun hasImageMagic(file: File): Boolean {
+        val buf = ByteArray(12)
+        val n = runCatching {
+            FileInputStream(file).use { input -> input.read(buf) }
+        }.getOrDefault(0)
+        return n > 0 && hasImageMagic(buf, n)
+    }
+
     private fun isStickerFile(file: File): Boolean {
         val name = file.name
         val dot = name.lastIndexOf('.')
@@ -393,11 +439,7 @@ internal object LocalStickerScanner {
             val ext = name.substring(dot + 1).trim().lowercase(Locale.US)
             return ext in SYNC_SUPPORTED_EXTENSIONS
         }
-        val buf = ByteArray(12)
-        val n = runCatching {
-            FileInputStream(file).use { input -> input.read(buf) }
-        }.getOrDefault(0)
-        return n > 0 && hasImageMagic(buf, n)
+        return hasImageMagic(file)
     }
 
     internal fun hasImageMagic(bytes: ByteArray, length: Int = bytes.size): Boolean {
@@ -539,13 +581,13 @@ class StickerSyncCoordinator(
                     semaphore.withPermit {
                         val safePath = normalizeSafeStickerPath(meta.path) ?: return@withPermit
                         val file = File(rootDir, safePath)
-                        val bytes = runCatching { file.readBytes() }.getOrElse { err ->
+                        if (!file.exists() || !file.isFile) {
                             synchronized(stateLock) {
-                                if (firstError == null) firstError = err.message ?: "读取本地表情失败"
+                                if (firstError == null) firstError = "读取本地表情失败"
                             }
                             return@withPermit
                         }
-                        transport.uploadFile(token, safePath, bytes, meta.mtime).onSuccess {
+                        transport.uploadFileFromFile(token, safePath, file, meta.mtime).onSuccess {
                             synchronized(stateLock) {
                                 nextFiles[safePath] = StickerSyncBaselineFile(meta.sha256, meta.size, meta.mtime)
                                 uploaded += 1
@@ -563,29 +605,35 @@ class StickerSyncCoordinator(
                 async(Dispatchers.IO) {
                     semaphore.withPermit {
                         val safePath = normalizeSafeStickerPath(meta.path) ?: return@withPermit
-                        val payload = transport.downloadFile(token, safePath).getOrElse { err ->
+                        val targetFile = File(rootDir, safePath)
+                        val parentDir = targetFile.parentFile ?: rootDir
+                        parentDir.mkdirs()
+                        val tmpFile = File(parentDir, ".sticker_sync_${UUID.randomUUID().toString().take(8)}.tmp")
+                        val downloadedMeta = transport.downloadFileToFile(
+                            token = token,
+                            relPath = safePath,
+                            destFile = tmpFile,
+                            maxBytes = SYNC_MAX_STICKER_BYTES,
+                        ).getOrElse { err ->
+                            runCatching { tmpFile.delete() }
                             synchronized(stateLock) {
                                 if (firstError == null) firstError = err.message ?: "下载表情失败"
                             }
                             return@withPermit
                         }
                         runCatching {
-                            val targetFile = File(rootDir, safePath)
-                            if (payload.bytes.isEmpty() || payload.bytes.size.toLong() > SYNC_MAX_STICKER_BYTES) {
+                            val fileLen = tmpFile.length()
+                            if (fileLen <= 0L || fileLen > SYNC_MAX_STICKER_BYTES) {
+                                runCatching { tmpFile.delete() }
                                 return@runCatching
                             }
-                            if (!targetFile.name.contains('.') && !LocalStickerScanner.hasImageMagic(payload.bytes)) {
+                            if (!targetFile.name.contains('.') && !LocalStickerScanner.hasImageMagic(tmpFile)) {
+                                runCatching { tmpFile.delete() }
                                 return@runCatching
                             }
-                            val parentDir = targetFile.parentFile ?: rootDir
-                            parentDir.mkdirs()
-                            val tmpFile = File(parentDir, ".sticker_sync_${UUID.randomUUID().toString().take(8)}.tmp")
+                            val (sha, remoteMtime) = downloadedMeta
                             try {
-                                FileOutputStream(tmpFile).use { out ->
-                                    out.write(payload.bytes)
-                                    out.fd.sync()
-                                }
-                                val mtimeMs = payload.mtime?.takeIf { it > 0L } ?: meta.mtime
+                                val mtimeMs = remoteMtime?.takeIf { it > 0L } ?: meta.mtime
                                 if (mtimeMs > 0L) {
                                     tmpFile.setLastModified(mtimeMs)
                                 }
@@ -595,19 +643,20 @@ class StickerSyncCoordinator(
                                     if (mtimeMs > 0L) targetFile.setLastModified(mtimeMs)
                                 }
                             } catch (t: Throwable) {
-                                tmpFile.delete()
+                                runCatching { tmpFile.delete() }
                                 throw t
                             }
-                            val sha = LocalStickerScanner.sha256Bytes(payload.bytes)
+                            val resolvedSha = sha.ifBlank { LocalStickerScanner.computeSha256(targetFile) }
                             synchronized(stateLock) {
                                 nextFiles[safePath] = StickerSyncBaselineFile(
-                                    sha256 = sha,
+                                    sha256 = resolvedSha,
                                     size = targetFile.length(),
                                     mtime = targetFile.lastModified(),
                                 )
                                 downloaded += 1
                             }
                         }.onFailure { err ->
+                            runCatching { tmpFile.delete() }
                             synchronized(stateLock) {
                                 if (firstError == null) firstError = err.message ?: "写入表情失败"
                             }

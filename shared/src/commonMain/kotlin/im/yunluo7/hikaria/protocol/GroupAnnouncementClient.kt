@@ -3,10 +3,15 @@
 
 package im.yunluo7.hikaria.protocol
 
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupAnnouncement
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupAnnouncementDraft
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupAnnouncementImage
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupAnnouncementPage
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupAnnouncementSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -273,7 +278,11 @@ class GroupAnnouncementClient(
             .build()
         return runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
+                val respBody = readBoundedStringOrThrow(
+                    body = resp.body,
+                    maxBytes = MAX_ANNOUNCEMENT_RESPONSE_BYTES,
+                    tooLargeMessage = "群公告响应体过大",
+                )
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("HTTP ${resp.code} ${resp.message}".trim())
                 }
@@ -302,6 +311,7 @@ class GroupAnnouncementClient(
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Hikaria) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 QQ/9.0.0"
 
+        private const val MAX_ANNOUNCEMENT_RESPONSE_BYTES = 4L * 1024L * 1024L
         private val BR_TAG_REGEX = Regex("(?i)<br\\s*/?>")
         private val HTML_ENTITY_REGEX = Regex("&(#x[0-9a-fA-F]+|#\\d+|nbsp|quot|apos|lt|gt|amp);")
         private val NBSP_RUN_REGEX = Regex("(&nbsp;)+")

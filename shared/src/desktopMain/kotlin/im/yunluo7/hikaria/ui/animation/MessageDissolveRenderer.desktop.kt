@@ -3,6 +3,8 @@
 
 package im.yunluo7.hikaria.ui.animation
 
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.skiaCanvas
 import org.jetbrains.skia.BlendMode
@@ -27,4 +29,13 @@ actual fun DrawScope.drawDissolveParticleBatch(batch: DissolveParticleBatch) {
         BlendMode.MODULATE,
         desktopDissolvePaint,
     )
+}
+
+internal actual fun releaseCapturedDissolveBitmap(bitmap: ImageBitmap) {
+    runCatching {
+        val skiaBitmap = bitmap.asSkiaBitmap()
+        if (!skiaBitmap.isClosed) {
+            skiaBitmap.close()
+        }
+    }
 }

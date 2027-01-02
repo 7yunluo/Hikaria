@@ -4,6 +4,12 @@
 package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.zip.CRC32
 import kotlin.math.roundToLong
 
@@ -38,6 +44,17 @@ enum class ApngBlendOp(val code: Int) {
 }
 
 @Immutable
+data class ApngFrameMeta(
+    val width: Int,
+    val height: Int,
+    val xOffset: Int,
+    val yOffset: Int,
+    val delayMs: Long,
+    val disposeOp: ApngDisposeOp,
+    val blendOp: ApngBlendOp,
+)
+
+@Immutable
 data class ApngFrame(
     val width: Int,
     val height: Int,
@@ -57,7 +74,196 @@ data class ApngSequence(
     val frames: List<ApngFrame>,
 )
 
+/**
+ * Lightweight, offset-indexed APNG reader that holds zero per-frame PNG byte duplicates.
+ *
+ * Callers can materialize one frame at a time into a single reusable [ByteArray] buffer via
+ * [writeFramePng] or [ApngCodec.forEachFrame], or extract individual frames on demand via
+ * [extractFramePng] for streaming playback.
+ */
+class ApngStream internal constructor(
+    private val sourceBytes: ByteArray,
+    val canvasWidth: Int,
+    val canvasHeight: Int,
+    val numPlays: Int,
+    private val ihdrTemplate: ByteArray,
+    private val sharedBlock: ByteArray,
+    private val frameMetas: Array<ApngFrameMeta>,
+    private val payloadCounts: IntArray,
+    private val payloadOffsets: Array<IntArray>,
+    private val payloadLengths: Array<IntArray>,
+    private val totalPayloadBytes: IntArray,
+) {
+    val frameCount: Int get() = frameMetas.size
+
+    val maxFramePngBytes: Int by lazy(LazyThreadSafetyMode.NONE) {
+        var max = 0
+        for (i in 0 until frameCount) {
+            val sz = framePngSize(i)
+            if (sz > max) max = sz
+        }
+        max
+    }
+
+    fun frameMeta(index: Int): ApngFrameMeta = frameMetas[index]
+
+    fun framePngSize(index: Int): Int {
+        if (index !in 0 until frameCount) {
+            throw IndexOutOfBoundsException("APNG frame index $index out of bounds ($frameCount)")
+        }
+        return ApngCodec.PNG_SIGNATURE_SIZE +
+            ApngCodec.IHDR_CHUNK_SIZE +
+            sharedBlock.size +
+            (payloadCounts[index] * 12 + totalPayloadBytes[index]) +
+            ApngCodec.IEND_CHUNK_SIZE
+    }
+
+    @PublishedApi
+    internal fun copyIhdrTemplate(): ByteArray = ihdrTemplate.copyOf()
+
+    /**
+     * Serializes standalone PNG bytes for frame [index] into [dst] starting at offset 0 and
+     * returns the exact number of bytes written (equal to [framePngSize]).
+     */
+    fun writeFramePng(
+        index: Int,
+        dst: ByteArray,
+        crc: CRC32 = CRC32(),
+        ihdrScratch: ByteArray = ihdrTemplate.copyOf(),
+    ): Int {
+        val required = framePngSize(index)
+        require(dst.size >= required) { "Destination buffer too small: ${dst.size} < $required" }
+        val meta = frameMetas[index]
+        return ApngCodec.writeStandalonePngInto(
+            src = sourceBytes,
+            dst = dst,
+            frameIhdr = ihdrScratch,
+            sharedBlock = sharedBlock,
+            width = meta.width,
+            height = meta.height,
+            payloadCount = payloadCounts[index],
+            payloadOffsets = payloadOffsets[index],
+            payloadLengths = payloadLengths[index],
+            crc = crc,
+        )
+    }
+
+    /**
+     * Extracts a newly allocated standalone PNG [ByteArray] for frame [index].
+     */
+    fun extractFramePng(index: Int, crc: CRC32 = CRC32()): ByteArray {
+        val out = ByteArray(framePngSize(index))
+        writeFramePng(index = index, dst = out, crc = crc)
+        return out
+    }
+}
+
+/**
+ * File-backed, offset-indexed APNG reader that retains zero compressed image bytes in heap.
+ *
+ * Frame payloads are streamed directly from the backing [FileChannel] into the caller's reusable
+ * scratch buffer on demand. Callers must [close] this stream (e.g., via `use { ... }`) when done.
+ */
+class ApngFileStream internal constructor(
+    private val raf: RandomAccessFile,
+    private val channel: FileChannel,
+    val canvasWidth: Int,
+    val canvasHeight: Int,
+    val numPlays: Int,
+    private val ihdrTemplate: ByteArray,
+    private val sharedBlock: ByteArray,
+    private val frameMetas: Array<ApngFrameMeta>,
+    private val payloadCounts: IntArray,
+    private val payloadOffsets: Array<LongArray>,
+    private val payloadLengths: Array<IntArray>,
+    private val totalPayloadBytes: IntArray,
+) : Closeable {
+    private val ioLock = Any()
+
+    @Volatile
+    private var closed = false
+
+    val frameCount: Int get() = frameMetas.size
+
+    val maxFramePngBytes: Int by lazy(LazyThreadSafetyMode.NONE) {
+        var max = 0
+        for (i in 0 until frameCount) {
+            val sz = framePngSize(i)
+            if (sz > max) max = sz
+        }
+        max
+    }
+
+    fun frameMeta(index: Int): ApngFrameMeta = frameMetas[index]
+
+    fun framePngSize(index: Int): Int {
+        if (index !in 0 until frameCount) {
+            throw IndexOutOfBoundsException("APNG frame index $index out of bounds ($frameCount)")
+        }
+        return ApngCodec.PNG_SIGNATURE_SIZE +
+            ApngCodec.IHDR_CHUNK_SIZE +
+            sharedBlock.size +
+            (payloadCounts[index] * 12 + totalPayloadBytes[index]) +
+            ApngCodec.IEND_CHUNK_SIZE
+    }
+
+    @PublishedApi
+    internal fun copyIhdrTemplate(): ByteArray = ihdrTemplate.copyOf()
+
+    /**
+     * Streams standalone PNG bytes for frame [index] directly from disk into [dst] starting at
+     * offset 0 and returns the exact number of bytes written (equal to [framePngSize]).
+     */
+    fun writeFramePng(
+        index: Int,
+        dst: ByteArray,
+        crc: CRC32 = CRC32(),
+        ihdrScratch: ByteArray = ihdrTemplate.copyOf(),
+    ): Int {
+        val required = framePngSize(index)
+        require(dst.size >= required) { "Destination buffer too small: ${dst.size} < $required" }
+        val meta = frameMetas[index]
+        return synchronized(ioLock) {
+            check(!closed) { "ApngFileStream is closed" }
+            ApngCodec.writeStandalonePngFromChannelInto(
+                channel = channel,
+                dst = dst,
+                frameIhdr = ihdrScratch,
+                sharedBlock = sharedBlock,
+                width = meta.width,
+                height = meta.height,
+                payloadCount = payloadCounts[index],
+                payloadOffsets = payloadOffsets[index],
+                payloadLengths = payloadLengths[index],
+                crc = crc,
+            )
+        }
+    }
+
+    /**
+     * Extracts a newly allocated standalone PNG [ByteArray] for frame [index].
+     */
+    fun extractFramePng(index: Int, crc: CRC32 = CRC32()): ByteArray {
+        val out = ByteArray(framePngSize(index))
+        writeFramePng(index = index, dst = out, crc = crc)
+        return out
+    }
+
+    override fun close() {
+        synchronized(ioLock) {
+            if (closed) return
+            closed = true
+            runCatching { channel.close() }
+            runCatching { raf.close() }
+        }
+    }
+}
+
 object ApngCodec {
+    internal const val PNG_SIGNATURE_SIZE = 8
+    internal const val IHDR_CHUNK_SIZE = 12 + 13
+    internal const val IEND_CHUNK_SIZE = 12
+
     private val PNG_SIGNATURE = byteArrayOf(
         0x89.toByte(),
         0x50,
@@ -107,6 +313,39 @@ object ApngCodec {
         val dataLength: Int,
     )
 
+    private class FileChunkSlice(
+        val typeTag: Int,
+        val dataOffset: Long,
+        val dataLength: Int,
+    )
+
+    private class MutableFileFrameBuilder(
+        val width: Int,
+        val height: Int,
+        val xOffset: Int,
+        val yOffset: Int,
+        val delayMs: Long,
+        val disposeOp: ApngDisposeOp,
+        val blendOp: ApngBlendOp,
+    ) {
+        var payloadCount: Int = 0
+        var payloadOffsets: LongArray = LongArray(4)
+        var payloadLengths: IntArray = IntArray(4)
+        var totalPayloadBytes: Int = 0
+
+        fun addPayloadSlice(offset: Long, length: Int) {
+            if (payloadCount == payloadOffsets.size) {
+                val nextCap = payloadOffsets.size * 2
+                payloadOffsets = payloadOffsets.copyOf(nextCap)
+                payloadLengths = payloadLengths.copyOf(nextCap)
+            }
+            payloadOffsets[payloadCount] = offset
+            payloadLengths[payloadCount] = length
+            payloadCount++
+            totalPayloadBytes += length
+        }
+    }
+
     private class MutableFrameBuilder(
         val width: Int,
         val height: Int,
@@ -135,10 +374,14 @@ object ApngCodec {
         }
     }
 
-    fun extractFrames(
+    /**
+     * Parses APNG frame chunk offsets without allocating per-frame PNG byte arrays.
+     * Returns `null` when [bytes] is not a valid multi-frame APNG.
+     */
+    fun parseStream(
         bytes: ByteArray,
         maxFrames: Int = 120,
-    ): ApngSequence? {
+    ): ApngStream? {
         if (!ImageContainerInspector.isPngHeader(bytes, bytes.size)) return null
         var ihdrOffset = -1
         var canvasWidth = 0
@@ -249,19 +492,223 @@ object ApngCodec {
         if (ihdrOffset < 0 || numFramesDeclared <= 1 || frameBuilders.size <= 1) return null
         if (canvasWidth <= 0 || canvasHeight <= 0) return null
 
+        var validCount = 0
+        for (i in frameBuilders.indices) {
+            if (frameBuilders[i].payloadCount > 0) validCount++
+        }
+        if (validCount <= 1) return null
+
         val crc = CRC32()
         // Pre-serialize shared ancillary chunks (with fresh CRCs) once instead of per frame.
         val sharedBlock = buildSharedChunksBlock(bytes, sharedSlices, crc)
-        val frameIhdrScratch = ByteArray(13)
-        System.arraycopy(bytes, ihdrOffset, frameIhdrScratch, 0, 13)
+        val ihdrTemplate = ByteArray(13)
+        System.arraycopy(bytes, ihdrOffset, ihdrTemplate, 0, 13)
 
-        val completedFrames = ArrayList<ApngFrame>(frameBuilders.size)
+        val metas = arrayOfNulls<ApngFrameMeta>(validCount)
+        val counts = IntArray(validCount)
+        val offsetsArr = arrayOfNulls<IntArray>(validCount)
+        val lengthsArr = arrayOfNulls<IntArray>(validCount)
+        val totals = IntArray(validCount)
+        var outIdx = 0
         for (i in frameBuilders.indices) {
             val fb = frameBuilders[i]
             if (fb.payloadCount == 0) continue
-            val pngBytes = buildStandalonePng(bytes, frameIhdrScratch, sharedBlock, fb, crc)
-            completedFrames.add(
-                ApngFrame(
+            metas[outIdx] = ApngFrameMeta(
+                width = fb.width,
+                height = fb.height,
+                xOffset = fb.xOffset,
+                yOffset = fb.yOffset,
+                delayMs = fb.delayMs,
+                disposeOp = fb.disposeOp,
+                blendOp = fb.blendOp,
+            )
+            counts[outIdx] = fb.payloadCount
+            offsetsArr[outIdx] = if (fb.payloadCount == fb.payloadOffsets.size) fb.payloadOffsets else fb.payloadOffsets.copyOf(fb.payloadCount)
+            lengthsArr[outIdx] = if (fb.payloadCount == fb.payloadLengths.size) fb.payloadLengths else fb.payloadLengths.copyOf(fb.payloadCount)
+            totals[outIdx] = fb.totalPayloadBytes
+            outIdx++
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        return ApngStream(
+            sourceBytes = bytes,
+            canvasWidth = canvasWidth,
+            canvasHeight = canvasHeight,
+            numPlays = numPlays,
+            ihdrTemplate = ihdrTemplate,
+            sharedBlock = sharedBlock,
+            frameMetas = metas as Array<ApngFrameMeta>,
+            payloadCounts = counts,
+            payloadOffsets = offsetsArr as Array<IntArray>,
+            payloadLengths = lengthsArr as Array<IntArray>,
+            totalPayloadBytes = totals,
+        )
+    }
+
+    /**
+     * Parses APNG frame chunk offsets directly from [file] using positional [FileChannel] reads,
+     * retaining zero compressed image bytes in heap.
+     *
+     * Returns `null` when [file] is missing or not a valid multi-frame APNG (closing all file
+     * descriptors before returning). Callers own and must [ApngFileStream.close] a non-null result.
+     */
+    fun parseStream(
+        file: File,
+        maxFrames: Int = 120,
+    ): ApngFileStream? {
+        if (!file.exists() || !file.isFile) return null
+        val fileLen = file.length()
+        if (fileLen < 33L) return null
+
+        val raf = try {
+            RandomAccessFile(file, "r")
+        } catch (_: Throwable) {
+            return null
+        }
+        val channel = raf.channel
+        var transferred = false
+        try {
+            val sigBuf = ByteArray(8)
+            if (!readFullyAt(channel, 0L, sigBuf, 0, 8) || !ImageContainerInspector.isPngHeader(sigBuf, 8)) {
+                return null
+            }
+
+            var hasIhdr = false
+            val ihdrTemplate = ByteArray(13)
+            var canvasWidth = 0
+            var canvasHeight = 0
+            var numFramesDeclared = 0
+            var numPlays = 0
+            var sharedSlices: ArrayList<FileChunkSlice>? = null
+            var sharedBytesTotal = 0L
+            val frameBuilders = ArrayList<MutableFileFrameBuilder>(16)
+            var currentFrame: MutableFileFrameBuilder? = null
+            var sawIdat = false
+            var stoppedByLimit = false
+            val headerBuf = ByteArray(8)
+            val metaScratch = ByteArray(26)
+
+            var pos = 8L
+            while (pos + 12L <= fileLen) {
+                if (!readFullyAt(channel, pos, headerBuf, 0, 8)) break
+                val lenLong = ImageContainerInspector.readUInt32BE(headerBuf, 0)
+                if (lenLong < 0L || lenLong > Int.MAX_VALUE) break
+                val len = lenLong.toInt()
+                val dataStart = pos + 8L
+                val chunkEnd = dataStart + lenLong + 4L
+                if (chunkEnd > fileLen) break
+                val tag = readInt32BE(headerBuf, 4)
+
+                when (tag) {
+                    TAG_IHDR -> {
+                        if (len == 13 && readFullyAt(channel, dataStart, ihdrTemplate, 0, 13)) {
+                            hasIhdr = true
+                            canvasWidth = readInt32BE(ihdrTemplate, 0)
+                            canvasHeight = readInt32BE(ihdrTemplate, 4)
+                        } else {
+                            return null
+                        }
+                    }
+                    TAG_ACTL -> {
+                        if (len >= 8 && readFullyAt(channel, dataStart, metaScratch, 0, 8)) {
+                            numFramesDeclared = ImageContainerInspector.readUInt32BE(metaScratch, 0).toInt()
+                            numPlays = ImageContainerInspector.readUInt32BE(metaScratch, 4).toInt()
+                        }
+                    }
+                    TAG_FCTL -> {
+                        if (len >= 26 && readFullyAt(channel, dataStart, metaScratch, 0, 26)) {
+                            val fw = readInt32BE(metaScratch, 4)
+                            val fh = readInt32BE(metaScratch, 8)
+                            val fx = readInt32BE(metaScratch, 12)
+                            val fy = readInt32BE(metaScratch, 16)
+                            if (!hasIhdr ||
+                                canvasWidth <= 0 ||
+                                canvasHeight <= 0 ||
+                                fw <= 0 ||
+                                fh <= 0 ||
+                                fx < 0 ||
+                                fy < 0 ||
+                                fx.toLong() + fw.toLong() > canvasWidth.toLong() ||
+                                fy.toLong() + fh.toLong() > canvasHeight.toLong()
+                            ) {
+                                return null
+                            }
+                            if (frameBuilders.size >= maxFrames) {
+                                stoppedByLimit = true
+                                break
+                            }
+                            val delayNum = readUInt16BE(metaScratch, 20)
+                            val delayDenRaw = readUInt16BE(metaScratch, 22)
+                            val delayDen = if (delayDenRaw == 0) 100 else delayDenRaw
+                            val rawMs = ((delayNum.toDouble() * 1000.0) / delayDen.toDouble()).roundToLong()
+                            val delayMs = if (rawMs < 20L) 100L else rawMs
+                            val disposeOp = ApngDisposeOp.fromCode(metaScratch[24].toInt() and 0xFF)
+                            val blendOp = ApngBlendOp.fromCode(metaScratch[25].toInt() and 0xFF)
+
+                            val builder = MutableFileFrameBuilder(
+                                width = fw,
+                                height = fh,
+                                xOffset = fx,
+                                yOffset = fy,
+                                delayMs = delayMs,
+                                disposeOp = disposeOp,
+                                blendOp = blendOp,
+                            )
+                            frameBuilders.add(builder)
+                            currentFrame = builder
+                        }
+                    }
+                    TAG_IDAT -> {
+                        sawIdat = true
+                        val active = currentFrame
+                        if (active != null && frameBuilders.size == 1) {
+                            active.addPayloadSlice(dataStart, len)
+                        }
+                    }
+                    TAG_FDAT -> {
+                        val active = currentFrame
+                        if (active != null && len > 4) {
+                            active.addPayloadSlice(dataStart + 4L, len - 4)
+                        }
+                    }
+                    TAG_IEND -> break
+                    else -> {
+                        if (!sawIdat && isSharedAncillaryTag(tag)) {
+                            // Guard against malformed huge ancillary chunks.
+                            if (sharedBytesTotal + lenLong + 12L <= MAX_SHARED_ANCILLARY_BYTES) {
+                                val list = sharedSlices ?: ArrayList<FileChunkSlice>(4).also { sharedSlices = it }
+                                list.add(FileChunkSlice(typeTag = tag, dataOffset = dataStart, dataLength = len))
+                                sharedBytesTotal += lenLong + 12L
+                            }
+                        }
+                    }
+                }
+                if (stoppedByLimit) break
+                pos = chunkEnd
+            }
+
+            if (!hasIhdr || numFramesDeclared <= 1 || frameBuilders.size <= 1) return null
+            if (canvasWidth <= 0 || canvasHeight <= 0) return null
+
+            var validCount = 0
+            for (i in frameBuilders.indices) {
+                if (frameBuilders[i].payloadCount > 0) validCount++
+            }
+            if (validCount <= 1) return null
+
+            val crc = CRC32()
+            val sharedBlock = buildSharedChunksBlockFromChannel(channel, sharedSlices, crc) ?: return null
+
+            val metas = arrayOfNulls<ApngFrameMeta>(validCount)
+            val counts = IntArray(validCount)
+            val offsetsArr = arrayOfNulls<LongArray>(validCount)
+            val lengthsArr = arrayOfNulls<IntArray>(validCount)
+            val totals = IntArray(validCount)
+            var outIdx = 0
+            for (i in frameBuilders.indices) {
+                val fb = frameBuilders[i]
+                if (fb.payloadCount == 0) continue
+                metas[outIdx] = ApngFrameMeta(
                     width = fb.width,
                     height = fb.height,
                     xOffset = fb.xOffset,
@@ -269,15 +716,125 @@ object ApngCodec {
                     delayMs = fb.delayMs,
                     disposeOp = fb.disposeOp,
                     blendOp = fb.blendOp,
+                )
+                counts[outIdx] = fb.payloadCount
+                offsetsArr[outIdx] = if (fb.payloadCount == fb.payloadOffsets.size) fb.payloadOffsets else fb.payloadOffsets.copyOf(fb.payloadCount)
+                lengthsArr[outIdx] = if (fb.payloadCount == fb.payloadLengths.size) fb.payloadLengths else fb.payloadLengths.copyOf(fb.payloadCount)
+                totals[outIdx] = fb.totalPayloadBytes
+                outIdx++
+            }
+
+            @Suppress("UNCHECKED_CAST")
+            val stream = ApngFileStream(
+                raf = raf,
+                channel = channel,
+                canvasWidth = canvasWidth,
+                canvasHeight = canvasHeight,
+                numPlays = numPlays,
+                ihdrTemplate = ihdrTemplate,
+                sharedBlock = sharedBlock,
+                frameMetas = metas as Array<ApngFrameMeta>,
+                payloadCounts = counts,
+                payloadOffsets = offsetsArr as Array<LongArray>,
+                payloadLengths = lengthsArr as Array<IntArray>,
+                totalPayloadBytes = totals,
+            )
+            transferred = true
+            return stream
+        } finally {
+            if (!transferred) {
+                runCatching { channel.close() }
+                runCatching { raf.close() }
+            }
+        }
+    }
+
+    /**
+     * Streams every frame of a valid multi-frame APNG [file] through [onFrame] using a single
+     * reusable PNG scratch buffer and zero retained compressed file bytes in heap.
+     */
+    inline fun forEachFrame(
+        file: File,
+        maxFrames: Int = 120,
+        onHeader: (canvasWidth: Int, canvasHeight: Int, numPlays: Int, frameCount: Int) -> Unit = { _, _, _, _ -> },
+        onFrame: (index: Int, meta: ApngFrameMeta, pngBytes: ByteArray, pngLength: Int) -> Unit,
+    ): Boolean {
+        val stream = parseStream(file, maxFrames = maxFrames) ?: return false
+        return stream.use { s ->
+            onHeader(s.canvasWidth, s.canvasHeight, s.numPlays, s.frameCount)
+            val crc = CRC32()
+            var scratch = ByteArray(s.maxFramePngBytes)
+            val ihdrScratch = s.copyIhdrTemplate()
+            for (i in 0 until s.frameCount) {
+                val needed = s.framePngSize(i)
+                if (scratch.size < needed) {
+                    scratch = ByteArray(needed)
+                }
+                val written = s.writeFramePng(index = i, dst = scratch, crc = crc, ihdrScratch = ihdrScratch)
+                onFrame(i, s.frameMeta(i), scratch, written)
+            }
+            true
+        }
+    }
+
+    /**
+     * Streams every frame of a valid multi-frame APNG through [onFrame] using a single reusable
+     * PNG scratch buffer (`pngBytes[0 until pngLength]`).
+     *
+     * Note: [pngBytes] is reused across invocations of [onFrame]; callers must consume/decode it
+     * within the callback (or copy `pngBytes.copyOf(pngLength)` if retaining it).
+     *
+     * Returns `true` if [bytes] was a valid multi-frame APNG, `false` otherwise.
+     */
+    inline fun forEachFrame(
+        bytes: ByteArray,
+        maxFrames: Int = 120,
+        onHeader: (canvasWidth: Int, canvasHeight: Int, numPlays: Int, frameCount: Int) -> Unit = { _, _, _, _ -> },
+        onFrame: (index: Int, meta: ApngFrameMeta, pngBytes: ByteArray, pngLength: Int) -> Unit,
+    ): Boolean {
+        val stream = parseStream(bytes, maxFrames = maxFrames) ?: return false
+        onHeader(stream.canvasWidth, stream.canvasHeight, stream.numPlays, stream.frameCount)
+        val crc = CRC32()
+        var scratch = ByteArray(stream.maxFramePngBytes)
+        val ihdrScratch = stream.copyIhdrTemplate()
+        for (i in 0 until stream.frameCount) {
+            val needed = stream.framePngSize(i)
+            if (scratch.size < needed) {
+                scratch = ByteArray(needed)
+            }
+            val written = stream.writeFramePng(index = i, dst = scratch, crc = crc, ihdrScratch = ihdrScratch)
+            onFrame(i, stream.frameMeta(i), scratch, written)
+        }
+        return true
+    }
+
+    fun extractFrames(
+        bytes: ByteArray,
+        maxFrames: Int = 120,
+    ): ApngSequence? {
+        val stream = parseStream(bytes, maxFrames = maxFrames) ?: return null
+        val crc = CRC32()
+        val completedFrames = ArrayList<ApngFrame>(stream.frameCount)
+        for (i in 0 until stream.frameCount) {
+            val meta = stream.frameMeta(i)
+            val pngBytes = stream.extractFramePng(i, crc)
+            completedFrames.add(
+                ApngFrame(
+                    width = meta.width,
+                    height = meta.height,
+                    xOffset = meta.xOffset,
+                    yOffset = meta.yOffset,
+                    delayMs = meta.delayMs,
+                    disposeOp = meta.disposeOp,
+                    blendOp = meta.blendOp,
                     pngBytes = pngBytes,
                 ),
             )
         }
-        if (completedFrames.size <= 1) return null
         return ApngSequence(
-            canvasWidth = canvasWidth,
-            canvasHeight = canvasHeight,
-            numPlays = numPlays,
+            canvasWidth = stream.canvasWidth,
+            canvasHeight = stream.canvasHeight,
+            numPlays = stream.numPlays,
             frames = completedFrames,
         )
     }
@@ -313,41 +870,39 @@ object ApngCodec {
         return out
     }
 
-    private fun buildStandalonePng(
+    internal fun writeStandalonePngInto(
         src: ByteArray,
+        dst: ByteArray,
         frameIhdr: ByteArray,
         sharedBlock: ByteArray,
-        frame: MutableFrameBuilder,
+        width: Int,
+        height: Int,
+        payloadCount: Int,
+        payloadOffsets: IntArray,
+        payloadLengths: IntArray,
         crc: CRC32,
-    ): ByteArray {
-        val totalSize = PNG_SIGNATURE.size +
-            (12 + 13) +
-            sharedBlock.size +
-            (frame.payloadCount * 12 + frame.totalPayloadBytes) +
-            IEND_CHUNK.size
-        val out = ByteArray(totalSize)
+    ): Int {
         var cursor = 0
 
-        System.arraycopy(PNG_SIGNATURE, 0, out, cursor, PNG_SIGNATURE.size)
+        System.arraycopy(PNG_SIGNATURE, 0, dst, cursor, PNG_SIGNATURE.size)
         cursor += PNG_SIGNATURE.size
 
-        writeInt32BE(frameIhdr, 0, frame.width)
-        writeInt32BE(frameIhdr, 4, frame.height)
-        cursor = writePngChunk(out, cursor, IHDR_TYPE_BYTES, frameIhdr, 0, 13, crc)
+        writeInt32BE(frameIhdr, 0, width)
+        writeInt32BE(frameIhdr, 4, height)
+        cursor = writePngChunk(dst, cursor, IHDR_TYPE_BYTES, frameIhdr, 0, 13, crc)
 
         if (sharedBlock.isNotEmpty()) {
-            System.arraycopy(sharedBlock, 0, out, cursor, sharedBlock.size)
+            System.arraycopy(sharedBlock, 0, dst, cursor, sharedBlock.size)
             cursor += sharedBlock.size
         }
 
-        val offsets = frame.payloadOffsets
-        val lengths = frame.payloadLengths
-        for (i in 0 until frame.payloadCount) {
-            cursor = writePngChunk(out, cursor, IDAT_TYPE_BYTES, src, offsets[i], lengths[i], crc)
+        for (i in 0 until payloadCount) {
+            cursor = writePngChunk(dst, cursor, IDAT_TYPE_BYTES, src, payloadOffsets[i], payloadLengths[i], crc)
         }
 
-        System.arraycopy(IEND_CHUNK, 0, out, cursor, IEND_CHUNK.size)
-        return out
+        System.arraycopy(IEND_CHUNK, 0, dst, cursor, IEND_CHUNK.size)
+        cursor += IEND_CHUNK.size
+        return cursor
     }
 
     private fun writePngChunk(
@@ -372,6 +927,103 @@ object ApngCodec {
         writeInt32BE(dst, offset + 8 + dataLength, crc.value.toInt())
         return offset + 12 + dataLength
     }
+
+    internal fun writeStandalonePngFromChannelInto(
+        channel: FileChannel,
+        dst: ByteArray,
+        frameIhdr: ByteArray,
+        sharedBlock: ByteArray,
+        width: Int,
+        height: Int,
+        payloadCount: Int,
+        payloadOffsets: LongArray,
+        payloadLengths: IntArray,
+        crc: CRC32,
+    ): Int {
+        var cursor = 0
+
+        System.arraycopy(PNG_SIGNATURE, 0, dst, cursor, PNG_SIGNATURE.size)
+        cursor += PNG_SIGNATURE.size
+
+        writeInt32BE(frameIhdr, 0, width)
+        writeInt32BE(frameIhdr, 4, height)
+        cursor = writePngChunk(dst, cursor, IHDR_TYPE_BYTES, frameIhdr, 0, 13, crc)
+
+        if (sharedBlock.isNotEmpty()) {
+            System.arraycopy(sharedBlock, 0, dst, cursor, sharedBlock.size)
+            cursor += sharedBlock.size
+        }
+
+        for (i in 0 until payloadCount) {
+            val len = payloadLengths[i]
+            writeInt32BE(dst, cursor, len)
+            System.arraycopy(IDAT_TYPE_BYTES, 0, dst, cursor + 4, 4)
+            if (len > 0) {
+                if (!readFullyAt(channel, payloadOffsets[i], dst, cursor + 8, len)) {
+                    throw IOException("Unexpected EOF while reading APNG frame payload")
+                }
+            }
+            crc.reset()
+            crc.update(IDAT_TYPE_BYTES, 0, 4)
+            if (len > 0) {
+                crc.update(dst, cursor + 8, len)
+            }
+            writeInt32BE(dst, cursor + 8 + len, crc.value.toInt())
+            cursor += 12 + len
+        }
+
+        System.arraycopy(IEND_CHUNK, 0, dst, cursor, IEND_CHUNK.size)
+        cursor += IEND_CHUNK.size
+        return cursor
+    }
+
+    private fun buildSharedChunksBlockFromChannel(
+        channel: FileChannel,
+        sharedSlices: List<FileChunkSlice>?,
+        crc: CRC32,
+    ): ByteArray? {
+        if (sharedSlices.isNullOrEmpty()) return EMPTY_BYTES
+        var totalSize = 0
+        for (i in sharedSlices.indices) {
+            totalSize += 12 + sharedSlices[i].dataLength
+        }
+        val out = ByteArray(totalSize)
+        var cursor = 0
+        for (i in sharedSlices.indices) {
+            val slice = sharedSlices[i]
+            val len = slice.dataLength
+            writeInt32BE(out, cursor, len)
+            writeInt32BE(out, cursor + 4, slice.typeTag)
+            if (len > 0 && !readFullyAt(channel, slice.dataOffset, out, cursor + 8, len)) {
+                return null
+            }
+            crc.reset()
+            crc.update(out, cursor + 4, 4 + len)
+            writeInt32BE(out, cursor + 8 + len, crc.value.toInt())
+            cursor += 12 + len
+        }
+        return out
+    }
+
+    private fun readFullyAt(
+        channel: FileChannel,
+        position: Long,
+        dst: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Boolean {
+        if (length <= 0) return true
+        val buf = ByteBuffer.wrap(dst, offset, length)
+        var pos = position
+        while (buf.hasRemaining()) {
+            val read = channel.read(buf, pos)
+            if (read < 0) return false
+            pos += read.toLong()
+        }
+        return true
+    }
+
+    private const val MAX_SHARED_ANCILLARY_BYTES = 4L * 1024L * 1024L
 
     private val EMPTY_BYTES = ByteArray(0)
 

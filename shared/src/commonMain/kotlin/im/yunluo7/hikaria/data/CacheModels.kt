@@ -5,17 +5,19 @@ package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
 import im.yunluo7.hikaria.model.MessageFile
+import im.yunluo7.hikaria.protocol.BoundedLruCache
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
-import java.io.ByteArrayOutputStream
+import im.yunluo7.hikaria.protocol.estimateStringBytes
+import okhttp3.ResponseBody
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.URI
+import java.nio.charset.Charset
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 
 class BoundedReadLimitException(message: String) : IllegalStateException(message)
 
@@ -25,29 +27,190 @@ private val SHA256_THREAD_LOCAL: ThreadLocal<MessageDigest> = ThreadLocal.withIn
 
 private const val SHARED_HEX_CHARS = "0123456789abcdef"
 
-private class DirectByteArrayOutputStream(initialSize: Int) : ByteArrayOutputStream(initialSize) {
-    fun toByteArrayNoCopyIfExact(): ByteArray =
-        if (count == buf.size) buf else buf.copyOf(count)
-}
+private const val BOUNDED_READ_CHUNK_SIZE = 64 * 1024
 
+/**
+ * Reads all bytes from [input] up to [maxBytes], throwing [BoundedReadLimitException] if exceeded.
+ *
+ * - When [expectedBytes] is within `1..maxBytes`, allocates an exact-sized target buffer for 1×
+ *   peak heap usage (seamlessly falling back to chunked accumulation if the stream exceeds the hint).
+ * - Otherwise accumulates fixed 64 KB chunks and copies once into an exact-sized output array,
+ *   avoiding `ByteArrayOutputStream`'s 2× doubling humongous allocations on large payloads.
+ */
+@JvmOverloads
 fun readBoundedBytesOrThrow(
     input: InputStream,
     maxBytes: Long,
     tooLargeMessage: String,
+    expectedBytes: Long = -1L,
 ): ByteArray {
-    val initialCap = minOf(maxBytes.coerceAtLeast(0L), 8192L).toInt().coerceAtLeast(256)
-    val out = DirectByteArrayOutputStream(initialCap)
-    val buffer = ByteArray(16 * 1024)
-    var total = 0L
+    val safeMax = maxBytes.coerceAtLeast(0L)
+    if (safeMax == 0L) {
+        val probe = ByteArray(1)
+        val read = input.read(probe)
+        if (read > 0) throw BoundedReadLimitException(tooLargeMessage)
+        return ByteArray(0)
+    }
+
+    // Fast 1× path when exact stream size is known and within safeMax.
+    if (expectedBytes in 1L..minOf(safeMax, Int.MAX_VALUE.toLong())) {
+        val hintSize = expectedBytes.toInt()
+        val exactBuf = ByteArray(hintSize)
+        var filled = 0
+        while (filled < hintSize) {
+            val read = input.read(exactBuf, filled, hintSize - filled)
+            if (read < 0) {
+                return if (filled == hintSize) exactBuf else exactBuf.copyOf(filled)
+            }
+            if (read == 0) continue
+            filled += read
+        }
+        // Check whether stream actually ended at expectedBytes.
+        val extraProbe = ByteArray(minOf(BOUNDED_READ_CHUNK_SIZE.toLong(), safeMax - filled + 1L).toInt().coerceAtLeast(1))
+        val extraRead = input.read(extraProbe)
+        if (extraRead < 0) return exactBuf
+        var total = filled.toLong() + extraRead.toLong()
+        if (total > safeMax) throw BoundedReadLimitException(tooLargeMessage)
+        val chunks = ArrayList<ByteArray>(4)
+        chunks.add(exactBuf)
+        var currentChunk = extraProbe
+        var currentChunkFilled = extraRead
+        if (currentChunkFilled == currentChunk.size) {
+            chunks.add(currentChunk)
+            currentChunk = ByteArray(BOUNDED_READ_CHUNK_SIZE)
+            currentChunkFilled = 0
+        }
+        return finishChunkedBoundedRead(input, safeMax, tooLargeMessage, chunks, currentChunk, currentChunkFilled, total)
+    }
+
+    val firstChunkSize = minOf(safeMax, BOUNDED_READ_CHUNK_SIZE.toLong()).toInt().coerceAtLeast(256)
+    val chunks = ArrayList<ByteArray>(4)
+    val currentChunk = ByteArray(firstChunkSize)
+    return finishChunkedBoundedRead(input, safeMax, tooLargeMessage, chunks, currentChunk, 0, 0L)
+}
+
+private fun finishChunkedBoundedRead(
+    input: InputStream,
+    maxBytes: Long,
+    tooLargeMessage: String,
+    chunks: ArrayList<ByteArray>,
+    initialChunk: ByteArray,
+    initialFilled: Int,
+    initialTotal: Long,
+): ByteArray {
+    var currentChunk = initialChunk
+    var currentFilled = initialFilled
+    var total = initialTotal
+
     while (true) {
-        val read = input.read(buffer)
+        val space = currentChunk.size - currentFilled
+        val read = input.read(currentChunk, currentFilled, space)
         if (read < 0) break
         if (read == 0) continue
         total += read
         if (total > maxBytes) throw BoundedReadLimitException(tooLargeMessage)
-        out.write(buffer, 0, read)
+        currentFilled += read
+        if (currentFilled == currentChunk.size) {
+            chunks.add(currentChunk)
+            val remainingAllowed = maxBytes - total
+            val nextSize = if (remainingAllowed <= 0L) {
+                1 // Probe 1 extra byte to detect overflow without over-allocating.
+            } else {
+                minOf(remainingAllowed, BOUNDED_READ_CHUNK_SIZE.toLong()).toInt().coerceAtLeast(1)
+            }
+            currentChunk = ByteArray(nextSize)
+            currentFilled = 0
+        }
     }
-    return out.toByteArrayNoCopyIfExact()
+
+    if (total == 0L) return ByteArray(0)
+    if (chunks.isEmpty()) {
+        return if (currentFilled == currentChunk.size) currentChunk else currentChunk.copyOf(currentFilled)
+    }
+    if (chunks.size == 1 && currentFilled == 0) {
+        return chunks[0]
+    }
+    val out = ByteArray(total.toInt())
+    var offset = 0
+    for (i in chunks.indices) {
+        val block = chunks[i]
+        System.arraycopy(block, 0, out, offset, block.size)
+        offset += block.size
+        chunks[i] = EMPTY_BYTE_ARRAY
+    }
+    if (currentFilled > 0) {
+        System.arraycopy(currentChunk, 0, out, offset, currentFilled)
+    }
+    return out
+}
+
+private val EMPTY_BYTE_ARRAY = ByteArray(0)
+
+/**
+ * Reads an OkHttp [ResponseBody] as text with a strict [maxBytes] cap, throwing
+ * [BoundedReadLimitException] if either the declared `Content-Length` or streamed bytes exceed
+ * [maxBytes]. Respects BOMs and the response `Content-Type` charset identically to
+ * `ResponseBody.string()`.
+ */
+@JvmOverloads
+fun readBoundedStringOrThrow(
+    body: ResponseBody?,
+    maxBytes: Long,
+    tooLargeMessage: String = "响应体超过大小限制",
+    defaultCharset: Charset = Charsets.UTF_8,
+): String {
+    if (body == null) return ""
+    val safeMax = maxBytes.coerceAtLeast(0L)
+    val declaredLen = body.contentLength()
+    if (declaredLen > safeMax) {
+        runCatching { body.close() }
+        throw BoundedReadLimitException(tooLargeMessage)
+    }
+    val bytes = body.byteStream().use { stream ->
+        readBoundedBytesOrThrow(
+            input = stream,
+            maxBytes = safeMax,
+            tooLargeMessage = tooLargeMessage,
+            expectedBytes = declaredLen,
+        )
+    }
+    if (bytes.isEmpty()) return ""
+    val fallbackCharset = body.contentType()?.charset(defaultCharset) ?: defaultCharset
+    return decodeStringRespectingBom(bytes, fallbackCharset)
+}
+
+private fun decodeStringRespectingBom(bytes: ByteArray, fallbackCharset: Charset): String {
+    val len = bytes.size
+    if (len >= 3 &&
+        bytes[0] == 0xEF.toByte() &&
+        bytes[1] == 0xBB.toByte() &&
+        bytes[2] == 0xBF.toByte()
+    ) {
+        return String(bytes, 3, len - 3, Charsets.UTF_8)
+    }
+    if (len >= 4) {
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val b2 = bytes[2].toInt() and 0xFF
+        val b3 = bytes[3].toInt() and 0xFF
+        if (b0 == 0x00 && b1 == 0x00 && b2 == 0xFE && b3 == 0xFF) {
+            return String(bytes, 4, len - 4, Charsets.UTF_32BE)
+        }
+        if (b0 == 0xFF && b1 == 0xFE && b2 == 0x00 && b3 == 0x00) {
+            return String(bytes, 4, len - 4, Charsets.UTF_32LE)
+        }
+    }
+    if (len >= 2) {
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        if (b0 == 0xFE && b1 == 0xFF) {
+            return String(bytes, 2, len - 2, Charsets.UTF_16BE)
+        }
+        if (b0 == 0xFF && b1 == 0xFE) {
+            return String(bytes, 2, len - 2, Charsets.UTF_16LE)
+        }
+    }
+    return String(bytes, fallbackCharset)
 }
 
 fun copyBoundedStreamToFile(
@@ -290,25 +453,17 @@ object MediaCacheKey {
     fun strictUrlIdentity(rawUrl: String): String {
         val url = rawUrl.trim()
         if (url.isEmpty()) return ""
-        strictUrlIdentityCache[url]?.let { return it }
-        val computed = computeStrictUrlIdentity(url)
-        if (strictUrlIdentityCache.size >= MAX_URL_IDENTITY_CACHE) {
-            strictUrlIdentityCache.clear()
+        return strictUrlIdentityCache.getOrPut(url) {
+            computeStrictUrlIdentity(url)
         }
-        strictUrlIdentityCache[url] = computed
-        return computed
     }
 
     fun stableUrlIdentity(rawUrl: String): String {
         val url = rawUrl.trim()
         if (url.isEmpty()) return ""
-        urlIdentityCache[url]?.let { return it }
-        val computed = computeStableUrlIdentity(url)
-        if (urlIdentityCache.size >= MAX_URL_IDENTITY_CACHE) {
-            urlIdentityCache.clear()
+        return urlIdentityCache.getOrPut(url) {
+            computeStableUrlIdentity(url)
         }
-        urlIdentityCache[url] = computed
-        return computed
     }
 
     private fun computeStrictUrlIdentity(url: String): String {
@@ -579,9 +734,23 @@ object MediaCacheKey {
         }
     }
 
-    private const val MAX_URL_IDENTITY_CACHE = 2048
-    private val urlIdentityCache = ConcurrentHashMap<String, String>(256)
-    private val strictUrlIdentityCache = ConcurrentHashMap<String, String>(256)
+    private const val MAX_URL_IDENTITY_CACHE = 1024
+    private const val MAX_URL_IDENTITY_CACHE_BYTES = 512L * 1024L
+    private val urlIdentityCache = BoundedLruCache<String, String>(
+        maxEntries = MAX_URL_IDENTITY_CACHE,
+        maxWeightBytes = MAX_URL_IDENTITY_CACHE_BYTES,
+        weightOf = { k, v -> 64L + estimateStringBytes(k) + estimateStringBytes(v) },
+    )
+    private val strictUrlIdentityCache = BoundedLruCache<String, String>(
+        maxEntries = MAX_URL_IDENTITY_CACHE,
+        maxWeightBytes = MAX_URL_IDENTITY_CACHE_BYTES,
+        weightOf = { k, v -> 64L + estimateStringBytes(k) + estimateStringBytes(v) },
+    )
+
+    internal fun trimCaches(aggressive: Boolean) {
+        urlIdentityCache.trim(aggressive)
+        strictUrlIdentityCache.trim(aggressive)
+    }
 
     fun forAvatar(entityId: Long, url: String): String =
         "avatar:$entityId:${sha256Short(url)}"

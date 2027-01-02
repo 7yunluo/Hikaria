@@ -180,43 +180,47 @@ object RoomListSearchEngine {
     ): RoomListSearchResults {
         val fullToken = PreparedToken.from(query)
         if (fullToken.normalized.isEmpty()) return RoomListSearchResults.EMPTY
+        if (rooms.isEmpty() && contacts.isEmpty()) return RoomListSearchResults.EMPTY
 
         val splitTokens = extractExtraTokens(fullToken.normalized)
 
-        val roomsById = LinkedHashMap<Long, Room>(rooms.size)
-        for (i in rooms.indices) {
-            val room = rooms[i]
-            if (room.roomId != 0L) {
-                roomsById[room.roomId] = room
+        val roomsById = if (rooms.isNotEmpty()) {
+            LinkedHashMap<Long, Room>(rooms.size).also { map ->
+                for (i in rooms.indices) {
+                    val room = rooms[i]
+                    if (room.roomId != 0L) {
+                        map[room.roomId] = room
+                    }
+                }
             }
+        } else {
+            emptyMap()
         }
-        val contactsById = LinkedHashMap<Long, ContactItem>(contacts.size)
-        for (i in contacts.indices) {
-            val contact = contacts[i]
-            if (contact.id != 0L) {
-                contactsById[contact.id] = contact
+        val contactsById = if (contacts.isNotEmpty()) {
+            LinkedHashMap<Long, ContactItem>(contacts.size).also { map ->
+                for (i in contacts.indices) {
+                    val contact = contacts[i]
+                    if (contact.id != 0L) {
+                        map[contact.id] = contact
+                    }
+                }
             }
+        } else {
+            emptyMap()
         }
-
-        val allIds = LinkedHashSet<Long>(roomsById.size + contactsById.size)
-        for (id in roomsById.keys) allIds.add(id)
-        for (id in contactsById.keys) allIds.add(id)
-        if (allIds.isEmpty()) return RoomListSearchResults.EMPTY
+        if (roomsById.isEmpty() && contactsById.isEmpty()) return RoomListSearchResults.EMPTY
 
         val matchedContacts = ArrayList<ScoredEntry>()
         val matchedGroups = ArrayList<ScoredEntry>()
 
-        for (id in allIds) {
-            val room = roomsById[id]
-            val contact = contactsById[id]
+        fun evaluateCandidate(id: Long, room: Room?, contact: ContactItem?) {
             val isGroup = room?.isGroup ?: contact?.isGroup ?: (id < 0L)
-            val rawId = abs(id)
-            val rawIdStr = rawId.toString()
 
             val roomName = room?.roomName?.trim().orEmpty()
             val contactName = contact?.name?.trim().orEmpty()
             val remark = contact?.remark?.trim().orEmpty()
-            val originalAlias = if (contact != null) {
+            val contactSignature = contact?.signature
+            val originalAlias = if (contact != null && !contactSignature.isNullOrEmpty()) {
                 if (isGroup) {
                     BridgeJsonMapper.extractOriginalGroupNameFromContact(contact).trim()
                 } else {
@@ -225,9 +229,13 @@ object RoomListSearchEngine {
             } else {
                 ""
             }
-            val extraSignature = contact?.signature?.trim()
-                ?.takeUnless { it.startsWith(NICKNAME_PREFIX) || it.startsWith(GROUP_NAME_PREFIX) }
-                .orEmpty()
+            val extraSignature = if (!contactSignature.isNullOrEmpty()) {
+                contactSignature.trim()
+                    .takeUnless { it.startsWith(NICKNAME_PREFIX) || it.startsWith(GROUP_NAME_PREFIX) }
+                    .orEmpty()
+            } else {
+                ""
+            }
 
             val quality = evaluateMatchQuality(
                 fullToken = fullToken,
@@ -238,12 +246,13 @@ object RoomListSearchEngine {
                 n3 = contactName,
                 n4 = originalAlias,
                 n5 = extraSignature,
-            ) ?: continue
+            ) ?: return
 
+            val rawId = abs(id)
             val displayName = remark.ifBlank { roomName }
                 .ifBlank { contactName }
                 .ifBlank { originalAlias }
-                .ifBlank { rawIdStr }
+                .ifBlank { rawId.toString() }
 
             val memberCount = if (isGroup) {
                 contact?.memberCount?.takeIf { it > 0 } ?: room?.memberCount ?: 0
@@ -286,6 +295,15 @@ object RoomListSearchEngine {
             }
         }
 
+        for ((id, room) in roomsById) {
+            evaluateCandidate(id, room, contactsById[id])
+        }
+        for ((id, contact) in contactsById) {
+            if (!roomsById.containsKey(id)) {
+                evaluateCandidate(id, null, contact)
+            }
+        }
+
         if (matchedContacts.isEmpty() && matchedGroups.isEmpty()) {
             return RoomListSearchResults.EMPTY
         }
@@ -320,21 +338,6 @@ object RoomListSearchEngine {
     ): List<RoomMessageSearchGroup> {
         if (messages.isEmpty() && roomCountOverrides.isEmpty()) return emptyList()
 
-        val roomsById = LinkedHashMap<Long, Room>(rooms.size)
-        for (i in rooms.indices) {
-            val room = rooms[i]
-            if (room.roomId != 0L) {
-                roomsById[room.roomId] = room
-            }
-        }
-        val contactsById = LinkedHashMap<Long, ContactItem>(contacts.size)
-        for (i in contacts.indices) {
-            val contact = contacts[i]
-            if (contact.id != 0L) {
-                contactsById[contact.id] = contact
-            }
-        }
-
         val groupedMessages = LinkedHashMap<Long, ArrayList<Message>>()
         val seenMessageIds = HashSet<Pair<Long, String>>(messages.size)
         for (i in messages.indices) {
@@ -349,6 +352,23 @@ object RoomListSearchEngine {
         val allRoomIds = LinkedHashSet<Long>(groupedMessages.size + roomCountOverrides.size)
         for (id in groupedMessages.keys) allRoomIds.add(id)
         for (id in roomCountOverrides.keys) allRoomIds.add(id)
+        if (allRoomIds.isEmpty()) return emptyList()
+
+        // Index only rooms/contacts actually referenced by matched message groups.
+        val roomsById = HashMap<Long, Room>(allRoomIds.size * 2)
+        for (i in rooms.indices) {
+            val room = rooms[i]
+            if (room.roomId != 0L && room.roomId in allRoomIds) {
+                roomsById[room.roomId] = room
+            }
+        }
+        val contactsById = HashMap<Long, ContactItem>(allRoomIds.size * 2)
+        for (i in contacts.indices) {
+            val contact = contacts[i]
+            if (contact.id != 0L && contact.id in allRoomIds) {
+                contactsById[contact.id] = contact
+            }
+        }
 
         val groups = ArrayList<RoomMessageSearchGroup>(allRoomIds.size)
         for (roomId in allRoomIds) {

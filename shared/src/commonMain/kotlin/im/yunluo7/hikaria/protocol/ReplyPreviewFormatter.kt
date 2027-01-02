@@ -34,11 +34,25 @@ data class ReplyDisplayInfo(
 
 object ReplyPreviewFormatter {
 
-    private val resolveCache = BoundedLruCache<ReplyPreview, ReplyDisplayInfo>(512)
+    private val resolveCache = BoundedLruCache<ReplyPreview, ReplyDisplayInfo>(
+        maxEntries = 256,
+        maxWeightBytes = 512L * 1024L,
+        weightOf = { k, v ->
+            160L + estimateStringBytes(k.content) + estimateStringBytes(k.code) +
+                estimateStringBytes(v.text) + k.files.size.toLong() * 192L
+        },
+    )
+
+    internal fun trimCaches(aggressive: Boolean) {
+        resolveCache.trim(aggressive)
+    }
 
     fun enrich(reply: ReplyPreview, originalMessage: Message?): ReplyPreview {
         if (originalMessage == null) return reply
-        if (originalMessage.deleted && !reply.deleted) {
+        if (originalMessage.deleted || reply.deleted) {
+            if (reply.deleted && reply.content.isEmpty() && reply.files.isEmpty() && reply.code == null) {
+                return reply
+            }
             return reply.copy(
                 deleted = true,
                 content = "",
@@ -46,12 +60,43 @@ object ReplyPreviewFormatter {
                 code = null,
             )
         }
+        val resolvedUsername = when {
+            reply.username.isBlank() -> originalMessage.username
+            reply.username == originalMessage.username -> originalMessage.username
+            else -> reply.username
+        }
+        val resolvedSenderId = reply.senderId ?: originalMessage.senderId.takeIf { it != 0L }
+        val resolvedContent = when {
+            reply.content.isBlank() -> originalMessage.content
+            reply.content == originalMessage.content -> originalMessage.content
+            else -> reply.content
+        }
+        val resolvedFiles = when {
+            reply.files.isEmpty() -> originalMessage.files
+            reply.files == originalMessage.files -> originalMessage.files
+            else -> reply.files
+        }
+        val replyCode = reply.code?.takeIf { it.isNotBlank() }
+        val origCode = originalMessage.code
+        val resolvedCode = when {
+            replyCode == null -> origCode
+            origCode != null && replyCode == origCode -> origCode
+            else -> replyCode
+        }
+        if (resolvedUsername === reply.username &&
+            resolvedSenderId == reply.senderId &&
+            resolvedContent === reply.content &&
+            resolvedFiles === reply.files &&
+            resolvedCode === reply.code
+        ) {
+            return reply
+        }
         return reply.copy(
-            username = reply.username.ifBlank { originalMessage.username },
-            senderId = reply.senderId ?: originalMessage.senderId.takeIf { it != 0L },
-            content = reply.content.ifBlank { originalMessage.content },
-            files = if (reply.files.isNotEmpty()) reply.files else originalMessage.files,
-            code = reply.code?.takeIf { it.isNotBlank() } ?: originalMessage.code,
+            username = resolvedUsername,
+            senderId = resolvedSenderId,
+            content = resolvedContent,
+            files = resolvedFiles,
+            code = resolvedCode,
         )
     }
 

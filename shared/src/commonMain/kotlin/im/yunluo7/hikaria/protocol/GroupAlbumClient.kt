@@ -3,9 +3,13 @@
 
 package im.yunluo7.hikaria.protocol
 
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupAlbum
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupAlbumPage
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupAlbumPhoto
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupAlbumPhotoPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -161,7 +165,11 @@ class GroupAlbumClient(
             .build()
         val body = runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
+                val respBody = readBoundedStringOrThrow(
+                    body = resp.body,
+                    maxBytes = MAX_ALBUM_RESPONSE_BYTES,
+                    tooLargeMessage = "群相册响应体过大",
+                )
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("HTTP ${resp.code} ${resp.message}".trim())
                 }
@@ -277,7 +285,11 @@ class GroupAlbumClient(
             .build()
         return runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
+                val respBody = readBoundedStringOrThrow(
+                    body = resp.body,
+                    maxBytes = MAX_ALBUM_RESPONSE_BYTES,
+                    tooLargeMessage = "群相册响应体过大",
+                )
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("HTTP ${resp.code} ${resp.message}".trim())
                 }
@@ -302,7 +314,11 @@ class GroupAlbumClient(
             .build()
         return runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
+                val respBody = readBoundedStringOrThrow(
+                    body = resp.body,
+                    maxBytes = MAX_ALBUM_RESPONSE_BYTES,
+                    tooLargeMessage = "群相册响应体过大",
+                )
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("HTTP ${resp.code} ${resp.message}".trim())
                 }
@@ -340,6 +356,7 @@ class GroupAlbumClient(
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Hikaria) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 QQ/9.0.0"
 
+        private const val MAX_ALBUM_RESPONSE_BYTES = 8L * 1024L * 1024L
         private val JSONP_REGEX = Regex("""^[A-Za-z0-9_$.]+\s*\(([\s\S]*)\)\s*;?\s*$""")
         private val FORM_URLENCODED_MEDIA_TYPE = "application/x-www-form-urlencoded; charset=UTF-8".toMediaType()
         private val DATE_TIME_FORMAT_LOCAL = ThreadLocal.withInitial { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US) }

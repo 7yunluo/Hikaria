@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.protocol
 
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupHonorBoard
 import im.yunluo7.hikaria.model.GroupHonorCategory
 import im.yunluo7.hikaria.model.GroupHonorMember
@@ -31,7 +32,11 @@ class GroupHonorClient(
             .build()
         val html = runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
+                val body = readBoundedStringOrThrow(
+                    body = resp.body,
+                    maxBytes = MAX_HONOR_HTML_BYTES,
+                    tooLargeMessage = "群荣誉页面响应体过大",
+                )
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("HTTP ${resp.code} ${resp.message}".trim())
                 }
@@ -42,6 +47,7 @@ class GroupHonorClient(
     }
 
     companion object {
+        private const val MAX_HONOR_HTML_BYTES = 8L * 1024L * 1024L
         private const val HONOR_LIST_URL = "https://qun.qq.com/interactive/honorlist"
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14; Hikaria) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36 QQ/9.0.0"

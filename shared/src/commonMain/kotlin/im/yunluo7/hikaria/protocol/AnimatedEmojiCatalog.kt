@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.protocol
 
 import androidx.compose.runtime.Immutable
+import java.util.Arrays
 
 @Immutable
 data class StandaloneUnicodeEmoji(
@@ -146,34 +147,92 @@ object AnimatedEmojiCatalog {
         CODEPOINTS_CSV.split(',').toHashSet()
     }
 
-    private val canonicalByNormalizedKey: Map<String, String> by lazy {
-        buildMap(allCodepoints.size) {
-            for (canon in allCodepoints) {
-                val normalized = canon
-                    .split('_')
-                    .asSequence()
-                    .filter { it != "fe0f" }
-                    .mapNotNull { part -> part.toIntOrNull(16)?.toString(16) }
-                    .joinToString("_")
-                if (normalized.isNotEmpty()) {
-                    put(normalized, canon)
+    /**
+     * Compact lazy lookup index splitting single-codepoint emojis into a sorted primitive
+     * [IntArray] + parallel canonical [Array] (binary search, zero boxed `Integer`s / `HashMap`
+     * nodes) and retaining a `HashMap` ONLY for multi-codepoint sequences (skin-tone / ZWJ).
+     */
+    private class CodepointIndex(
+        val singleCodepoints: IntArray,
+        val singleCanonicals: Array<String>,
+        val multiCanonicalByNormalizedKey: HashMap<String, String>,
+    )
+
+    private val codepointIndex: CodepointIndex by lazy {
+        val singleCps = ArrayList<Int>(480)
+        val singleCanons = ArrayList<String>(480)
+        val multiMap = HashMap<String, String>(256)
+        val csv = CODEPOINTS_CSV
+        var start = 0
+        val len = csv.length
+        while (start < len) {
+            var end = csv.indexOf(',', start)
+            if (end < 0) end = len
+            if (end > start) {
+                val canon = csv.substring(start, end)
+                val firstUnderscore = canon.indexOf('_')
+                if (firstUnderscore < 0) {
+                    val cp = canon.toIntOrNull(16)
+                    if (cp != null) {
+                        singleCps.add(cp)
+                        singleCanons.add(canon)
+                    }
+                } else {
+                    // Check for single-codepoint + "_fe0f" (e.g. "2764_fe0f") without allocating split lists.
+                    val secondUnderscore = canon.indexOf('_', firstUnderscore + 1)
+                    if (secondUnderscore < 0 && canon.regionMatches(firstUnderscore + 1, "fe0f", 0, 4) &&
+                        canon.length == firstUnderscore + 5
+                    ) {
+                        val cp = canon.substring(0, firstUnderscore).toIntOrNull(16)
+                        if (cp != null) {
+                            singleCps.add(cp)
+                            singleCanons.add(canon)
+                        }
+                    } else {
+                        val normalized = canon
+                            .split('_')
+                            .asSequence()
+                            .filter { it != "fe0f" }
+                            .mapNotNull { part -> part.toIntOrNull(16)?.toString(16) }
+                            .joinToString("_")
+                        if (normalized.isNotEmpty()) {
+                            if ('_' !in normalized) {
+                                val cp = normalized.toIntOrNull(16)
+                                if (cp != null) {
+                                    singleCps.add(cp)
+                                    singleCanons.add(canon)
+                                }
+                            } else {
+                                multiMap[normalized] = canon
+                            }
+                        }
+                    }
                 }
             }
+            start = end + 1
         }
+        // Sort single-codepoint entries by primitive Int codepoint for O(log N) Arrays.binarySearch.
+        val count = singleCps.size
+        val order = Array(count) { it }
+        order.sortWith(Comparator { a, b -> singleCps[a].compareTo(singleCps[b]) })
+        val sortedCps = IntArray(count)
+        val sortedCanons = Array(count) { "" }
+        for (i in 0 until count) {
+            val orig = order[i]
+            sortedCps[i] = singleCps[orig]
+            sortedCanons[i] = singleCanons[orig]
+        }
+        CodepointIndex(
+            singleCodepoints = sortedCps,
+            singleCanonicals = sortedCanons,
+            multiCanonicalByNormalizedKey = multiMap,
+        )
     }
 
-    // Fast O(1) Int-keyed map for single-codepoint animated emojis (avoids StringBuilder + hex formatting).
-    private val singleCodepointCanonical: HashMap<Int, String> by lazy {
-        val map = HashMap<Int, String>(allCodepoints.size)
-        for ((normKey, canon) in canonicalByNormalizedKey) {
-            if ('_' !in normKey) {
-                val cp = normKey.toIntOrNull(16)
-                if (cp != null) {
-                    map[cp] = canon
-                }
-            }
-        }
-        map
+    private fun lookupSingleCodepoint(cp: Int): String? {
+        val index = codepointIndex
+        val pos = Arrays.binarySearch(index.singleCodepoints, cp)
+        return if (pos >= 0) index.singleCanonicals[pos] else null
     }
 
     // Fast O(n) pre-filter: returns true only if `text` contains at least one UTF-16 code unit that
@@ -203,71 +262,75 @@ object AnimatedEmojiCatalog {
     // Enter-and-exit / vanish animations whose start and/or end frames are blank or nearly empty.
     // Values are visually verified representative resting poses in (0f, 1f).
     // Skin-tone variants (1f3fb..1f3ff) share identical timelines with their base codepoint.
-    private val restingProgressByBaseCodepoint: Map<String, Float> = mapOf(
-        "00a9_fe0f" to 0.50f, // ©️
-        "00ae_fe0f" to 0.50f, // ®️
-        "1f308" to 0.50f, // 🌈
-        "1f31f" to 0.50f, // 🌟
-        "1f32d" to 0.50f, // 🌭
-        "1f32f" to 0.40f, // 🌯
-        "1f331" to 0.60f, // 🌱
-        "1f341" to 0.50f, // 🍁
-        "1f345" to 0.70f, // 🍅
-        "1f355" to 0.30f, // 🍕
-        "1f366" to 0.50f, // 🍦
-        "1f36a" to 0.40f, // 🍪
-        "1f382" to 0.30f, // 🎂
-        "1f3b3" to 0.50f, // 🎳
-        "1f3ce_fe0f" to 0.40f, // 🏎️
-        "1f409" to 0.50f, // 🐉
-        "1f42c" to 0.50f, // 🐬
-        "1f45f" to 0.40f, // 👟
-        "1f485" to 0.40f, // 💅 (+ skin tones)
-        "1f4a3" to 0.25f, // 💣
-        "1f4a7" to 0.30f, // 💧
-        "1f4da" to 0.40f, // 📚
-        "1f573_fe0f" to 0.50f, // 🕳️
-        "1f5ef_fe0f" to 0.50f, // 🗯️
-        "1f64c" to 0.40f, // 🙌 (+ skin tones)
-        "1f6fc" to 0.25f, // 🛼
-        "1f988" to 0.70f, // 🦈
-        "1fa78" to 0.30f, // 🩸
-        "1fab1" to 0.50f, // 🪱
-        "1fab3" to 0.50f, // 🪳
-        "1fac6" to 0.40f, // 🫆
-        "1facd" to 0.60f, // 🫍
-        "1faf6" to 0.40f, // 🫶 (+ skin tones)
-        "203c_fe0f" to 0.50f, // ‼️
-        "2049_fe0f" to 0.50f, // ⁉️
-        "2122_fe0f" to 0.50f, // ™️
-        "26f8_fe0f" to 0.20f, // ⛸️
-        "2753" to 0.50f, // ❓
-        "2757" to 0.50f, // ❗
-        "2763_fe0f" to 0.50f, // ❣️
-    )
+    private val restingProgressByBaseCodepoint: Map<String, Float> by lazy {
+        mapOf(
+            "00a9_fe0f" to 0.50f, // ©️
+            "00ae_fe0f" to 0.50f, // ®️
+            "1f308" to 0.50f, // 🌈
+            "1f31f" to 0.50f, // 🌟
+            "1f32d" to 0.50f, // 🌭
+            "1f32f" to 0.40f, // 🌯
+            "1f331" to 0.60f, // 🌱
+            "1f341" to 0.50f, // 🍁
+            "1f345" to 0.70f, // 🍅
+            "1f355" to 0.30f, // 🍕
+            "1f366" to 0.50f, // 🍦
+            "1f36a" to 0.40f, // 🍪
+            "1f382" to 0.30f, // 🎂
+            "1f3b3" to 0.50f, // 🎳
+            "1f3ce_fe0f" to 0.40f, // 🏎️
+            "1f409" to 0.50f, // 🐉
+            "1f42c" to 0.50f, // 🐬
+            "1f45f" to 0.40f, // 👟
+            "1f485" to 0.40f, // 💅 (+ skin tones)
+            "1f4a3" to 0.25f, // 💣
+            "1f4a7" to 0.30f, // 💧
+            "1f4da" to 0.40f, // 📚
+            "1f573_fe0f" to 0.50f, // 🕳️
+            "1f5ef_fe0f" to 0.50f, // 🗯️
+            "1f64c" to 0.40f, // 🙌 (+ skin tones)
+            "1f6fc" to 0.25f, // 🛼
+            "1f988" to 0.70f, // 🦈
+            "1fa78" to 0.30f, // 🩸
+            "1fab1" to 0.50f, // 🪱
+            "1fab3" to 0.50f, // 🪳
+            "1fac6" to 0.40f, // 🫆
+            "1facd" to 0.60f, // 🫍
+            "1faf6" to 0.40f, // 🫶 (+ skin tones)
+            "203c_fe0f" to 0.50f, // ‼️
+            "2049_fe0f" to 0.50f, // ⁉️
+            "2122_fe0f" to 0.50f, // ™️
+            "26f8_fe0f" to 0.20f, // ⛸️
+            "2753" to 0.50f, // ❓
+            "2757" to 0.50f, // ❗
+            "2763_fe0f" to 0.50f, // ❣️
+        )
+    }
 
     // Seamless-loop animations whose layer out-points or time-remaps end slightly before the
     // composition out-point, causing a blank tail at the very end of each loop.
-    private val maxLoopProgressByBaseCodepoint: Map<String, Float> = mapOf(
-        "1f300" to 0.99f, // 🌀
-        "1f352" to 0.99f, // 🍒
-        "1f357" to 0.99f, // 🍗
-        "1f40e" to 0.99f, // 🐎
-        "1f412" to 0.985f, // 🐒
-        "1f422" to 0.99f, // 🐢
-        "1f479" to 0.99f, // 👹
-        "1f614" to 0.99f, // 😔
-        "1f61a" to 0.99f, // 😚
-        "1f629" to 0.99f, // 😩
-        "1f636_200d_1f32b_fe0f" to 0.99f, // 😶‍🌫️
-        "1f92d" to 0.99f, // 🤭
-        "1f987" to 0.99f, // 🦇
-        "1fa70" to 0.99f, // 🩰
-        "1fa87" to 0.99f, // 🪇
-        "1fac2" to 0.99f, // 🫂
-        "1fae3" to 0.99f, // 🫣
-        "2651" to 0.88f, // ♑
-    )
+    private val maxLoopProgressByBaseCodepoint: Map<String, Float> by lazy {
+        mapOf(
+            "1f300" to 0.99f, // 🌀
+            "1f352" to 0.99f, // 🍒
+            "1f357" to 0.99f, // 🍗
+            "1f40e" to 0.99f, // 🐎
+            "1f412" to 0.985f, // 🐒
+            "1f422" to 0.99f, // 🐢
+            "1f479" to 0.99f, // 👹
+            "1f614" to 0.99f, // 😔
+            "1f61a" to 0.99f, // 😚
+            "1f629" to 0.99f, // 😩
+            "1f636_200d_1f32b_fe0f" to 0.99f, // 😶‍🌫️
+            "1f92d" to 0.99f, // 🤭
+            "1f987" to 0.99f, // 🦇
+            "1fa70" to 0.99f, // 🩰
+            "1fa87" to 0.99f, // 🪇
+            "1fac2" to 0.99f, // 🫂
+            "1fae3" to 0.99f, // 🫣
+            "2651" to 0.88f, // ♑
+        )
+    }
 
     private fun stripSkinToneFromCodepoint(codepoint: String): String? {
         if ("_1f3f" !in codepoint) return null
@@ -355,15 +418,19 @@ object AnimatedEmojiCatalog {
         val afterFirst = start + Character.charCount(cp0)
         if (afterFirst == end) {
             if (cp0 == VARIATION_SELECTOR_TEXT || cp0 == VARIATION_SELECTOR_EMOJI) return null
-            return singleCodepointCanonical[cp0]
+            return lookupSingleCodepoint(cp0)
         }
         // Single codepoint + trailing VS-16 (0xFE0F)
         if (afterFirst + 1 == end && source[afterFirst].code == VARIATION_SELECTOR_EMOJI) {
             if (cp0 == VARIATION_SELECTOR_TEXT || cp0 == VARIATION_SELECTOR_EMOJI) return null
-            return singleCodepointCanonical[cp0]
+            return lookupSingleCodepoint(cp0)
         }
         val key = normalizeCodepointKeyRange(source, start, end) ?: return null
-        return canonicalByNormalizedKey[key]
+        if ('_' !in key) {
+            val cp = key.toIntOrNull(16) ?: return null
+            return lookupSingleCodepoint(cp)
+        }
+        return codepointIndex.multiCanonicalByNormalizedKey[key]
     }
 
     fun resolveCodepoint(emoji: String): String? =
@@ -373,7 +440,7 @@ object AnimatedEmojiCatalog {
         if (type != 2) return null
         val cp = id.trim().toIntOrNull()
         if (cp != null && cp in 1..0x10FFFF && cp !in 0xD800..0xDFFF) {
-            singleCodepointCanonical[cp]?.let { return it }
+            lookupSingleCodepoint(cp)?.let { return it }
         }
         if (fallbackEmoji.isNotBlank()) {
             return resolveCodepoint(fallbackEmoji.trim())
@@ -547,7 +614,7 @@ object AnimatedEmojiCatalog {
         }
         if (isTextDefaultEmojiSymbol(cp)) {
             if (nextCp == VARIATION_SELECTOR_EMOJI || nextCp == ZERO_WIDTH_JOINER) return true
-            return cp in singleCodepointCanonical
+            return lookupSingleCodepoint(cp) != null
         }
         return false
     }

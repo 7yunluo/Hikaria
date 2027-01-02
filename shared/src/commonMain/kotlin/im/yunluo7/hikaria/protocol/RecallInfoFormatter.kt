@@ -15,7 +15,15 @@ data class ParsedRecallInfo(
 
 object RecallInfoFormatter {
 
-    private val parseCache = NullableBoundedLruCache<String, ParsedRecallInfo>(512)
+    private val parseCache = NullableBoundedLruCache<String, ParsedRecallInfo>(
+        maxEntries = 256,
+        maxWeightBytes = 256L * 1024L,
+        weightOf = { k, _ -> 96L + estimateStringBytes(k) },
+    )
+
+    internal fun trimCaches(aggressive: Boolean) {
+        parseCache.trim(aggressive)
+    }
 
     private fun isAllDigits(s: String, start: Int = 0, end: Int = s.length): Boolean {
         if (start >= end) return false

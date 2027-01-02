@@ -29,6 +29,13 @@ object MessageTextPostProcessor {
     private var lastCompiledBlockedWords: CompiledBlockedWords? = null
     private val blockedWordsCache = BoundedLruCache<List<String>, CompiledBlockedWords>(64)
 
+    internal fun trimCaches(aggressive: Boolean) {
+        blockedWordsCache.trim(aggressive)
+        if (aggressive) {
+            lastCompiledBlockedWords = null
+        }
+    }
+
     private fun compileBlockedWords(blockedWords: List<String>): CompiledBlockedWords {
         val last = lastCompiledBlockedWords
         if (last != null && (last.sourceList === blockedWords || last.sourceList == blockedWords)) {

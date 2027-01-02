@@ -13,8 +13,32 @@ import kotlin.math.abs
 object MessageIdMatcher {
 
     const val PRIVATE_DEDUP_MAX_TIME_DRIFT_SEC: Long = 5L
-    private const val MAX_DECODE_CACHE_SIZE = 4096
+    internal const val NO_EQUIVALENCE_BUCKET: Long = Long.MIN_VALUE
+    private const val MAX_DECODE_CACHE_SIZE = 2048
     private val decodeCache = NullableBoundedLruCache<String, DecodedId>(MAX_DECODE_CACHE_SIZE)
+
+    internal fun trimCaches(aggressive: Boolean) {
+        decodeCache.trim(aggressive)
+    }
+
+    internal fun computeEquivalenceBucket(rawId: String): Long {
+        return when (val parsed = decode(rawId)) {
+            is DecodedId.Group -> {
+                val h = (1L shl 62) xor
+                    (parsed.groupId * 0x9E3779B97F4A7C15UL.toLong()) xor
+                    (parsed.messageSeq shl 8) xor
+                    parsed.pktnum.toLong()
+                if (h == NO_EQUIVALENCE_BUCKET) 1L else h
+            }
+            is DecodedId.Private -> {
+                val h = (2L shl 62) xor
+                    (parsed.peerId * 0x9E3779B97F4A7C15UL.toLong()) xor
+                    parsed.messageSeq
+                if (h == NO_EQUIVALENCE_BUCKET) 2L else h
+            }
+            null -> NO_EQUIVALENCE_BUCKET
+        }
+    }
 
     data class PrivateDedupSignature(
         val key: String,

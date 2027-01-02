@@ -123,9 +123,13 @@ data class Room(
     val memberCount: Int = 0,
     val online: Boolean? = null,
 ) {
+    @Transient
+    private var cachedAvatarUrl: String? = null
+
     val isGroup: Boolean get() = roomId < 0
     val isPinned: Boolean get() = index > 0
-    val avatarUrl: String get() = buildQqAvatarUrl(roomId)
+    val avatarUrl: String
+        get() = cachedAvatarUrl ?: buildQqAvatarUrl(roomId).also { cachedAvatarUrl = it }
     val effectiveMention: MentionType get() = if (isGroup) mention else MentionType.NONE
     val effectiveNotifyMode: RoomNotifyMode get() = notifyMode.normalizeForRoom(isGroup)
     val isMuted: Boolean get() = effectiveNotifyMode.isMuted
@@ -661,7 +665,11 @@ data class ContactItem(
     val online: Boolean? = null,
     val signature: String = "",
 ) {
-    val avatarUrl: String get() = buildQqAvatarUrl(id)
+    @Transient
+    private var cachedAvatarUrl: String? = null
+
+    val avatarUrl: String
+        get() = cachedAvatarUrl ?: buildQqAvatarUrl(id).also { cachedAvatarUrl = it }
 }
 
 @Immutable
@@ -759,11 +767,17 @@ data class UserProfile(
             }
         }
 
+    @Transient
+    private var cachedAvatarUrl: String? = null
+
+    @Transient
+    private var cachedOriginalAvatarUrl: String? = null
+
     val avatarUrl: String
-        get() = buildQqAvatarUrl(userId, original = false)
+        get() = cachedAvatarUrl ?: buildQqAvatarUrl(userId, original = false).also { cachedAvatarUrl = it }
 
     val originalAvatarUrl: String
-        get() = buildQqAvatarUrl(userId, original = true)
+        get() = cachedOriginalAvatarUrl ?: buildQqAvatarUrl(userId, original = true).also { cachedOriginalAvatarUrl = it }
 
     fun isMutedInGroup(nowMs: Long = System.currentTimeMillis()): Boolean = shutupTime > nowMs
 }
@@ -787,11 +801,17 @@ data class GroupProfile(
     val primaryName: String
         get() = remark.ifBlank { groupName.ifBlank { groupId.toString() } }
 
+    @Transient
+    private var cachedAvatarUrl: String? = null
+
+    @Transient
+    private var cachedOriginalAvatarUrl: String? = null
+
     val avatarUrl: String
-        get() = buildQqAvatarUrl(roomId, original = false)
+        get() = cachedAvatarUrl ?: buildQqAvatarUrl(roomId, original = false).also { cachedAvatarUrl = it }
 
     val originalAvatarUrl: String
-        get() = buildQqAvatarUrl(roomId, original = true)
+        get() = cachedOriginalAvatarUrl ?: buildQqAvatarUrl(roomId, original = true).also { cachedOriginalAvatarUrl = it }
 
     fun isWholeMuted(nowMs: Long = System.currentTimeMillis()): Boolean = shutupTimeWhole > nowMs
 

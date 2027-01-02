@@ -324,6 +324,8 @@ class DissolveParticleBatch private constructor(
 
             var contentMinX = width
             var contentMaxX = -1
+            var contentMinY = height
+            var contentMaxY = -1
             var opaqueCount = 0
             for (y in 0 until height) {
                 val rowOffset = y * width
@@ -332,19 +334,26 @@ class DissolveParticleBatch private constructor(
                     if (alpha >= MIN_ALPHA) {
                         if (x < contentMinX) contentMinX = x
                         if (x > contentMaxX) contentMaxX = x
+                        if (y < contentMinY) contentMinY = y
+                        if (y > contentMaxY) contentMaxY = y
                         opaqueCount++
                     }
                 }
             }
-            if (opaqueCount == 0 || contentMaxX < contentMinX) return null
+            if (opaqueCount == 0 || contentMaxX < contentMinX || contentMaxY < contentMinY) return null
 
             val minStep = maxOf(1, (0.4f * density).roundToInt())
             val adaptiveStep = ceil(sqrt(opaqueCount.toDouble() / maxParticles.toDouble())).toInt()
             val step = maxOf(minStep, adaptiveStep)
 
-            val cols = (width + step - 1) / step
-            val rows = (height + step - 1) / step
-            val capacity = (cols * rows).coerceAtLeast(1)
+            // Align start coordinates to multiples of `step` so the sampled grid matches (0, step, 2*step, ...)
+            // bit-for-bit while skipping transparent margins and bounding scratch capacity tightly.
+            val startX = ((contentMinX + step - 1) / step) * step
+            val startY = ((contentMinY + step - 1) / step) * step
+            if (startX > contentMaxX || startY > contentMaxY) return null
+            val boundedCols = ((contentMaxX - startX) / step) + 1
+            val boundedRows = ((contentMaxY - startY) / step) + 1
+            val capacity = minOf(boundedCols * boundedRows, opaqueCount).coerceAtLeast(1)
 
             val tmpUvX = FloatArray(capacity)
             val tmpPosX = FloatArray(capacity)
@@ -364,15 +373,15 @@ class DissolveParticleBatch private constructor(
             val lifeRangeScaled = (MessageDissolveSpec.LIFE_MAX - MessageDissolveSpec.LIFE_MIN) / MessageDissolveSpec.LIFE_SCALE
 
             var count = 0
-            var y = 0
-            while (y < height) {
+            var y = startY
+            while (y <= contentMaxY) {
                 val rowOffset = y * width
                 val v = y.toFloat() * invSpanY
                 val threeV = 3f * v
                 val fiveV = 5f * v
                 val py = originY + y.toFloat()
-                var x = 0
-                while (x < width) {
+                var x = startX
+                while (x <= contentMaxX) {
                     val argb = pixels[rowOffset + x]
                     val alpha = (argb ushr 24) and 0xFF
                     if (alpha >= MIN_ALPHA && count < capacity) {
@@ -419,6 +428,13 @@ class DissolveParticleBatch private constructor(
 
 expect fun DrawScope.drawDissolveParticleBatch(batch: DissolveParticleBatch)
 
+/**
+ * Releases a strictly local, unescaped [ImageBitmap] produced by `GraphicsLayer.toImageBitmap()`
+ * immediately after its pixels have been copied into a CPU `IntArray`.
+ * MUST NEVER be called on any [ImageBitmap] held by Compose UI state or caches.
+ */
+internal expect fun releaseCapturedDissolveBitmap(bitmap: ImageBitmap)
+
 internal class DissolveItemHost(
     var coords: LayoutCoordinates?,
     var graphicsLayer: GraphicsLayer? = null,
@@ -452,7 +468,28 @@ class MessageDissolveController {
     fun registerReplacementReveal(stableKey: String) {
         val trimmed = stableKey.trim()
         if (trimmed.isEmpty()) return
+        if (revealingNoticeKeys.size >= MAX_REVEALING_NOTICE_KEYS && !revealingNoticeKeys.containsKey(trimmed)) {
+            var oldestKey: String? = null
+            var oldestToken = Long.MAX_VALUE
+            for ((k, tok) in revealingNoticeKeys) {
+                if (tok < oldestToken) {
+                    oldestToken = tok
+                    oldestKey = k
+                }
+            }
+            if (oldestKey != null) {
+                revealingNoticeKeys.remove(oldestKey)
+            }
+        }
         revealingNoticeKeys[trimmed] = ++revealTokenSeq
+    }
+
+    fun clear() {
+        capturingKeys.clear()
+        revealingNoticeKeys.clear()
+        activeBatches.clear()
+        itemHosts.clear()
+        dissolvingKeys.clear()
     }
 
     fun clearReplacementReveal(stableKey: String, token: Long? = null) {
@@ -585,10 +622,20 @@ class MessageDissolveController {
                 }
                 val w = bitmap.width
                 val h = bitmap.height
-                if (w <= 0 || h <= 0) continue
-                val pixels = IntArray(w * h)
-                runCatching { bitmap.readPixels(buffer = pixels, startX = 0, startY = 0, width = w, height = h) }
-                    .onFailure { continue }
+                val pixels: IntArray? = try {
+                    if (w <= 0 || h <= 0) {
+                        null
+                    } else {
+                        val buf = IntArray(w * h)
+                        val ok = runCatching {
+                            bitmap.readPixels(buffer = buf, startX = 0, startY = 0, width = w, height = h)
+                        }.isSuccess
+                        if (ok) buf else null
+                    }
+                } finally {
+                    releaseCapturedDissolveBitmap(bitmap)
+                }
+                if (pixels == null) continue
                 val batch = withContext(Dispatchers.Default) {
                     DissolveParticleBatch.fromPixels(
                         pixels = pixels,
@@ -639,6 +686,10 @@ class MessageDissolveController {
             }
         }
         frameTick++
+    }
+
+    companion object {
+        private const val MAX_REVEALING_NOTICE_KEYS = 64
     }
 }
 

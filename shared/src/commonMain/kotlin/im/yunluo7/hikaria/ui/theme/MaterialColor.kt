@@ -5,6 +5,7 @@ package im.yunluo7.hikaria.ui.theme
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import im.yunluo7.hikaria.protocol.BoundedLruCache
 import kotlin.math.atan2
 import kotlin.math.cbrt
 import kotlin.math.cos
@@ -77,8 +78,12 @@ data class MaterialScheme(
 /** 从种子色生成 M3 配色。 */
 object MaterialSchemes {
 
-    private const val MAX_SCHEME_CACHE_SIZE = 256
-    private val tonalSpotCache = java.util.concurrent.ConcurrentHashMap<Long, MaterialScheme>()
+    private const val MAX_SCHEME_CACHE_SIZE = 64
+    private val tonalSpotCache = BoundedLruCache<Long, MaterialScheme>(MAX_SCHEME_CACHE_SIZE)
+
+    internal fun trimCaches(aggressive: Boolean) {
+        tonalSpotCache.trim(aggressive)
+    }
 
     /**
      * Material You 默认的 tonal spot 方案：主色沿用种子色的色相、彩度封顶 [PRIMARY_CHROMA]，
@@ -86,25 +91,21 @@ object MaterialSchemes {
      */
     fun tonalSpot(seed: Int, dark: Boolean): MaterialScheme {
         val cacheKey = (seed.toLong() shl 1) or (if (dark) 1L else 0L)
-        tonalSpotCache[cacheKey]?.let { return it }
-        val seedLch = ColorMath.lch(seed)
-        val hue = seedLch[2].toFloat()
-        val chroma = seedLch[1].toFloat()
-        val primaryChroma = if (chroma < NEUTRAL_SEED_CHROMA) chroma else PRIMARY_CHROMA
-        val tertiaryChroma = if (chroma < NEUTRAL_SEED_CHROMA) chroma else TERTIARY_CHROMA
-        val computed = fromPalettes(
-            primary = GeneratedPalette(hue, primaryChroma),
-            secondary = GeneratedPalette(hue, SECONDARY_CHROMA),
-            tertiary = GeneratedPalette((hue + 60f) % 360f, tertiaryChroma),
-            neutral = GeneratedPalette(hue, NEUTRAL_CHROMA),
-            neutralVariant = GeneratedPalette(hue, NEUTRAL_VARIANT_CHROMA),
-            dark = dark,
-        )
-        if (tonalSpotCache.size >= MAX_SCHEME_CACHE_SIZE) {
-            tonalSpotCache.clear()
+        return tonalSpotCache.getOrPut(cacheKey) {
+            val seedLch = ColorMath.lch(seed)
+            val hue = seedLch[2].toFloat()
+            val chroma = seedLch[1].toFloat()
+            val primaryChroma = if (chroma < NEUTRAL_SEED_CHROMA) chroma else PRIMARY_CHROMA
+            val tertiaryChroma = if (chroma < NEUTRAL_SEED_CHROMA) chroma else TERTIARY_CHROMA
+            fromPalettes(
+                primary = GeneratedPalette(hue, primaryChroma),
+                secondary = GeneratedPalette(hue, SECONDARY_CHROMA),
+                tertiary = GeneratedPalette((hue + 60f) % 360f, tertiaryChroma),
+                neutral = GeneratedPalette(hue, NEUTRAL_CHROMA),
+                neutralVariant = GeneratedPalette(hue, NEUTRAL_VARIANT_CHROMA),
+                dark = dark,
+            )
         }
-        tonalSpotCache[cacheKey] = computed
-        return computed
     }
 
     /** 用五条调色板拼出配色，系统主题色这类现成调色板从这条进来。 */

@@ -69,35 +69,43 @@ object QqReactionCatalog {
         128560, 128561, 128563, 128591, 128684,
     )
 
-    val unicodeChoices: List<ReactionChoice> = unicodeReactionCodePoints.map { cp ->
-        ReactionChoice(id = cp.toString(), type = 2)
+    val unicodeChoices: List<ReactionChoice> by lazy {
+        unicodeReactionCodePoints.map { cp ->
+            ReactionChoice(id = cp.toString(), type = 2)
+        }
     }
 
-    val superEmojiChoices: List<ReactionChoice> = QqFaceCatalog.superEmojiIds.map { faceId ->
-        ReactionChoice(id = faceId.toString(), type = 1)
+    val superEmojiChoices: List<ReactionChoice> by lazy {
+        QqFaceCatalog.superEmojiIds.map { faceId ->
+            ReactionChoice(id = faceId.toString(), type = 1)
+        }
     }
 
-    val qqFaceChoices: List<ReactionChoice> = buildList {
-        val seen = HashSet<Int>(QqFaceCatalog.availableAssetIds.size)
-        val ordered = QqFaceCatalog.commonPickerIds +
-            QqFaceCatalog.superEmojiIds +
-            QqFaceCatalog.availableAssetIds.sorted()
-        ordered.forEach { faceId ->
-            if (faceId in QqFaceCatalog.availableAssetIds && seen.add(faceId)) {
-                add(ReactionChoice(id = faceId.toString(), type = 1))
+    val qqFaceChoices: List<ReactionChoice> by lazy {
+        buildList {
+            val seen = HashSet<Int>(QqFaceCatalog.availableAssetIds.size)
+            val ordered = QqFaceCatalog.commonPickerIds +
+                QqFaceCatalog.superEmojiIds +
+                QqFaceCatalog.availableAssetIds.sorted()
+            ordered.forEach { faceId ->
+                if (faceId in QqFaceCatalog.availableAssetIds && seen.add(faceId)) {
+                    add(ReactionChoice(id = faceId.toString(), type = 1))
+                }
             }
         }
     }
 
-    val defaultQuickChoices: List<ReactionChoice> = listOf(
-        ReactionChoice("76", 1), // 赞
-        ReactionChoice("66", 1), // 爱心
-        ReactionChoice("128514", 2), // 😂
-        ReactionChoice("128293", 2), // 🔥
-        ReactionChoice("127881", 2), // 🎉
-        ReactionChoice("179", 1), // doge
-        ReactionChoice("319", 1), // 超级表情：比心
-    )
+    val defaultQuickChoices: List<ReactionChoice> by lazy {
+        listOf(
+            ReactionChoice("76", 1), // 赞
+            ReactionChoice("66", 1), // 爱心
+            ReactionChoice("128514", 2), // 😂
+            ReactionChoice("128293", 2), // 🔥
+            ReactionChoice("127881", 2), // 🎉
+            ReactionChoice("179", 1), // doge
+            ReactionChoice("319", 1), // 超级表情：比心
+        )
+    }
 
     private val defaultAllChoices: List<ReactionChoice> by lazy {
         val ordered = LinkedHashMap<String, ReactionChoice>(

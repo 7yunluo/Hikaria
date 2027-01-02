@@ -87,6 +87,12 @@ interface VoiceMediaEngine {
     fun stopSession()
     fun stopSessionForCall(callId: String) = stopSession()
     fun notifyMicrophonePermissionResult(granted: Boolean) = Unit
+
+    /**
+     * Releases all persistent native/audio resources (e.g., WebRTC PeerConnectionFactory,
+     * AudioDeviceModule, internal coroutine scopes) when the owning controller/store is torn down.
+     */
+    fun release() = Unit
 }
 
 class VoiceCallController(
@@ -1098,6 +1104,9 @@ class VoiceCallController(
                     if (remoteAnswerApplied) {
                         true
                     } else {
+                        if (pendingIce.size >= MAX_PENDING_ICE_CANDIDATES) {
+                            pendingIce.removeAt(0)
+                        }
                         pendingIce.add(signal)
                         false
                     }
@@ -1356,6 +1365,43 @@ class VoiceCallController(
         }
     }
 
+    /**
+     * Tears down all background jobs, clears queued signaling state, stops any active media
+     * session, and releases persistent [VoiceMediaEngine] resources (e.g., on account switch or
+     * app shutdown).
+     */
+    fun close() {
+        invalidateAttempt()
+        cancelQrFetch(resetDismissed = false)
+        val (oldTimer, oldMedia, oldDismiss, oldWatchdog, oldIceFail) = synchronized(stateLock) {
+            val t = timerJob
+            timerJob = null
+            val m = mediaJob
+            mediaJob = null
+            val d = dismissJob
+            dismissJob = null
+            val w = mediaWatchdogJob
+            mediaWatchdogJob = null
+            val f = iceFailureJob
+            iceFailureJob = null
+            activeMediaCallId = null
+            remoteAnswerApplied = false
+            pendingIce.clear()
+            arrayOf(t, m, d, w, f)
+        }
+        oldTimer?.cancel()
+        oldMedia?.cancel()
+        oldDismiss?.cancel()
+        oldWatchdog?.cancel()
+        oldIceFail?.cancel()
+        runCatching { mediaEngine.stopTones() }
+        runCatching { mediaEngine.stopSession() }
+        runCatching { mediaEngine.release() }
+        _state.update { VoiceCallUiState() }
+    }
+
+    internal fun pendingIceCountForTest(): Int = synchronized(stateLock) { pendingIce.size }
+
     private fun finishCallLocally(statusText: String) {
         invalidateAttempt()
         val (oldTimer, oldMedia, oldDismiss, oldWatchdog, oldIceFail) = synchronized(stateLock) {
@@ -1436,5 +1482,9 @@ class VoiceCallController(
         "client_disconnected" -> "连接中断，已退出"
         "s2c_action_14", "sso_logout", "av_window_closing", "call_info_cleared" -> "对方已挂断"
         else -> "通话已结束"
+    }
+
+    companion object {
+        internal const val MAX_PENDING_ICE_CANDIDATES = 128
     }
 }

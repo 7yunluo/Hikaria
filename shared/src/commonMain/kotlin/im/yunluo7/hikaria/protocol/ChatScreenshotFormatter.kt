@@ -431,7 +431,7 @@ object ChatScreenshotFormatter {
 
         fun sanitizeSystemNoticeText(text: String): String {
             val working = sanitizeStructuredAndPlainMentions(text, preserveAtMarkup = false)
-            val candidates = collectCandidateKnownNames().filter { it.length >= 2 }
+            val candidates = collectCandidateKnownNames().filter { it.length >= 2 && working.contains(it) }
             if (candidates.isEmpty()) return working
             val pattern = Regex(candidates.joinToString("|") { Regex.escape(it) })
             return pattern.replace(working) { match ->

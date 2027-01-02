@@ -145,6 +145,9 @@ object AiChatSearchEngine {
     private val FMT_DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd", Locale.ROOT)
     private val FMT_MD_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault())
     private val FMT_YMD_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.getDefault())
+    private val LATIN_TOKEN_REGEX: Regex = Regex("[A-Za-z0-9_+#.-]{2,20}")
+    private val CJK_SEGMENT_REGEX: Regex = Regex("[\\u4E00-\\u9FFF]{2,}")
+    private val WHITESPACE_REGEX: Regex = Regex("\\s+")
 
     private val STOP_WORDS = setOf(
         "一下", "那个", "这个", "之前", "以前", "好像", "记得", "聊过", "聊的", "说过", "说的",
@@ -286,12 +289,12 @@ object AiChatSearchEngine {
         }
 
         // Extract Latin/numeric tokens first (e.g. RTX, AI, Docker, B23).
-        Regex("[A-Za-z0-9_+#.-]{2,20}").findAll(clean).forEach { m ->
+        LATIN_TOKEN_REGEX.findAll(clean).forEach { m ->
             addTerm(m.value)
         }
 
         // Split CJK runs by punctuation/whitespace and take short meaningful chunks / bigrams.
-        val cjkSegments = Regex("[\\u4E00-\\u9FFF]{2,}").findAll(clean).map { it.value }.toList()
+        val cjkSegments = CJK_SEGMENT_REGEX.findAll(clean).map { it.value }.toList()
         for (seg in cjkSegments) {
             if (seg.length <= 4) {
                 addTerm(seg)
@@ -646,7 +649,7 @@ object AiChatSearchEngine {
         val out = ArrayList<String>(maxCount)
         fun addAll(source: List<String>) {
             for (raw in source) {
-                val clean = raw.trim().replace(Regex("\\s+"), " ")
+                val clean = raw.trim().replace(WHITESPACE_REGEX, " ")
                 if (clean.isEmpty() || clean.length > 32) continue
                 val key = clean.lowercase(Locale.ROOT)
                 if (seen.add(key)) {
@@ -731,7 +734,7 @@ object AiChatSearchEngine {
         val richCard = if (forwardCard == null) MessageFormatter.parseRichCard(msg.content, msg.code) else null
         val plain = MessageFormatter.toPlainPreviewText(msg.content, msg.code)
             .trim()
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_REGEX, " ")
         if (plain.isNotEmpty()) {
             parts.add(if (plain.length <= MAX_SINGLE_MESSAGE_CHARS) plain else plain.take(MAX_SINGLE_MESSAGE_CHARS - 1) + "…")
         }
@@ -762,7 +765,7 @@ object AiChatSearchEngine {
     private fun buildSnippet(msg: Message, body: String): String {
         val resolved = ReplyPreviewFormatter.resolve(ReplyPreview.fromMessage(msg)).text.trim()
         val chosen = if (resolved.isNotBlank() && resolved != "[消息]") resolved else body
-        val clean = chosen.replace(Regex("\\s+"), " ").trim()
+        val clean = chosen.replace(WHITESPACE_REGEX, " ").trim()
         return if (clean.length <= MAX_SNIPPET_CHARS) clean else clean.take(MAX_SNIPPET_CHARS - 1) + "…"
     }
 }

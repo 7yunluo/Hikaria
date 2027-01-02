@@ -6,8 +6,9 @@ package im.yunluo7.hikaria.data
 import androidx.compose.runtime.Immutable
 import com.github.promeg.pinyinhelper.Pinyin
 import im.yunluo7.hikaria.model.ContactItem
+import im.yunluo7.hikaria.protocol.BoundedLruCache
+import im.yunluo7.hikaria.protocol.estimateStringBytes
 import java.text.Normalizer
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 @Immutable
@@ -81,8 +82,9 @@ object ContactAlphabetIndex {
     private const val OTHER_RANK: Int = 26
     private const val NICKNAME_PREFIX: String = "昵称: "
     private const val GROUP_NAME_PREFIX: String = "群名: "
-    private const val MAX_SORT_KEY_CACHE_SIZE = 8192
-    private const val MAX_HAN_PINYIN_CACHE_SIZE = 8192
+    private const val MAX_SORT_KEY_CACHE_SIZE = 4096
+    private const val MAX_SORT_KEY_CACHE_BYTES = 1536L * 1024L
+    private const val MAX_HAN_PINYIN_CACHE_SIZE = 4096
 
     private val ASCII_UPPER_LETTERS: Array<String> = Array(26) { ('A' + it).toString() }
 
@@ -103,8 +105,23 @@ object ContactAlphabetIndex {
         initials = "",
     )
 
-    private val sortKeyCache = ConcurrentHashMap<String, SortKey>(512)
-    private val hanPinyinCache = ConcurrentHashMap<Char, String>(512)
+    private val sortKeyCache = BoundedLruCache<String, SortKey>(
+        maxEntries = MAX_SORT_KEY_CACHE_SIZE,
+        maxWeightBytes = MAX_SORT_KEY_CACHE_BYTES,
+        weightOf = { k, v ->
+            val compactBytes = if (v.compactPinyin === v.primaryKey) 0L else estimateStringBytes(v.compactPinyin)
+            val initialsBytes = if (v.initials === v.primaryKey || v.initials === v.compactPinyin) 0L else estimateStringBytes(v.initials)
+            96L + estimateStringBytes(k) + estimateStringBytes(v.primaryKey) + compactBytes + initialsBytes
+        },
+    )
+    private val hanPinyinCache = BoundedLruCache<Char, String>(MAX_HAN_PINYIN_CACHE_SIZE)
+
+    internal fun trimCaches(aggressive: Boolean) {
+        sortKeyCache.trim(aggressive)
+        if (aggressive) {
+            hanPinyinCache.trim(aggressive = true)
+        }
+    }
 
     val ALL_LETTERS: List<String> = ('A'..'Z').map { it.toString() } + OTHER_SECTION
 
@@ -173,14 +190,10 @@ object ContactAlphabetIndex {
 
     private fun resolveHanPinyinLower(ch: Char): String {
         HAN_PINYIN_OVERRIDES[ch]?.let { return it }
-        hanPinyinCache[ch]?.let { return it }
-        val raw = Pinyin.toPinyin(ch)
-        val lower = asciiToLowerIfNeeded(raw)
-        if (hanPinyinCache.size >= MAX_HAN_PINYIN_CACHE_SIZE) {
-            hanPinyinCache.clear()
+        return hanPinyinCache.getOrPut(ch) {
+            val raw = Pinyin.toPinyin(ch)
+            asciiToLowerIfNeeded(raw)
         }
-        hanPinyinCache[ch] = lower
-        return lower
     }
 
     private fun asciiToLowerIfNeeded(s: String): String {
@@ -207,13 +220,9 @@ object ContactAlphabetIndex {
 
     fun computeSortKey(rawName: String): SortKey {
         if (rawName.isEmpty()) return EMPTY_SORT_KEY
-        sortKeyCache[rawName]?.let { return it }
-        val computed = computeSortKeyUncached(rawName)
-        if (sortKeyCache.size >= MAX_SORT_KEY_CACHE_SIZE) {
-            sortKeyCache.clear()
+        return sortKeyCache.getOrPut(rawName) {
+            computeSortKeyUncached(rawName)
         }
-        sortKeyCache[rawName] = computed
-        return computed
     }
 
     private fun computeSortKeyUncached(rawName: String): SortKey {
@@ -329,12 +338,24 @@ object ContactAlphabetIndex {
         } else {
             primaryBuilder.substring(pStart, pEnd)
         }
+        val compactPinyin = if (compactBuilder.length == primaryKey.length &&
+            primaryKey.contentEquals(compactBuilder)
+        ) {
+            primaryKey
+        } else {
+            compactBuilder.toString()
+        }
+        val initials = when {
+            initialsBuilder.length == primaryKey.length && primaryKey.contentEquals(initialsBuilder) -> primaryKey
+            initialsBuilder.length == compactPinyin.length && compactPinyin.contentEquals(initialsBuilder) -> compactPinyin
+            else -> initialsBuilder.toString()
+        }
         return SortKey(
             letter = resolvedLetter,
             letterRank = rankOfLetter(resolvedLetter),
             primaryKey = primaryKey,
-            compactPinyin = compactBuilder.toString(),
-            initials = initialsBuilder.toString(),
+            compactPinyin = compactPinyin,
+            initials = initials,
         )
     }
 

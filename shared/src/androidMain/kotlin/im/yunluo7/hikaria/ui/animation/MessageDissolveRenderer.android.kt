@@ -5,6 +5,8 @@ package im.yunluo7.hikaria.ui.animation
 
 import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint as AndroidPaint
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
 
@@ -31,4 +33,13 @@ actual fun DrawScope.drawDissolveParticleBatch(batch: DissolveParticleBatch) {
         0,
         androidDissolvePaint,
     )
+}
+
+internal actual fun releaseCapturedDissolveBitmap(bitmap: ImageBitmap) {
+    runCatching {
+        val androidBitmap = bitmap.asAndroidBitmap()
+        if (!androidBitmap.isRecycled) {
+            androidBitmap.recycle()
+        }
+    }
 }

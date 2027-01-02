@@ -18,6 +18,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import im.yunluo7.hikaria.protocol.SharedHttpClients
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -1192,13 +1193,17 @@ class GithubActionsUpdateClient(
             }
         }
 
-        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .callTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+        private val sharedApiClient: OkHttpClient by lazy {
+            SharedHttpClients.baseClient.newBuilder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .callTimeout(15, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
+
+        private fun defaultClient(): OkHttpClient = sharedApiClient
 
         private fun defaultDownloadClient(baseClient: OkHttpClient): OkHttpClient = baseClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)

@@ -644,61 +644,6 @@ private fun MathFractionView(
 }
 
 @Composable
-private fun MathRadicalView(
-    node: MarkdownTexNode.Radical,
-    style: MathRenderStyle,
-) {
-    val indexNodes = node.index?.takeIf { it.isNotEmpty() }
-    val indexStyle = style.copy(fontSizeSp = (style.fontSizeSp * 0.62f).coerceAtLeast(8.5f))
-
-    Layout(
-        modifier = Modifier.padding(horizontal = 1.5.dp),
-        content = {
-            if (indexNodes != null) {
-                MathNodeRow(nodes = indexNodes, style = indexStyle)
-            } else {
-                Box(Modifier)
-            }
-            Box(
-                modifier = Modifier.padding(start = 2.dp, end = 2.5.dp, top = 3.dp, bottom = 0.5.dp),
-            ) {
-                MathNodeRow(nodes = node.radicand, style = style)
-            }
-            Canvas(modifier = Modifier) {
-                // Placeholder measured via explicit layout below; drawing happens via parent drawBehind would lack hookX,
-                // so we draw in this overlay Canvas sized to the full radical layout!
-                val w = size.width
-                val h = size.height
-                if (w <= 0f || h <= 0f) return@Canvas
-            }
-        },
-    ) { measurables, constraints ->
-        val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val idxPlaceable = measurables[0].measure(loose)
-        val radPlaceable = measurables[1].measure(loose)
-        val hookWidthPx = 11.dp.roundToPx()
-        val extraIndexLeft = if (indexNodes != null) {
-            (idxPlaceable.width - hookWidthPx / 2).coerceAtLeast(0)
-        } else {
-            0
-        }
-        val radX = extraIndexLeft + hookWidthPx
-        val totalW = radX + radPlaceable.width
-        val totalH = max(radPlaceable.height, idxPlaceable.height + (radPlaceable.height / 3))
-        val radY = totalH - radPlaceable.height
-
-        layout(totalW, totalH) {
-            if (indexNodes != null) {
-                val idxX = (radX - hookWidthPx * 0.45f - idxPlaceable.width).roundToInt().coerceAtLeast(0)
-                val idxY = (radY + radPlaceable.height * 0.48f - idxPlaceable.height - 2.dp.roundToPx()).roundToInt().coerceAtLeast(0)
-                idxPlaceable.placeRelative(idxX, idxY)
-            }
-            radPlaceable.placeRelative(radX, radY)
-        }
-    }
-}
-
-@Composable
 private fun MathRadicalViewDrawn(
     node: MarkdownTexNode.Radical,
     style: MathRenderStyle,
@@ -706,6 +651,7 @@ private fun MathRadicalViewDrawn(
     val indexNodes = node.index?.takeIf { it.isNotEmpty() }
     val indexStyle = style.copy(fontSizeSp = (style.fontSizeSp * 0.62f).coerceAtLeast(8.5f))
     val geom = remember { intArrayOf(0, 0, 0) } // [radX, radY, hookWidth]
+    val radicalPath = remember { Path() }
 
     Layout(
         modifier = Modifier
@@ -723,15 +669,14 @@ private fun MathRadicalViewDrawn(
                 val bottomVertexX = tickStartX + hookW * 0.54f
                 val midTickY = radY + (bottomY - radY) * 0.58f
 
-                val path = Path().apply {
-                    moveTo(tickStartX, midTickY)
-                    lineTo(tickElbowX, midTickY - 1.5.dp.toPx())
-                    lineTo(bottomVertexX, bottomY)
-                    lineTo(radX, overbarY)
-                    lineTo(size.width, overbarY)
-                }
+                radicalPath.reset()
+                radicalPath.moveTo(tickStartX, midTickY)
+                radicalPath.lineTo(tickElbowX, midTickY - 1.5.dp.toPx())
+                radicalPath.lineTo(bottomVertexX, bottomY)
+                radicalPath.lineTo(radX, overbarY)
+                radicalPath.lineTo(size.width, overbarY)
                 drawPath(
-                    path = path,
+                    path = radicalPath,
                     color = style.color,
                     style = Stroke(
                         width = strokePx,
@@ -909,6 +854,7 @@ private fun MathAccentView(
 
         MarkdownTexAccent.OVERBRACE, MarkdownTexAccent.UNDERBRACE -> {
             val isOver = node.accent == MarkdownTexAccent.OVERBRACE
+            val bracePath = remember { Path() }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (isOver && note != null) {
                     MathNodeRow(nodes = note, style = noteStyle)
@@ -917,7 +863,7 @@ private fun MathAccentView(
                     content = {
                         MathNodeRow(nodes = node.body, style = style)
                         Canvas(modifier = Modifier) {
-                            drawHorizontalBrace(isOver = isOver, color = style.color)
+                            drawHorizontalBrace(isOver = isOver, color = style.color, path = bracePath)
                         }
                     },
                 ) { measurables, constraints ->
@@ -970,10 +916,11 @@ private fun MathAccentView(
                 MarkdownTexAccent.DOT, MarkdownTexAccent.DDOT -> 4.dp
                 else -> 6.dp
             }
+            val markPath = remember { Path() }
             Layout(
                 content = {
                     Canvas(modifier = Modifier) {
-                        drawOverAccentMark(accent = node.accent, color = style.color)
+                        drawOverAccentMark(accent = node.accent, color = style.color, path = markPath)
                     }
                     MathNodeRow(nodes = node.body, style = style)
                 },
@@ -998,6 +945,7 @@ private fun MathAccentView(
 private fun DrawScope.drawOverAccentMark(
     accent: MarkdownTexAccent,
     color: Color,
+    path: Path,
 ) {
     val w = size.width
     val h = size.height
@@ -1009,19 +957,17 @@ private fun DrawScope.drawOverAccentMark(
         }
         MarkdownTexAccent.HAT, MarkdownTexAccent.WIDEHAT -> {
             val inset = (w * 0.08f).coerceAtMost(3.dp.toPx())
-            val path = Path().apply {
-                moveTo(inset, h * 0.85f)
-                lineTo(w * 0.5f, h * 0.22f)
-                lineTo(w - inset, h * 0.85f)
-            }
+            path.reset()
+            path.moveTo(inset, h * 0.85f)
+            path.lineTo(w * 0.5f, h * 0.22f)
+            path.lineTo(w - inset, h * 0.85f)
             drawPath(path = path, color = color, style = stroke)
         }
         MarkdownTexAccent.TILDE, MarkdownTexAccent.WIDETILDE -> {
             val inset = (w * 0.08f).coerceAtMost(3.dp.toPx())
-            val path = Path().apply {
-                moveTo(inset, h * 0.65f)
-                cubicTo(w * 0.30f, h * 0.10f, w * 0.70f, h * 1.05f, w - inset, h * 0.45f)
-            }
+            path.reset()
+            path.moveTo(inset, h * 0.65f)
+            path.cubicTo(w * 0.30f, h * 0.10f, w * 0.70f, h * 1.05f, w - inset, h * 0.45f)
             drawPath(path = path, color = color, style = stroke)
         }
         MarkdownTexAccent.VEC, MarkdownTexAccent.OVER_RIGHT_ARROW -> {
@@ -1030,11 +976,10 @@ private fun DrawScope.drawOverAccentMark(
             val right = w - 0.5.dp.toPx()
             val head = 2.6.dp.toPx().coerceAtMost(w * 0.35f)
             drawLine(color = color, start = Offset(left, y), end = Offset(right, y), strokeWidth = stroke.width, cap = StrokeCap.Round)
-            val path = Path().apply {
-                moveTo(right - head, y - head * 0.7f)
-                lineTo(right, y)
-                lineTo(right - head, y + head * 0.7f)
-            }
+            path.reset()
+            path.moveTo(right - head, y - head * 0.7f)
+            path.lineTo(right, y)
+            path.lineTo(right - head, y + head * 0.7f)
             drawPath(path = path, color = color, style = stroke)
         }
         MarkdownTexAccent.OVER_LEFT_ARROW -> {
@@ -1043,11 +988,10 @@ private fun DrawScope.drawOverAccentMark(
             val right = w - 0.5.dp.toPx()
             val head = 2.6.dp.toPx().coerceAtMost(w * 0.35f)
             drawLine(color = color, start = Offset(left, y), end = Offset(right, y), strokeWidth = stroke.width, cap = StrokeCap.Round)
-            val path = Path().apply {
-                moveTo(left + head, y - head * 0.7f)
-                lineTo(left, y)
-                lineTo(left + head, y + head * 0.7f)
-            }
+            path.reset()
+            path.moveTo(left + head, y - head * 0.7f)
+            path.lineTo(left, y)
+            path.lineTo(left + head, y + head * 0.7f)
             drawPath(path = path, color = color, style = stroke)
         }
         MarkdownTexAccent.DOT -> {
@@ -1063,20 +1007,19 @@ private fun DrawScope.drawOverAccentMark(
     }
 }
 
-private fun DrawScope.drawHorizontalBrace(isOver: Boolean, color: Color) {
+private fun DrawScope.drawHorizontalBrace(isOver: Boolean, color: Color, path: Path) {
     val w = size.width
     val h = size.height
     val midX = w * 0.5f
     val tipY = if (isOver) 1.dp.toPx() else h - 1.dp.toPx()
     val endY = if (isOver) h - 1.dp.toPx() else 1.dp.toPx()
     val midY = h * 0.5f
-    val path = Path().apply {
-        moveTo(1.dp.toPx(), endY)
-        cubicTo(1.dp.toPx(), midY, midX * 0.35f, midY, midX - 2.dp.toPx(), midY)
-        quadraticTo(midX, midY, midX, tipY)
-        quadraticTo(midX, midY, midX + 2.dp.toPx(), midY)
-        cubicTo(w - midX * 0.35f, midY, w - 1.dp.toPx(), midY, w - 1.dp.toPx(), endY)
-    }
+    path.reset()
+    path.moveTo(1.dp.toPx(), endY)
+    path.cubicTo(1.dp.toPx(), midY, midX * 0.35f, midY, midX - 2.dp.toPx(), midY)
+    path.quadraticTo(midX, midY, midX, tipY)
+    path.quadraticTo(midX, midY, midX + 2.dp.toPx(), midY)
+    path.cubicTo(w - midX * 0.35f, midY, w - 1.dp.toPx(), midY, w - 1.dp.toPx(), endY)
     drawPath(
         path = path,
         color = color.copy(alpha = 0.88f),
@@ -1097,11 +1040,13 @@ private fun MathDelimitedLayout(
         content()
         return
     }
+    val leftPath = remember { Path() }
+    val rightPath = remember { Path() }
     Layout(
         content = {
             if (hasOpen) {
                 Canvas(modifier = Modifier) {
-                    drawMathDelimiter(symbol = open, isLeft = true, color = color)
+                    drawMathDelimiter(symbol = open, isLeft = true, color = color, path = leftPath)
                 }
             } else {
                 Box(Modifier)
@@ -1111,7 +1056,7 @@ private fun MathDelimitedLayout(
             }
             if (hasClose) {
                 Canvas(modifier = Modifier) {
-                    drawMathDelimiter(symbol = close, isLeft = false, color = color)
+                    drawMathDelimiter(symbol = close, isLeft = false, color = color, path = rightPath)
                 }
             } else {
                 Box(Modifier)
@@ -1147,6 +1092,7 @@ private fun DrawScope.drawMathDelimiter(
     symbol: String,
     isLeft: Boolean,
     color: Color,
+    path: Path,
 ) {
     val w = size.width
     val h = size.height
@@ -1161,85 +1107,75 @@ private fun DrawScope.drawMathDelimiter(
 
     when (symbol) {
         "(" -> {
-            val path = Path().apply {
-                moveTo(xRight, top)
-                cubicTo(xLeft, top + h * 0.22f, xLeft, bottom - h * 0.22f, xRight, bottom)
-            }
+            path.reset()
+            path.moveTo(xRight, top)
+            path.cubicTo(xLeft, top + h * 0.22f, xLeft, bottom - h * 0.22f, xRight, bottom)
             drawPath(path, color, style = stroke)
         }
         ")" -> {
-            val path = Path().apply {
-                moveTo(xLeft, top)
-                cubicTo(xRight, top + h * 0.22f, xRight, bottom - h * 0.22f, xLeft, bottom)
-            }
+            path.reset()
+            path.moveTo(xLeft, top)
+            path.cubicTo(xRight, top + h * 0.22f, xRight, bottom - h * 0.22f, xLeft, bottom)
             drawPath(path, color, style = stroke)
         }
         "[" -> {
-            val path = Path().apply {
-                moveTo(xRight, top)
-                lineTo(xLeft + 1.dp.toPx(), top)
-                lineTo(xLeft + 1.dp.toPx(), bottom)
-                lineTo(xRight, bottom)
-            }
+            path.reset()
+            path.moveTo(xRight, top)
+            path.lineTo(xLeft + 1.dp.toPx(), top)
+            path.lineTo(xLeft + 1.dp.toPx(), bottom)
+            path.lineTo(xRight, bottom)
             drawPath(path, color, style = stroke)
         }
         "]" -> {
-            val path = Path().apply {
-                moveTo(xLeft, top)
-                lineTo(xRight - 1.dp.toPx(), top)
-                lineTo(xRight - 1.dp.toPx(), bottom)
-                lineTo(xLeft, bottom)
-            }
+            path.reset()
+            path.moveTo(xLeft, top)
+            path.lineTo(xRight - 1.dp.toPx(), top)
+            path.lineTo(xRight - 1.dp.toPx(), bottom)
+            path.lineTo(xLeft, bottom)
             drawPath(path, color, style = stroke)
         }
         "⌊" -> {
-            val path = Path().apply {
-                moveTo(xLeft + 1.dp.toPx(), top)
-                lineTo(xLeft + 1.dp.toPx(), bottom)
-                lineTo(xRight, bottom)
-            }
+            path.reset()
+            path.moveTo(xLeft + 1.dp.toPx(), top)
+            path.lineTo(xLeft + 1.dp.toPx(), bottom)
+            path.lineTo(xRight, bottom)
             drawPath(path, color, style = stroke)
         }
         "⌋" -> {
-            val path = Path().apply {
-                moveTo(xRight - 1.dp.toPx(), top)
-                lineTo(xRight - 1.dp.toPx(), bottom)
-                lineTo(xLeft, bottom)
-            }
+            path.reset()
+            path.moveTo(xRight - 1.dp.toPx(), top)
+            path.lineTo(xRight - 1.dp.toPx(), bottom)
+            path.lineTo(xLeft, bottom)
             drawPath(path, color, style = stroke)
         }
         "⌈" -> {
-            val path = Path().apply {
-                moveTo(xRight, top)
-                lineTo(xLeft + 1.dp.toPx(), top)
-                lineTo(xLeft + 1.dp.toPx(), bottom)
-            }
+            path.reset()
+            path.moveTo(xRight, top)
+            path.lineTo(xLeft + 1.dp.toPx(), top)
+            path.lineTo(xLeft + 1.dp.toPx(), bottom)
             drawPath(path, color, style = stroke)
         }
         "⌉" -> {
-            val path = Path().apply {
-                moveTo(xLeft, top)
-                lineTo(xRight - 1.dp.toPx(), top)
-                lineTo(xRight - 1.dp.toPx(), bottom)
-            }
+            path.reset()
+            path.moveTo(xLeft, top)
+            path.lineTo(xRight - 1.dp.toPx(), top)
+            path.lineTo(xRight - 1.dp.toPx(), bottom)
             drawPath(path, color, style = stroke)
         }
         "{" -> {
             val midY = h * 0.5f
-            val path = Path().apply {
-                moveTo(xRight, top)
-                cubicTo(xMid, top, xMid, midY - 2.dp.toPx(), xLeft, midY)
-                cubicTo(xMid, midY + 2.dp.toPx(), xMid, bottom, xRight, bottom)
-            }
+            path.reset()
+            path.moveTo(xRight, top)
+            path.cubicTo(xMid, top, xMid, midY - 2.dp.toPx(), xLeft, midY)
+            path.cubicTo(xMid, midY + 2.dp.toPx(), xMid, bottom, xRight, bottom)
             drawPath(path, color, style = stroke)
         }
         "}" -> {
             val midY = h * 0.5f
-            val path = Path().apply {
-                moveTo(xLeft, top)
-                cubicTo(xMid, top, xMid, midY - 2.dp.toPx(), xRight, midY)
-                cubicTo(xMid, midY + 2.dp.toPx(), xMid, bottom, xLeft, bottom)
-            }
+            path.reset()
+            path.moveTo(xLeft, top)
+            path.cubicTo(xMid, top, xMid, midY - 2.dp.toPx(), xRight, midY)
+            path.cubicTo(xMid, midY + 2.dp.toPx(), xMid, bottom, xLeft, bottom)
             drawPath(path, color, style = stroke)
         }
         "|" -> {
@@ -1251,19 +1187,17 @@ private fun DrawScope.drawMathDelimiter(
             drawLine(color, Offset(xMid + dx, top), Offset(xMid + dx, bottom), strokeWidth = strokeW, cap = StrokeCap.Round)
         }
         "⟨", "<" -> {
-            val path = Path().apply {
-                moveTo(xRight, top)
-                lineTo(xLeft, h * 0.5f)
-                lineTo(xRight, bottom)
-            }
+            path.reset()
+            path.moveTo(xRight, top)
+            path.lineTo(xLeft, h * 0.5f)
+            path.lineTo(xRight, bottom)
             drawPath(path, color, style = stroke)
         }
         "⟩", ">" -> {
-            val path = Path().apply {
-                moveTo(xLeft, top)
-                lineTo(xRight, h * 0.5f)
-                lineTo(xLeft, bottom)
-            }
+            path.reset()
+            path.moveTo(xLeft, top)
+            path.lineTo(xRight, h * 0.5f)
+            path.lineTo(xLeft, bottom)
             drawPath(path, color, style = stroke)
         }
         "/" -> {

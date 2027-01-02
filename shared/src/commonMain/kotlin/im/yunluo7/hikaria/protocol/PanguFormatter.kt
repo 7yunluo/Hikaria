@@ -8,8 +8,9 @@ package im.yunluo7.hikaria.protocol
  */
 object PanguFormatter {
 
-    private const val MAX_CACHE_ENTRIES = 1024
+    private const val MAX_CACHE_ENTRIES = 512
     private const val MAX_CACHEABLE_LENGTH = 2048
+    private const val MAX_IDENTITY_CACHEABLE_LENGTH = 256
 
     private const val FLAG_CJK = 1 shl 0
     private const val FLAG_COLON_DOT = 1 shl 1
@@ -34,7 +35,17 @@ object PanguFormatter {
             FLAG_SLASH or FLAG_BRACKET or FLAG_CURLY_QUOTES or FLAG_ANS or
             FLAG_PERCENT or FLAG_MIDDLE_DOT
 
-    private val spacingCache = BoundedLruCache<String, String>(MAX_CACHE_ENTRIES)
+    private val spacingCache = BoundedLruCache<String, String>(
+        maxEntries = MAX_CACHE_ENTRIES,
+        maxWeightBytes = 512L * 1024L,
+        weightOf = { k, v ->
+            if (k === v) 64L + estimateStringBytes(k) else 64L + estimateStringBytes(k) + estimateStringBytes(v)
+        },
+    )
+
+    internal fun trimCaches(aggressive: Boolean) {
+        spacingCache.trim(aggressive)
+    }
 
     private const val CJK =
         "\u2E80-\u2EFF\u2F00-\u2FDF\u3040-\u309F\u30A0-\u30FA\u30FC-\u30FF\u3100-\u312F\u3200-\u32FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF"
@@ -220,7 +231,7 @@ object PanguFormatter {
             spacingCache.get(text)?.let { return it }
         }
         val result = spacingUncached(text)
-        if (text.length <= MAX_CACHEABLE_LENGTH) {
+        if (text.length <= MAX_CACHEABLE_LENGTH && (result !== text || text.length <= MAX_IDENTITY_CACHEABLE_LENGTH)) {
             spacingCache.put(text, result)
         }
         return result

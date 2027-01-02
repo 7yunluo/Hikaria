@@ -304,9 +304,30 @@ object MessageMarkdownParser {
         val hikariaMarkdown: String,
     )
 
-    private val parseCache = BoundedLruCache<String, List<MarkdownBlock>>(512)
-    private val plainTextCache = BoundedLruCache<String, String>(512)
-    private val markdownDetectCache = BoundedLruCache<String, Boolean>(1024)
+    private val parseCache = BoundedLruCache<String, List<MarkdownBlock>>(
+        maxEntries = 192,
+        maxWeightBytes = 2L * 1024L * 1024L,
+        weightOf = { k, _ -> 64L + k.length.toLong() * 8L },
+    )
+    private val plainTextCache = BoundedLruCache<String, String>(
+        maxEntries = 256,
+        maxWeightBytes = 1024L * 1024L,
+        weightOf = { k, v -> 64L + (k.length + v.length).toLong() * 2L },
+    )
+    private val markdownDetectCache = BoundedLruCache<String, Boolean>(
+        maxEntries = 512,
+        maxWeightBytes = 512L * 1024L,
+        weightOf = { k, _ -> estimateStringBytes(k) + 16L },
+    )
+
+    internal fun trimCaches(aggressive: Boolean) {
+        parseCache.trim(aggressive)
+        plainTextCache.trim(aggressive)
+        markdownDetectCache.trim(aggressive)
+    }
+
+    internal fun estimatedCacheEntriesForTest(): Int =
+        parseCache.estimatedEntries() + plainTextCache.estimatedEntries() + markdownDetectCache.estimatedEntries()
 
     private val ALLOWED_LINK_SCHEMES = hashSetOf("http", "https", "mailto", "mqqapi", "qqapi", "icalingua", "hikaria")
     private val ALLOWED_IMAGE_SCHEMES = hashSetOf("http", "https")
@@ -328,12 +349,12 @@ object MessageMarkdownParser {
     private val TABLE_DELIMITER_REGEX = Regex("""^\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*(?::?-{1,}:?\s*\|?)?\s*$""")
     private val TABLE_DELIMITER_CELL_REGEX = Regex("""^:?-{1,}:?$""")
     private val IMAGE_DIMENSIONS_REGEX = Regex("""\s*#(\d+)px(?:\s+#(\d+)px)?\s*$""", RegexOption.IGNORE_CASE)
-    private val TEX_COLOR_CMD_REGEX = Regex("""\\(colorbox|textcolor)\b\s*""")
-    private val TEX_COMMAND_REGEX = Regex("""\\([a-zA-Z]+|[^a-zA-Z\s])""")
-    private val TEX_BEGIN_ENV_REGEX = Regex("""\\begin\s*\{([^}]+)\}""")
-    private val TEX_END_ENV_REGEX = Regex("""\\end\s*\{([^}]+)\}""")
-    private val TEX_ROW_SPACING_REGEX = Regex("""\s*\[[^\]]*]""")
-    private val TEX_FUNCTION_CALL_REGEX = Regex("""^[A-Za-z]\([^()\s]+\)$""")
+    private val TEX_COLOR_CMD_REGEX get() = MarkdownTexTables.TEX_COLOR_CMD_REGEX
+    private val TEX_COMMAND_REGEX get() = MarkdownTexTables.TEX_COMMAND_REGEX
+    private val TEX_BEGIN_ENV_REGEX get() = MarkdownTexTables.TEX_BEGIN_ENV_REGEX
+    private val TEX_END_ENV_REGEX get() = MarkdownTexTables.TEX_END_ENV_REGEX
+    private val TEX_ROW_SPACING_REGEX get() = MarkdownTexTables.TEX_ROW_SPACING_REGEX
+    private val TEX_FUNCTION_CALL_REGEX get() = MarkdownTexTables.TEX_FUNCTION_CALL_REGEX
     private val ICA_AT_REGEX = Regex("""<IcaAt\s+qq=["']?(\d+|all)["']?>([^<]*)</IcaAt>""", RegexOption.IGNORE_CASE)
     private val LEGACY_AT_REGEX = Regex("""<IcalinguaAt\s+qq=["']?(\d+|all)["']?>([\s\S]*?)</IcalinguaAt>""", RegexOption.IGNORE_CASE)
     private val FACE_REGEX = Regex("""\[Face:\s*(\d+)]""")
@@ -354,285 +375,302 @@ object MessageMarkdownParser {
         FormatDelimiter("_") { children -> MarkdownInline.Italic(children) },
     )
 
-    private val TEX_SYMBOLS = mapOf(
-        // Binary operators & arithmetic
-        "pm" to "±",
-        "mp" to "∓",
-        "times" to "×",
-        "cdot" to "·",
-        "cdots" to "⋯",
-        "div" to "÷",
-        "ast" to "∗",
-        "star" to "⋆",
-        "circ" to "∘",
-        "bullet" to "•",
-        "oplus" to "⊕",
-        "ominus" to "⊖",
-        "otimes" to "⊗",
-        "oslash" to "⊘",
-        "odot" to "⊙",
-        "wedge" to "∧",
-        "land" to "∧",
-        "vee" to "∨",
-        "lor" to "∨",
-        "lnot" to "¬",
-        "neg" to "¬",
-        "setminus" to "∖",
-        "wr" to "≀",
-        "dagger" to "†",
-        "ddagger" to "‡",
-        "amalg" to "⨿",
-        // Relations
-        "le" to "≤",
-        "leq" to "≤",
-        "leqslant" to "⩽",
-        "ge" to "≥",
-        "geq" to "≥",
-        "geqslant" to "⩾",
-        "ne" to "≠",
-        "neq" to "≠",
-        "approx" to "≈",
-        "equiv" to "≡",
-        "sim" to "∼",
-        "simeq" to "≃",
-        "cong" to "≅",
-        "propto" to "∝",
-        "doteq" to "≐",
-        "asymp" to "≍",
-        "ll" to "≪",
-        "gg" to "≫",
-        "prec" to "≺",
-        "succ" to "≻",
-        "preceq" to "⪯",
-        "succeq" to "⪰",
-        "mid" to "∣",
-        "nmid" to "∤",
-        "vdash" to "⊢",
-        "dashv" to "⊣",
-        "models" to "⊨",
-        "vDash" to "⊨",
-        "perp" to "⊥",
-        "parallel" to "∥",
-        // Set & logic
-        "forall" to "∀",
-        "exists" to "∃",
-        "nexists" to "∄",
-        "in" to "∈",
-        "notin" to "∉",
-        "ni" to "∋",
-        "subset" to "⊂",
-        "subseteq" to "⊆",
-        "subsetneq" to "⊊",
-        "supset" to "⊃",
-        "supseteq" to "⊇",
-        "supsetneq" to "⊋",
-        "sqsubseteq" to "⊑",
-        "sqsupseteq" to "⊒",
-        "cup" to "∪",
-        "cap" to "∩",
-        "sqcup" to "⊔",
-        "sqcap" to "⊓",
-        "emptyset" to "∅",
-        "varnothing" to "∅",
-        "top" to "⊤",
-        "bot" to "⊥",
-        "therefore" to "∴",
-        "because" to "∵",
-        // Arrows
-        "to" to "→",
-        "rightarrow" to "→",
-        "leftarrow" to "←",
-        "gets" to "←",
-        "leftrightarrow" to "↔",
-        "Rightarrow" to "⇒",
-        "implies" to "⇒",
-        "Leftarrow" to "⇐",
-        "impliedby" to "⇐",
-        "Leftrightarrow" to "⇔",
-        "iff" to "⇔",
-        "mapsto" to "↦",
-        "longmapsto" to "⟼",
-        "longrightarrow" to "⟶",
-        "longleftarrow" to "⟵",
-        "longleftrightarrow" to "⟷",
-        "Longrightarrow" to "⟹",
-        "Longleftarrow" to "⟸",
-        "Longleftrightarrow" to "⟺",
-        "uparrow" to "↑",
-        "downarrow" to "↓",
-        "updownarrow" to "↕",
-        "Uparrow" to "⇑",
-        "Downarrow" to "⇓",
-        "Updownarrow" to "⇕",
-        "nearrow" to "↗",
-        "searrow" to "↘",
-        "swarrow" to "↙",
-        "nwarrow" to "↖",
-        "hookrightarrow" to "↪",
-        "hookleftarrow" to "↩",
-        "rightharpoonup" to "⇀",
-        "rightharpoondown" to "⇁",
-        "rightleftharpoons" to "⇌",
-        // Big operators & calculus
-        "sum" to "∑",
-        "prod" to "∏",
-        "coprod" to "∐",
-        "int" to "∫",
-        "iint" to "∬",
-        "iiint" to "∭",
-        "oint" to "∮",
-        "bigcup" to "⋃",
-        "bigcap" to "⋂",
-        "bigsqcup" to "⨆",
-        "bigvee" to "⋁",
-        "bigwedge" to "⋀",
-        "bigoplus" to "⨁",
-        "bigotimes" to "⨂",
-        "bigodot" to "⨀",
-        "partial" to "∂",
-        "nabla" to "∇",
-        "infty" to "∞",
-        // Misc math & geometry
-        "deg" to "°",
-        "angle" to "∠",
-        "measuredangle" to "∡",
-        "triangle" to "△",
-        "triangledown" to "▽",
-        "triangleleft" to "◁",
-        "triangleright" to "▷",
-        "square" to "□",
-        "blacksquare" to "■",
-        "qed" to "∎",
-        "diamond" to "◇",
-        "lozenge" to "◊",
-        "dots" to "…",
-        "ldots" to "…",
-        "vdots" to "⋮",
-        "ddots" to "⋱",
-        "aleph" to "ℵ",
-        "hbar" to "ℏ",
-        "ell" to "ℓ",
-        "wp" to "℘",
-        "Re" to "ℜ",
-        "Im" to "ℑ",
-        "imath" to "ı",
-        "jmath" to "ȷ",
-        "prime" to "′",
-        "backprime" to "‵",
-        "checkmark" to "✓",
-        "S" to "§",
-        "P" to "¶",
-        "copyright" to "©",
-        "pounds" to "£",
-        "yen" to "¥",
-        "euro" to "€",
-        // Delimiters
-        "langle" to "⟨",
-        "rangle" to "⟩",
-        "lfloor" to "⌊",
-        "rfloor" to "⌋",
-        "lceil" to "⌈",
-        "rceil" to "⌉",
-        "lvert" to "|",
-        "rvert" to "|",
-        "vert" to "|",
-        "lVert" to "‖",
-        "rVert" to "‖",
-        "Vert" to "‖",
-        "backslash" to "\\",
-        "colon" to ":",
-        // Greek lowercase
-        "alpha" to "α",
-        "beta" to "β",
-        "gamma" to "γ",
-        "delta" to "δ",
-        "epsilon" to "ϵ",
-        "varepsilon" to "ε",
-        "zeta" to "ζ",
-        "eta" to "η",
-        "theta" to "θ",
-        "vartheta" to "ϑ",
-        "iota" to "ι",
-        "kappa" to "κ",
-        "lambda" to "λ",
-        "mu" to "μ",
-        "nu" to "ν",
-        "xi" to "ξ",
-        "pi" to "π",
-        "varpi" to "ϖ",
-        "rho" to "ρ",
-        "varrho" to "ϱ",
-        "sigma" to "σ",
-        "varsigma" to "ς",
-        "tau" to "τ",
-        "upsilon" to "υ",
-        "phi" to "ϕ",
-        "varphi" to "φ",
-        "chi" to "χ",
-        "psi" to "ψ",
-        "omega" to "ω",
-        // Greek uppercase
-        "Gamma" to "Γ",
-        "Delta" to "Δ",
-        "Theta" to "Θ",
-        "Lambda" to "Λ",
-        "Xi" to "Ξ",
-        "Pi" to "Π",
-        "Sigma" to "Σ",
-        "Upsilon" to "Υ",
-        "Phi" to "Φ",
-        "Psi" to "Ψ",
-        "Omega" to "Ω",
-        // Spacing & escaped punctuation
-        "," to "\u2009",
-        ";" to " ",
-        ":" to " ",
-        "!" to "",
-        " " to " ",
-        "enspace" to " ",
-        "thinspace" to "\u2009",
-        "quad" to "  ",
-        "qquad" to "    ",
-        "{" to "{",
-        "}" to "}",
-        "%" to "%",
-        "$" to "$",
-        "&" to "&",
-        "_" to "_",
-        "#" to "#",
-        "\\" to "\n",
-    )
+    private val TEX_SYMBOLS get() = MarkdownTexTables.TEX_SYMBOLS
+    private val TEX_UPRIGHT_OPERATORS get() = MarkdownTexTables.TEX_UPRIGHT_OPERATORS
+    private val TEX_LIMIT_OPERATOR_SYMBOLS get() = MarkdownTexTables.TEX_LIMIT_OPERATOR_SYMBOLS
+    private val TEX_BIG_INTEGRAL_SYMBOLS get() = MarkdownTexTables.TEX_BIG_INTEGRAL_SYMBOLS
+    private val TEX_DELIM_SIZE_MODIFIERS get() = MarkdownTexTables.TEX_DELIM_SIZE_MODIFIERS
+    private val TEX_IGNORED_COMMANDS get() = MarkdownTexTables.TEX_IGNORED_COMMANDS
 
-    private val TEX_UPRIGHT_OPERATORS = hashSetOf(
-        "sin", "cos", "tan", "cot", "sec", "csc",
-        "arcsin", "arccos", "arctan",
-        "sinh", "cosh", "tanh", "coth",
-        "log", "ln", "lg", "exp",
-        "det", "dim", "ker", "gcd", "lcm", "hom", "arg", "Pr",
-        "lim", "limsup", "liminf", "max", "min", "sup", "inf",
-        "mod", "bmod",
-    )
+    // Lazily initialized by JVM classloader only when a TeX math expression is actually parsed.
+    private object MarkdownTexTables {
+        val TEX_COLOR_CMD_REGEX = Regex("""\\(colorbox|textcolor)\b\s*""")
+        val TEX_COMMAND_REGEX = Regex("""\\([a-zA-Z]+|[^a-zA-Z\s])""")
+        val TEX_BEGIN_ENV_REGEX = Regex("""\\begin\s*\{([^}]+)\}""")
+        val TEX_END_ENV_REGEX = Regex("""\\end\s*\{([^}]+)\}""")
+        val TEX_ROW_SPACING_REGEX = Regex("""\s*\[[^\]]*]""")
+        val TEX_FUNCTION_CALL_REGEX = Regex("""^[A-Za-z]\([^()\s]+\)$""")
 
-    private val TEX_LIMIT_OPERATOR_SYMBOLS = hashSetOf(
-        "∑", "∏", "∐", "⋃", "⋂", "⨆", "⋁", "⋀", "⨁", "⨂", "⨀",
-        "lim", "limsup", "liminf", "max", "min", "sup", "inf", "Pr", "det",
-    )
+        val TEX_SYMBOLS = mapOf(
+            // Binary operators & arithmetic
+            "pm" to "±",
+            "mp" to "∓",
+            "times" to "×",
+            "cdot" to "·",
+            "cdots" to "⋯",
+            "div" to "÷",
+            "ast" to "∗",
+            "star" to "⋆",
+            "circ" to "∘",
+            "bullet" to "•",
+            "oplus" to "⊕",
+            "ominus" to "⊖",
+            "otimes" to "⊗",
+            "oslash" to "⊘",
+            "odot" to "⊙",
+            "wedge" to "∧",
+            "land" to "∧",
+            "vee" to "∨",
+            "lor" to "∨",
+            "lnot" to "¬",
+            "neg" to "¬",
+            "setminus" to "∖",
+            "wr" to "≀",
+            "dagger" to "†",
+            "ddagger" to "‡",
+            "amalg" to "⨿",
+            // Relations
+            "le" to "≤",
+            "leq" to "≤",
+            "leqslant" to "⩽",
+            "ge" to "≥",
+            "geq" to "≥",
+            "geqslant" to "⩾",
+            "ne" to "≠",
+            "neq" to "≠",
+            "approx" to "≈",
+            "equiv" to "≡",
+            "sim" to "∼",
+            "simeq" to "≃",
+            "cong" to "≅",
+            "propto" to "∝",
+            "doteq" to "≐",
+            "asymp" to "≍",
+            "ll" to "≪",
+            "gg" to "≫",
+            "prec" to "≺",
+            "succ" to "≻",
+            "preceq" to "⪯",
+            "succeq" to "⪰",
+            "mid" to "∣",
+            "nmid" to "∤",
+            "vdash" to "⊢",
+            "dashv" to "⊣",
+            "models" to "⊨",
+            "vDash" to "⊨",
+            "perp" to "⊥",
+            "parallel" to "∥",
+            // Set & logic
+            "forall" to "∀",
+            "exists" to "∃",
+            "nexists" to "∄",
+            "in" to "∈",
+            "notin" to "∉",
+            "ni" to "∋",
+            "subset" to "⊂",
+            "subseteq" to "⊆",
+            "subsetneq" to "⊊",
+            "supset" to "⊃",
+            "supseteq" to "⊇",
+            "supsetneq" to "⊋",
+            "sqsubseteq" to "⊑",
+            "sqsupseteq" to "⊒",
+            "cup" to "∪",
+            "cap" to "∩",
+            "sqcup" to "⊔",
+            "sqcap" to "⊓",
+            "emptyset" to "∅",
+            "varnothing" to "∅",
+            "top" to "⊤",
+            "bot" to "⊥",
+            "therefore" to "∴",
+            "because" to "∵",
+            // Arrows
+            "to" to "→",
+            "rightarrow" to "→",
+            "leftarrow" to "←",
+            "gets" to "←",
+            "leftrightarrow" to "↔",
+            "Rightarrow" to "⇒",
+            "implies" to "⇒",
+            "Leftarrow" to "⇐",
+            "impliedby" to "⇐",
+            "Leftrightarrow" to "⇔",
+            "iff" to "⇔",
+            "mapsto" to "↦",
+            "longmapsto" to "⟼",
+            "longrightarrow" to "⟶",
+            "longleftarrow" to "⟵",
+            "longleftrightarrow" to "⟷",
+            "Longrightarrow" to "⟹",
+            "Longleftarrow" to "⟸",
+            "Longleftrightarrow" to "⟺",
+            "uparrow" to "↑",
+            "downarrow" to "↓",
+            "updownarrow" to "↕",
+            "Uparrow" to "⇑",
+            "Downarrow" to "⇓",
+            "Updownarrow" to "⇕",
+            "nearrow" to "↗",
+            "searrow" to "↘",
+            "swarrow" to "↙",
+            "nwarrow" to "↖",
+            "hookrightarrow" to "↪",
+            "hookleftarrow" to "↩",
+            "rightharpoonup" to "⇀",
+            "rightharpoondown" to "⇁",
+            "rightleftharpoons" to "⇌",
+            // Big operators & calculus
+            "sum" to "∑",
+            "prod" to "∏",
+            "coprod" to "∐",
+            "int" to "∫",
+            "iint" to "∬",
+            "iiint" to "∭",
+            "oint" to "∮",
+            "bigcup" to "⋃",
+            "bigcap" to "⋂",
+            "bigsqcup" to "⨆",
+            "bigvee" to "⋁",
+            "bigwedge" to "⋀",
+            "bigoplus" to "⨁",
+            "bigotimes" to "⨂",
+            "bigodot" to "⨀",
+            "partial" to "∂",
+            "nabla" to "∇",
+            "infty" to "∞",
+            // Misc math & geometry
+            "deg" to "°",
+            "angle" to "∠",
+            "measuredangle" to "∡",
+            "triangle" to "△",
+            "triangledown" to "▽",
+            "triangleleft" to "◁",
+            "triangleright" to "▷",
+            "square" to "□",
+            "blacksquare" to "■",
+            "qed" to "∎",
+            "diamond" to "◇",
+            "lozenge" to "◊",
+            "dots" to "…",
+            "ldots" to "…",
+            "vdots" to "⋮",
+            "ddots" to "⋱",
+            "aleph" to "ℵ",
+            "hbar" to "ℏ",
+            "ell" to "ℓ",
+            "wp" to "℘",
+            "Re" to "ℜ",
+            "Im" to "ℑ",
+            "imath" to "ı",
+            "jmath" to "ȷ",
+            "prime" to "′",
+            "backprime" to "‵",
+            "checkmark" to "✓",
+            "S" to "§",
+            "P" to "¶",
+            "copyright" to "©",
+            "pounds" to "£",
+            "yen" to "¥",
+            "euro" to "€",
+            // Delimiters
+            "langle" to "⟨",
+            "rangle" to "⟩",
+            "lfloor" to "⌊",
+            "rfloor" to "⌋",
+            "lceil" to "⌈",
+            "rceil" to "⌉",
+            "lvert" to "|",
+            "rvert" to "|",
+            "vert" to "|",
+            "lVert" to "‖",
+            "rVert" to "‖",
+            "Vert" to "‖",
+            "backslash" to "\\",
+            "colon" to ":",
+            // Greek lowercase
+            "alpha" to "α",
+            "beta" to "β",
+            "gamma" to "γ",
+            "delta" to "δ",
+            "epsilon" to "ϵ",
+            "varepsilon" to "ε",
+            "zeta" to "ζ",
+            "eta" to "η",
+            "theta" to "θ",
+            "vartheta" to "ϑ",
+            "iota" to "ι",
+            "kappa" to "κ",
+            "lambda" to "λ",
+            "mu" to "μ",
+            "nu" to "ν",
+            "xi" to "ξ",
+            "pi" to "π",
+            "varpi" to "ϖ",
+            "rho" to "ρ",
+            "varrho" to "ϱ",
+            "sigma" to "σ",
+            "varsigma" to "ς",
+            "tau" to "τ",
+            "upsilon" to "υ",
+            "phi" to "ϕ",
+            "varphi" to "φ",
+            "chi" to "χ",
+            "psi" to "ψ",
+            "omega" to "ω",
+            // Greek uppercase
+            "Gamma" to "Γ",
+            "Delta" to "Δ",
+            "Theta" to "Θ",
+            "Lambda" to "Λ",
+            "Xi" to "Ξ",
+            "Pi" to "Π",
+            "Sigma" to "Σ",
+            "Upsilon" to "Υ",
+            "Phi" to "Φ",
+            "Psi" to "Ψ",
+            "Omega" to "Ω",
+            // Spacing & escaped punctuation
+            "," to "\u2009",
+            ";" to " ",
+            ":" to " ",
+            "!" to "",
+            " " to " ",
+            "enspace" to " ",
+            "thinspace" to "\u2009",
+            "quad" to "  ",
+            "qquad" to "    ",
+            "{" to "{",
+            "}" to "}",
+            "%" to "%",
+            "$" to "$",
+            "&" to "&",
+            "_" to "_",
+            "#" to "#",
+            "\\" to "\n",
+        )
 
-    private val TEX_BIG_INTEGRAL_SYMBOLS = hashSetOf(
-        "∫", "∬", "∭", "∮",
-    )
+        val TEX_UPRIGHT_OPERATORS = hashSetOf(
+            "sin", "cos", "tan", "cot", "sec", "csc",
+            "arcsin", "arccos", "arctan",
+            "sinh", "cosh", "tanh", "coth",
+            "log", "ln", "lg", "exp",
+            "det", "dim", "ker", "gcd", "lcm", "hom", "arg", "Pr",
+            "lim", "limsup", "liminf", "max", "min", "sup", "inf",
+            "mod", "bmod",
+        )
 
-    private val TEX_DELIM_SIZE_MODIFIERS = hashSetOf(
-        "big", "Big", "bigg", "Bigg",
-        "bigl", "Bigl", "biggl", "Biggl",
-        "bigr", "Bigr", "biggr", "Biggr",
-        "bigm", "Bigm", "biggm", "Biggm",
-    )
+        val TEX_LIMIT_OPERATOR_SYMBOLS = hashSetOf(
+            "∑", "∏", "∐", "⋃", "⋂", "⨆", "⋁", "⋀", "⨁", "⨂", "⨀",
+            "lim", "limsup", "liminf", "max", "min", "sup", "inf", "Pr", "det",
+        )
 
-    private val TEX_IGNORED_COMMANDS = hashSetOf(
-        "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
-        "notag", "nonumber", "allowbreak", "mathstrut",
-    )
+        val TEX_BIG_INTEGRAL_SYMBOLS = hashSetOf(
+            "∫", "∬", "∭", "∮",
+        )
+
+        val TEX_DELIM_SIZE_MODIFIERS = hashSetOf(
+            "big", "Big", "bigg", "Bigg",
+            "bigl", "Bigl", "biggl", "Biggl",
+            "bigr", "Bigr", "biggr", "Biggr",
+            "bigm", "Bigm", "biggm", "Biggm",
+        )
+
+        val TEX_IGNORED_COMMANDS = hashSetOf(
+            "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
+            "notag", "nonumber", "allowbreak", "mathstrut",
+        )
+    }
 
     private fun mapSuperscriptChar(c: Char): Char = when (c) {
         '0' -> '⁰'; '1' -> '¹'; '2' -> '²'; '3' -> '³'; '4' -> '⁴'
@@ -698,9 +736,10 @@ object MessageMarkdownParser {
         }
     }
 
-    fun parse(source: String): List<MarkdownBlock> {
+    @JvmOverloads
+    fun parse(source: String, cacheResult: Boolean = true): List<MarkdownBlock> {
         if (source.isEmpty()) return emptyList()
-        if (source.length <= MAX_CACHEABLE_SOURCE_LEN) {
+        if (cacheResult && source.length <= MAX_CACHEABLE_SOURCE_LEN) {
             return parseCache.getOrPut(source) { parseUncached(source) }
         }
         return parseUncached(source)

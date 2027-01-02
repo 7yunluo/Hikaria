@@ -94,18 +94,139 @@ data class AiSummaryChunk(
 )
 
 @Immutable
-data class AiSummaryPreparedInput(
+class AiSummaryPreparedInput(
     val roomName: String,
     val isGroup: Boolean,
     val range: AiSummaryRange,
     val refs: List<AiSummaryMessageRef>,
     val refByIndex: Map<Int, AiSummaryMessageRef>,
     val chunks: List<AiSummaryChunk>,
-    val transcript: String,
+    transcript: String = "",
     val timeSpanLabel: String,
     val totalCandidates: Int,
     val imageCandidates: List<AiSummaryImageCandidate> = emptyList(),
-)
+) {
+    private val explicitTranscript: String = transcript
+
+    @Transient
+    private var cachedTranscript: String? = if (transcript.isNotEmpty()) transcript else null
+
+    /**
+     * Full transcript text. When [chunks] has multiple entries and no explicit transcript was
+     * pre-materialized, computes and caches the joined transcript lazily on first read to avoid
+     * doubling transcript heap during multi-chunk summarization.
+     */
+    val transcript: String
+        get() {
+            cachedTranscript?.let { return it }
+            val computed = when (chunks.size) {
+                0 -> ""
+                1 -> chunks[0].transcript
+                else -> buildString(chunks.sumOf { it.transcript.length + 1 }) {
+                    for (i in chunks.indices) {
+                        if (i > 0) append('\n')
+                        append(chunks[i].transcript)
+                    }
+                }
+            }
+            cachedTranscript = computed
+            return computed
+        }
+
+    internal val hasMaterializedTranscript: Boolean
+        get() = cachedTranscript != null
+
+    fun copy(
+        roomName: String = this.roomName,
+        isGroup: Boolean = this.isGroup,
+        range: AiSummaryRange = this.range,
+        refs: List<AiSummaryMessageRef> = this.refs,
+        refByIndex: Map<Int, AiSummaryMessageRef> = this.refByIndex,
+        chunks: List<AiSummaryChunk> = this.chunks,
+        transcript: String = this.explicitTranscript,
+        timeSpanLabel: String = this.timeSpanLabel,
+        totalCandidates: Int = this.totalCandidates,
+        imageCandidates: List<AiSummaryImageCandidate> = this.imageCandidates,
+    ): AiSummaryPreparedInput = AiSummaryPreparedInput(
+        roomName = roomName,
+        isGroup = isGroup,
+        range = range,
+        refs = refs,
+        refByIndex = refByIndex,
+        chunks = chunks,
+        transcript = transcript,
+        timeSpanLabel = timeSpanLabel,
+        totalCandidates = totalCandidates,
+        imageCandidates = imageCandidates,
+    )
+
+    operator fun component1(): String = roomName
+    operator fun component2(): Boolean = isGroup
+    operator fun component3(): AiSummaryRange = range
+    operator fun component4(): List<AiSummaryMessageRef> = refs
+    operator fun component5(): Map<Int, AiSummaryMessageRef> = refByIndex
+    operator fun component6(): List<AiSummaryChunk> = chunks
+    operator fun component7(): String = transcript
+    operator fun component8(): String = timeSpanLabel
+    operator fun component9(): Int = totalCandidates
+    operator fun component10(): List<AiSummaryImageCandidate> = imageCandidates
+
+    private fun computeTranscriptHashWithoutAllocation(): Int {
+        if (explicitTranscript.isNotEmpty()) return explicitTranscript.hashCode()
+        return when (chunks.size) {
+            0 -> 0
+            1 -> chunks[0].transcript.hashCode()
+            else -> {
+                var h = 0
+                for (i in chunks.indices) {
+                    if (i > 0) h = 31 * h + '\n'.code
+                    val t = chunks[i].transcript
+                    for (j in t.indices) {
+                        h = 31 * h + t[j].code
+                    }
+                }
+                h
+            }
+        }
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AiSummaryPreparedInput) return false
+        if (roomName != other.roomName ||
+            isGroup != other.isGroup ||
+            range != other.range ||
+            refs != other.refs ||
+            refByIndex != other.refByIndex ||
+            chunks != other.chunks ||
+            timeSpanLabel != other.timeSpanLabel ||
+            totalCandidates != other.totalCandidates ||
+            imageCandidates != other.imageCandidates
+        ) {
+            return false
+        }
+        if (explicitTranscript.isEmpty() && other.explicitTranscript.isEmpty()) return true
+        if (explicitTranscript == other.explicitTranscript) return true
+        return transcript == other.transcript
+    }
+
+    override fun hashCode(): Int {
+        var result = roomName.hashCode()
+        result = 31 * result + isGroup.hashCode()
+        result = 31 * result + range.hashCode()
+        result = 31 * result + refs.hashCode()
+        result = 31 * result + refByIndex.hashCode()
+        result = 31 * result + chunks.hashCode()
+        result = 31 * result + computeTranscriptHashWithoutAllocation()
+        result = 31 * result + timeSpanLabel.hashCode()
+        result = 31 * result + totalCandidates
+        result = 31 * result + imageCandidates.hashCode()
+        return result
+    }
+
+    override fun toString(): String =
+        "AiSummaryPreparedInput(roomName=$roomName, isGroup=$isGroup, range=$range, refs=${refs.size}, chunks=${chunks.size}, timeSpanLabel=$timeSpanLabel, totalCandidates=$totalCandidates)"
+}
 
 enum class AiSummaryTaskPhase {
     IDLE,
@@ -305,6 +426,7 @@ object AiSummaryTimeCodec {
         """^(\d{1,2})[-/.](\d{1,2})\s+(\d{1,2})[:：](\d{1,2})(?:[:：](\d{1,2}))?$""",
     )
     private val TIME_ONLY_REGEX = Regex("""^(\d{1,2})[:：](\d{1,2})(?:[:：](\d{1,2}))?$""")
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     fun formatInput(
         epochMs: Long,
@@ -352,7 +474,7 @@ object AiSummaryTimeCodec {
         nowMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): Long? {
-        val trimmed = raw.trim().replace(Regex("\\s+"), " ")
+        val trimmed = raw.trim().replace(WHITESPACE_REGEX, " ")
         if (trimmed.isEmpty()) return null
         val nowZdt = Instant.ofEpochMilli(nowMs).atZone(zoneId)
 
@@ -426,7 +548,9 @@ object AiMessageSummaryEngine {
     private const val MAX_SNIPPET_CHARS = 72
 
     private val FMT_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+    private val FMT_MD: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd", Locale.getDefault())
     private val FMT_MD_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.getDefault())
+    private val WHITESPACE_REGEX: Regex = Regex("\\s+")
 
     fun defaultRange(unreadContext: AiSummaryUnreadContext?): AiSummaryRange =
         if (unreadContext?.hasUnread == true) AiSummaryRange.FROM_UNREAD else AiSummaryRange.TODAY
@@ -585,7 +709,7 @@ object AiMessageSummaryEngine {
             refs = refs,
             refByIndex = refByIndex,
             chunks = chunks,
-            transcript = lines.joinToString("\n") { it.text },
+            transcript = "",
             timeSpanLabel = timeSpanLabel,
             totalCandidates = tree.messageCount,
             imageCandidates = allImageCandidates,
@@ -627,14 +751,29 @@ object AiMessageSummaryEngine {
         } else {
             ""
         }
-        return buildList {
-            add("合并转发标题：${tree.title.ifBlank { "聊天记录" }}")
-            if (prepared.timeSpanLabel.isNotBlank()) add("记录时间范围：${prepared.timeSpanLabel}")
-            add("共 ${prepared.refs.size} 条消息$nestedLabel${if (attachedImageCount > 0) "，附带 $attachedImageCount 张图片" else ""}")
-            if (focusHint.isNotBlank()) add("特别关注点：${focusHint.trim()}")
-            add("")
-            add(prepared.transcript)
-        }.joinToString("\n")
+        return buildString {
+            append("合并转发标题：").append(tree.title.ifBlank { "聊天记录" }).append('\n')
+            if (prepared.timeSpanLabel.isNotBlank()) {
+                append("记录时间范围：").append(prepared.timeSpanLabel).append('\n')
+            }
+            append("共 ").append(prepared.refs.size).append(" 条消息").append(nestedLabel)
+            if (attachedImageCount > 0) {
+                append("，附带 ").append(attachedImageCount).append(" 张图片")
+            }
+            append('\n')
+            if (focusHint.isNotBlank()) {
+                append("特别关注点：").append(focusHint.trim()).append('\n')
+            }
+            append('\n')
+            if (prepared.chunks.isNotEmpty()) {
+                for (i in prepared.chunks.indices) {
+                    if (i > 0) append('\n')
+                    append(prepared.chunks[i].transcript)
+                }
+            } else {
+                append(prepared.transcript)
+            }
+        }
     }
 
     fun selectImageCandidatesForRequest(
@@ -856,11 +995,8 @@ object AiMessageSummaryEngine {
             )
         }
 
-        val fullTranscript = if (chunks.size == 1) {
-            chunks[0].transcript
-        } else {
-            formattedLines.joinToString("\n")
-        }
+        // Leave explicit transcript empty so single-chunk returns chunks[0].transcript directly
+        // and multi-chunk computes the concatenated transcript lazily only if accessed.
         val timeSpanLabel = buildTimeSpanLabel(ranged.first(), ranged.last(), nowMs, zoneId)
         return AiSummaryPreparedInput(
             roomName = roomName,
@@ -869,7 +1005,7 @@ object AiMessageSummaryEngine {
             refs = refs,
             refByIndex = refByIndex,
             chunks = chunks,
-            transcript = fullTranscript,
+            transcript = "",
             timeSpanLabel = timeSpanLabel,
             totalCandidates = ranged.size,
             imageCandidates = allImageCandidates,
@@ -1077,7 +1213,7 @@ object AiMessageSummaryEngine {
             val dayPrefix = when (firstZdt.toLocalDate()) {
                 today -> "今天"
                 today.minusDays(1) -> "昨天"
-                else -> firstZdt.format(DateTimeFormatter.ofPattern("MM-dd", Locale.getDefault()))
+                else -> firstZdt.format(FMT_MD)
             }
             "$dayPrefix ${firstZdt.format(FMT_HM)} ~ ${lastZdt.format(FMT_HM)}"
         } else {
@@ -1231,7 +1367,7 @@ object AiMessageSummaryEngine {
     }
 
     private fun collapseWhitespace(raw: String): String =
-        raw.trim().replace(Regex("\\s+"), " ")
+        raw.trim().replace(WHITESPACE_REGEX, " ")
 
     private fun truncateText(raw: String, maxLen: Int): String =
         if (raw.length <= maxLen) raw else raw.take((maxLen - 1).coerceAtLeast(1)) + "…"
@@ -1243,6 +1379,8 @@ object AiSummaryParser {
     private const val BURST_TIME_WINDOW_MS = 3L * 60_000L
 
     private val HEADING_REGEX = Regex("""^(#{1,6})\s+(.+?)\s*#*\s*$""")
+    private val HEADING_PREFIX_REGEX = Regex("""^#{1,6}\s+""", RegexOption.MULTILINE)
+    private val BOLD_INLINE_REGEX = Regex("""\*\*([^*]+)\*\*""")
     private val BULLET_REGEX = Regex("""^(\s*)(?:[-*•+]|(\d+)[.)])\s+(.+)$""")
     private val CITATION_BRACKET_REGEX = Regex(
         """[\[【]\s*#\s*\d+(?:\s*(?:[-~～—–]\s*#?\s*\d+|[,，、;；]\s*#?\s*\d+))*\s*[\]】]""",
@@ -1289,7 +1427,7 @@ object AiSummaryParser {
                 flushParagraph()
                 val level = headingMatch.groupValues[1].length
                 val title = headingMatch.groupValues[2]
-                    .replace(Regex("""\*\*([^*]+)\*\*"""), "$1")
+                    .replace(BOLD_INLINE_REGEX, "$1")
                     .trim()
                 if (title.isNotEmpty()) {
                     blocks.add(AiSummaryBlock.Heading(level = level, text = title))
@@ -1331,8 +1469,8 @@ object AiSummaryParser {
                     "${ref.senderName} ${ref.timeText}"
                 }
             }
-        }.replace(Regex("""^#{1,6}\s+""", RegexOption.MULTILINE), "")
-            .replace(Regex("""\*\*([^*]+)\*\*"""), "$1")
+        }.replace(HEADING_PREFIX_REGEX, "")
+            .replace(BOLD_INLINE_REGEX, "$1")
             .trim()
     }
 

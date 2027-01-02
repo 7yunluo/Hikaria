@@ -53,6 +53,9 @@ import im.yunluo7.hikaria.data.StickerSyncTransport
 import im.yunluo7.hikaria.data.VoiceLoginQrResult
 import im.yunluo7.hikaria.data.VoiceSignalingTransport
 import im.yunluo7.hikaria.data.computeGroupFileCommitTimeoutMs
+import im.yunluo7.hikaria.data.copyBoundedStreamToFile
+import im.yunluo7.hikaria.data.readBoundedBytesOrThrow
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.VoiceCallJsonCodec
 import im.yunluo7.hikaria.model.VoiceGroupCallStatus
@@ -97,6 +100,7 @@ import io.socket.engineio.client.EngineIOException
 import io.socket.engineio.client.transports.Polling
 import io.socket.engineio.client.transports.WebSocket
 import io.socket.thread.EventThread
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -109,14 +113,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -124,8 +131,10 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.Proxy
+import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -253,14 +262,7 @@ interface BridgeCallbacks {
 class BridgeClient(
     private val callbacks: BridgeCallbacks,
 ) {
-    private val baseHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .dispatcher(
-            Dispatcher().apply {
-                maxRequests = 64
-                maxRequestsPerHost = 12
-            },
-        )
-        .connectionPool(ConnectionPool(10, 5, TimeUnit.MINUTES))
+    private val baseHttpClient: OkHttpClient = SharedHttpClients.baseClient.newBuilder()
         .retryOnConnectionFailure(true)
         .build()
 
@@ -304,10 +306,13 @@ class BridgeClient(
         .writeTimeout(180, TimeUnit.SECONDS)
         .build()
 
-    internal fun buildMediaUploadPostRequest(url: String, jsonBody: String): Request = Request.Builder()
+    internal fun buildMediaUploadPostRequest(url: String, jsonBody: String): Request =
+        buildMediaUploadPostRequest(url = url, body = jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+
+    internal fun buildMediaUploadPostRequest(url: String, body: RequestBody): Request = Request.Builder()
         .url(url)
         .header("Connection", "close")
-        .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+        .post(body)
         .build()
 
     internal fun uploadRetryOnConnectionFailureForTest(): Boolean =
@@ -647,6 +652,24 @@ class BridgeClient(
         synchronized(socketLock) {
             disconnectLocked()
         }
+    }
+
+    /**
+     * Evicts idle HTTP connections held by this client's pools (safe to call while connected or
+     * in background/idle memory trim).
+     */
+    fun evictIdleConnections() {
+        runCatching { baseHttpClient.connectionPool.evictAll() }
+        runCatching { uploadConnectionPool.evictAll() }
+    }
+
+    /**
+     * Disconnects the active Socket.IO session and evicts idle HTTP connections. Call when
+     * tearing down a [BridgeClient] (e.g., account switch or app shutdown).
+     */
+    fun close() {
+        disconnect()
+        evictIdleConnections()
     }
 
     private fun disconnectLocked() {
@@ -1345,7 +1368,7 @@ class BridgeClient(
                     "fetchMessages",
                     roomId,
                     options,
-                    Ack { args ->
+                    createCancellableAck(cont) { args ->
                         if (cont.isActive) {
                             cont.resume(args)
                         }
@@ -1369,7 +1392,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
                     "getFriendsFallback",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -1390,7 +1413,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
                     "getGroups",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -1430,7 +1453,7 @@ class BridgeClient(
                 s.emit(
                     "getSendMessageStatus",
                     cleanId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) {
                             cont.resume(ackArgs.firstOrNull() as? JSONObject)
                         }
@@ -1551,7 +1574,7 @@ class BridgeClient(
             suspendCancellableCoroutine<String?> { cont ->
                 s.emit(
                     "requestToken",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull()?.toString())
                     },
                 )
@@ -1564,13 +1587,12 @@ class BridgeClient(
                 onFileHashReady?.let { callback ->
                     callback(BridgeJsonMapper.sha256LowerHex(bytes))
                 }
-                val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
-                val dataUri = "data:$mimeType;base64,$b64"
+                val sentinel = newStreamingMediaSentinel()
                 val payload = BridgeJsonMapper.buildSendMessagePayload(
                     roomId = roomId,
                     content = caption,
                     replyTo = replyTo,
-                    mediaBase64 = listOf(dataUri to mimeType),
+                    mediaBase64 = listOf(sentinel to mimeType),
                     sticker = sticker,
                     atMentions = atMentions,
                     audioFileMeta = if (mimeType.startsWith("audio/", ignoreCase = true)) {
@@ -1583,9 +1605,15 @@ class BridgeClient(
                     clientMsgId = clientMsgId,
                     hikariaMarkdown = hikariaMarkdown,
                 )
+                val requestBody = createStreamingMediaJsonBody(
+                    payloadTemplate = payload,
+                    sentinel = sentinel,
+                    mediaBytes = bytes,
+                    mimeType = mimeType,
+                )
                 val request = buildMediaUploadPostRequest(
                     url = "${baseUrl.trimEnd('/')}/api/$token/sendMessage",
-                    jsonBody = payload.toString(),
+                    body = requestBody,
                 )
                 val activeUpload = if (BridgeHealthClient.isLocalAddress(baseUrl)) localUploadHttpClient else uploadHttpClient
                 currentCoroutineContext().ensureActive()
@@ -1615,7 +1643,13 @@ class BridgeClient(
                         throw IllegalStateException(msg)
                     }
                     if (onAck != null) {
-                        val bodyText = runCatching { res.body?.string() }.getOrNull()?.trim().orEmpty()
+                        val bodyText = runCatching {
+                            readBoundedStringOrThrow(
+                                body = res.body,
+                                maxBytes = MAX_HTTP_JSON_RESPONSE_BYTES,
+                                tooLargeMessage = "消息发送回执过大",
+                            )
+                        }.getOrNull()?.trim().orEmpty()
                         if (bodyText.startsWith("{")) {
                             val parsed = runCatching { parseBridgeSendAck(JSONObject(bodyText)) }.getOrNull()
                             if (parsed != null) {
@@ -1659,7 +1693,7 @@ class BridgeClient(
                     fileName,
                     fileHash,
                     totalSize,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -1716,6 +1750,10 @@ class BridgeClient(
             val retryBackoffsMs = longArrayOf(600L, 1500L, 3000L, 5000L)
             var offset = 0L
             var rewindCount = 0
+            // Reuse one 512 KB chunk buffer on the happy path (attempt == 0 && ackOk) instead of
+            // allocating a fresh humongous ByteArray per chunk. Never mutate a buffer after a
+            // timeout/retry in case Engine.IO still holds a reference to it in flight.
+            var reusableChunkBuf: ByteArray? = null
             // Reuse one open RandomAccessFile handle across all chunks instead of open()/close() per 512KB chunk.
             val raf = withContext(Dispatchers.IO) { RandomAccessFile(file, "r") }
             try {
@@ -1725,11 +1763,15 @@ class BridgeClient(
                     val len = (end - offset).toInt()
                     var rewound = false
                     if (offset !in uploadedOffsets) {
+                        val borrowedBuf = if (len == chunkSize) {
+                            reusableChunkBuf.also { reusableChunkBuf = null } ?: ByteArray(chunkSize)
+                        } else {
+                            ByteArray(len)
+                        }
                         val (chunk, chunkHash) = withContext(Dispatchers.IO) {
-                            val buf = ByteArray(len)
                             raf.seek(offset)
-                            raf.readFully(buf)
-                            buf to BridgeJsonMapper.sha256LowerHex(buf)
+                            raf.readFully(borrowedBuf, 0, len)
+                            borrowedBuf to BridgeJsonMapper.sha256LowerHex(borrowedBuf)
                         }
                         var uploaded = false
                         var needReinit = false
@@ -1763,7 +1805,7 @@ class BridgeClient(
                                         offset,
                                         chunk,
                                         chunkHash,
-                                        Ack { ackArgs ->
+                                        createCancellableAck(cont) { ackArgs ->
                                             val ok = ackArgs.firstOrNull() as? Boolean ?: false
                                             if (cont.isActive) cont.resume(ok)
                                         },
@@ -1771,6 +1813,9 @@ class BridgeClient(
                                 }
                             } == true
                             if (ackOk) {
+                                if (attempt == 0 && chunk.size == chunkSize) {
+                                    reusableChunkBuf = chunk
+                                }
                                 uploadedOffsets.add(offset)
                                 uploaded = true
                                 break
@@ -1918,7 +1963,7 @@ class BridgeClient(
                     fileName,
                     fileHash,
                     totalSize,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -1938,9 +1983,13 @@ class BridgeClient(
             while (offset < fileBytes.size) {
                 val end = minOf(offset + chunkSize, fileBytes.size)
                 if (offset !in uploadedOffsets) {
-                    val (chunk, chunkHash) = withContext(Dispatchers.Default) {
-                        val slice = fileBytes.copyOfRange(offset, end)
-                        slice to BridgeJsonMapper.sha256LowerHex(slice)
+                    val (chunk, chunkHash) = if (offset == 0 && end == fileBytes.size) {
+                        fileBytes to fileHash
+                    } else {
+                        withContext(Dispatchers.Default) {
+                            val slice = fileBytes.copyOfRange(offset, end)
+                            slice to BridgeJsonMapper.sha256LowerHex(slice)
+                        }
                     }
                     var uploaded = false
                     for (attempt in 0..2) {
@@ -1955,7 +2004,7 @@ class BridgeClient(
                                     offset,
                                     chunk,
                                     chunkHash,
-                                    Ack { ackArgs ->
+                                    createCancellableAck(cont) { ackArgs ->
                                         val ok = ackArgs.firstOrNull() as? Boolean ?: false
                                         if (cont.isActive) cont.resume(ok)
                                     },
@@ -2047,7 +2096,7 @@ class BridgeClient(
                 s.emit(
                     "requestGfsToken",
                     groupId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val raw = ackArgs.firstOrNull()
                         val str = if (raw == null || raw == JSONObject.NULL) "" else raw.toString()
                         if (cont.isActive) cont.resume(str)
@@ -2092,7 +2141,7 @@ class BridgeClient(
                     groupId,
                     targetPid,
                     fileName,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2112,7 +2161,7 @@ class BridgeClient(
                 s.emit(
                     "getGroupMembers",
                     groupId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -2136,7 +2185,7 @@ class BridgeClient(
                     "getGroupFileMeta",
                     groupId,
                     fid,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2159,7 +2208,7 @@ class BridgeClient(
                 s.emit(
                     "getPrivateFileUrl",
                     cleanId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val raw = ackArgs.firstOrNull()
                         val resolved = when (raw) {
                             is JSONObject -> raw.optString("url", "")
@@ -2187,7 +2236,7 @@ class BridgeClient(
                 s.emit(
                     "getMsgNewURL",
                     cleanId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val raw = ackArgs.firstOrNull()
                         val value = if (raw == null || raw == JSONObject.NULL) "" else raw.toString()
                         if (cont.isActive) cont.resume(value)
@@ -2213,7 +2262,7 @@ class BridgeClient(
                     "getNTPicURLbyFileid",
                     cleanId,
                     effectiveAppId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val raw = ackArgs.firstOrNull()
                         val value = if (raw == null || raw == JSONObject.NULL) "" else raw.toString()
                         if (cont.isActive) cont.resume(value)
@@ -2258,7 +2307,7 @@ class BridgeClient(
                     senderId ?: JSONObject.NULL,
                     startTime ?: JSONObject.NULL,
                     endTime ?: JSONObject.NULL,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -2303,7 +2352,7 @@ class BridgeClient(
                 s.emit(
                     "searchMessagesMulti",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2388,7 +2437,7 @@ class BridgeClient(
                     "getForwardMsg",
                     resId,
                     cleanName,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -2408,7 +2457,7 @@ class BridgeClient(
                 s.emit(
                     "getRoamingStamp",
                     noCache,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -2429,7 +2478,7 @@ class BridgeClient(
                     "searchEmoticons",
                     keyword,
                     cursor,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2509,7 +2558,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "syncNotificationSettings",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2549,7 +2598,7 @@ class BridgeClient(
                 s.emit(
                     "getGroup",
                     groupId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2566,7 +2615,7 @@ class BridgeClient(
                 s.emit(
                     "getFriend",
                     userId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2584,7 +2633,7 @@ class BridgeClient(
                 s.emit(
                     "getUserProfile",
                     userId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2601,7 +2650,7 @@ class BridgeClient(
                 s.emit(
                     "getFriend",
                     userId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2625,7 +2674,7 @@ class BridgeClient(
                     gid,
                     userId,
                     noCache,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2644,7 +2693,7 @@ class BridgeClient(
                 s.emit(
                     "getGroup",
                     gid,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2663,7 +2712,7 @@ class BridgeClient(
                 s.emit(
                     "getGroup",
                     gid,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2691,7 +2740,7 @@ class BridgeClient(
                 s.emit(
                     "fetch7DaysHistory",
                     opts,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2724,7 +2773,7 @@ class BridgeClient(
                     messageId,
                     roomId,
                     currentLoadedMessagesCount.coerceAtLeast(0),
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2764,7 +2813,7 @@ class BridgeClient(
                     messageId,
                     before,
                     after,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -2791,7 +2840,7 @@ class BridgeClient(
                     "fetchMessageCalendar",
                     roomId,
                     tzOffsetMinutes,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2829,7 +2878,7 @@ class BridgeClient(
                     "fetchMessages",
                     roomId,
                     options,
-                    Ack { args ->
+                    createCancellableAck(cont) { args ->
                         if (cont.isActive) cont.resume(args)
                     },
                 )
@@ -2851,7 +2900,7 @@ class BridgeClient(
                 s.emit(
                     "getRoom",
                     roomId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2866,7 +2915,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "getSystemMsg",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -2884,7 +2933,7 @@ class BridgeClient(
                     requestType,
                     flag,
                     accept,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val obj = ackArgs.firstOrNull() as? JSONObject
                         val parsed = if (obj != null) {
                             HandleRequestAck(
@@ -2993,7 +3042,7 @@ class BridgeClient(
                     "resolveUnreadTargetMessageId",
                     roomId,
                     unreadCount,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val raw = ackArgs.firstOrNull()
                         val msgId = if (raw == null || raw == JSONObject.NULL) null else raw.toString().takeIf { it.isNotBlank() }
                         if (cont.isActive) cont.resume(msgId)
@@ -3011,7 +3060,7 @@ class BridgeClient(
                     "markMessageUnread",
                     roomId,
                     messageId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val raw = ackArgs.firstOrNull()
                         val count = when {
                             raw is Number -> raw.toInt()
@@ -3047,7 +3096,7 @@ class BridgeClient(
                     roomId,
                     offset,
                     JSONObject.NULL,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -3074,7 +3123,7 @@ class BridgeClient(
                     senderId,
                     offset,
                     JSONObject.NULL,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -3119,7 +3168,7 @@ class BridgeClient(
                     groupId,
                     userId,
                     durationSec,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3141,7 +3190,7 @@ class BridgeClient(
                     groupId,
                     userId,
                     rejectAddRequest,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3158,7 +3207,7 @@ class BridgeClient(
                     "setGroupLeave",
                     groupId,
                     isDismiss,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3176,7 +3225,7 @@ class BridgeClient(
                     groupId,
                     userId,
                     card,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3201,7 +3250,7 @@ class BridgeClient(
                     groupId,
                     userId,
                     enable,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3225,7 +3274,7 @@ class BridgeClient(
                     userId,
                     title,
                     duration,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3242,7 +3291,7 @@ class BridgeClient(
                     "setGroupName",
                     groupId,
                     name,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3275,7 +3324,7 @@ class BridgeClient(
                     normalizedGroupId,
                     userId,
                     cleanComment,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3303,7 +3352,7 @@ class BridgeClient(
                     "deleteFriend",
                     userId,
                     block,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3334,7 +3383,7 @@ class BridgeClient(
                     "inviteFriend",
                     rawGroupId,
                     userId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull())
                     },
                 )
@@ -3357,7 +3406,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
                     "getIgnoredChats",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -3391,7 +3440,7 @@ class BridgeClient(
                 s.emit(
                     "removeMessages",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val obj = ackArgs.firstOrNull() as? JSONObject
                         if (cont.isActive) cont.resume(AckResult(obj))
                     },
@@ -3440,7 +3489,7 @@ class BridgeClient(
                 s.emit(
                     "setMessageReaction",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val raw = ackArgs.firstOrNull()
                         val msg = if (raw == null || raw == JSONObject.NULL) null else raw.toString()
                         if (cont.isActive) cont.resume(AckResult(msg))
@@ -3477,7 +3526,7 @@ class BridgeClient(
                 s.emit(
                     "getMessageReactionUsers",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val raw = ackArgs.firstOrNull() as? JSONObject
                         if (cont.isActive) cont.resume(AckResult(raw))
                     },
@@ -3499,7 +3548,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONArray?> { cont ->
                 s.emit(
                     "getDisabledFeatures",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONArray)
                     },
                 )
@@ -3520,7 +3569,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "getAccountConfig",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3569,7 +3618,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "getSelfProfile",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3603,7 +3652,7 @@ class BridgeClient(
                 s.emit(
                     event,
                     arg,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3639,7 +3688,7 @@ class BridgeClient(
                 s.emit(
                     "getCookies",
                     domain,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         val raw = ackArgs.firstOrNull()
                         val str = when (raw) {
                             is JSONObject -> raw.optString("cookies", "")
@@ -3685,7 +3734,7 @@ class BridgeClient(
         val rawGroupId = kotlin.math.abs(groupId)
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
-                val ack = Ack { ackArgs ->
+                val ack = createCancellableAck(cont) { ackArgs ->
                     if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                 }
                 if (msgSeq != null && msgSeq > 0L) {
@@ -3718,7 +3767,7 @@ class BridgeClient(
                     rawGroupId,
                     pageIndex,
                     pageSize,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3745,7 +3794,7 @@ class BridgeClient(
                     "getGroupHonorInfo",
                     rawGroupId,
                     type,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3774,6 +3823,18 @@ class BridgeClient(
             bytes: ByteArray,
             mtime: Long,
         ): Result<StickerSyncFileMeta> = uploadStickerFile(token, relPath, bytes, mtime)
+        override suspend fun downloadFileToFile(
+            token: String,
+            relPath: String,
+            destFile: File,
+            maxBytes: Long,
+        ): Result<Pair<String, Long?>> = downloadStickerFileToFile(token, relPath, destFile, maxBytes)
+        override suspend fun uploadFileFromFile(
+            token: String,
+            relPath: String,
+            file: File,
+            mtime: Long,
+        ): Result<StickerSyncFileMeta> = uploadStickerFileFromFile(token, relPath, file, mtime)
     }
 
     suspend fun requestStickerSyncToken(): Result<String> {
@@ -3782,7 +3843,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "stickerSync:requestToken",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3802,7 +3863,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "stickerSync:manifest",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3853,7 +3914,7 @@ class BridgeClient(
                 s.emit(
                     "stickerSync:mkdir",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3875,7 +3936,7 @@ class BridgeClient(
                 s.emit(
                     "stickerSync:delete",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3906,17 +3967,86 @@ class BridgeClient(
                     if (!resp.isSuccessful) {
                         error("下载表情失败 (HTTP ${resp.code})")
                     }
-                    val bytes = resp.body?.bytes() ?: error("响应内容为空")
+                    val respBody = resp.body ?: error("响应内容为空")
+                    val bytes = readBoundedBytesOrThrow(
+                        input = respBody.byteStream(),
+                        maxBytes = STICKER_SYNC_MAX_FILE_BYTES,
+                        tooLargeMessage = "表情文件超过 15 MB 限制",
+                        expectedBytes = respBody.contentLength(),
+                    )
                     val mtime = resp.header("X-Sticker-Mtime")?.toLongOrNull()
                     DownloadedStickerPayload(bytes = bytes, mtime = mtime)
                 }
             }
         }
 
+    suspend fun downloadStickerFileToFile(
+        token: String,
+        relPath: String,
+        destFile: File,
+        maxBytes: Long = STICKER_SYNC_MAX_FILE_BYTES,
+    ): Result<Pair<String, Long?>> = withContext(Dispatchers.IO) {
+        val base = baseUrl.trimEnd('/')
+        val httpUrl = "$base/api/sticker-sync/file".toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.addQueryParameter("path", relPath)
+            ?.build()
+            ?: return@withContext Result.failure(IllegalStateException("Bifröst 地址无效"))
+        val client = if (BridgeHealthClient.isLocalAddress(base)) localStickerSyncHttpClient else stickerSyncHttpClient
+        val req = Request.Builder()
+            .url(httpUrl)
+            .header("X-Sticker-Token", token)
+            .get()
+            .build()
+        runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    error("下载表情失败 (HTTP ${resp.code})")
+                }
+                val respBody = resp.body ?: error("响应内容为空")
+                val (_, sha256) = copyBoundedStreamToFile(
+                    input = respBody.byteStream(),
+                    destFile = destFile,
+                    maxBytes = maxBytes,
+                    tooLargeMessage = "表情文件超过大小限制",
+                )
+                val mtime = resp.header("X-Sticker-Mtime")?.toLongOrNull()
+                sha256 to mtime
+            }
+        }
+    }
+
     suspend fun uploadStickerFile(
         token: String,
         relPath: String,
         bytes: ByteArray,
+        mtime: Long,
+    ): Result<StickerSyncFileMeta> = uploadStickerBody(
+        token = token,
+        relPath = relPath,
+        body = bytes.toRequestBody(OCTET_STREAM_MEDIA_TYPE),
+        fallbackSize = bytes.size.toLong(),
+        mtime = mtime,
+    )
+
+    suspend fun uploadStickerFileFromFile(
+        token: String,
+        relPath: String,
+        file: File,
+        mtime: Long,
+    ): Result<StickerSyncFileMeta> = uploadStickerBody(
+        token = token,
+        relPath = relPath,
+        body = file.asRequestBody(OCTET_STREAM_MEDIA_TYPE),
+        fallbackSize = file.length(),
+        mtime = mtime,
+    )
+
+    private suspend fun uploadStickerBody(
+        token: String,
+        relPath: String,
+        body: RequestBody,
+        fallbackSize: Long,
         mtime: Long,
     ): Result<StickerSyncFileMeta> = withContext(Dispatchers.IO) {
         val base = baseUrl.trimEnd('/')
@@ -3927,7 +4057,6 @@ class BridgeClient(
             ?.build()
             ?: return@withContext Result.failure(IllegalStateException("Bifröst 地址无效"))
         val client = if (BridgeHealthClient.isLocalAddress(base)) localStickerSyncHttpClient else stickerSyncHttpClient
-        val body = bytes.toRequestBody(OCTET_STREAM_MEDIA_TYPE)
         val req = Request.Builder()
             .url(httpUrl)
             .header("X-Sticker-Token", token)
@@ -3935,7 +4064,11 @@ class BridgeClient(
             .build()
         runCatching {
             client.newCall(req).execute().use { resp ->
-                val rawBody = resp.body?.string().orEmpty()
+                val rawBody = readBoundedStringOrThrow(
+                    body = resp.body,
+                    maxBytes = MAX_HTTP_JSON_RESPONSE_BYTES,
+                    tooLargeMessage = "上传表情响应体过大",
+                )
                 if (!resp.isSuccessful) {
                     val err = runCatching { JSONObject(rawBody).optString("error", "") }.getOrDefault("")
                     error(err.ifBlank { "上传表情失败 (HTTP ${resp.code})" })
@@ -3948,7 +4081,7 @@ class BridgeClient(
                 StickerSyncFileMeta(
                     path = fileObj.optString("path", relPath),
                     sha256 = fileObj.optString("sha256", ""),
-                    size = fileObj.optLong("size", bytes.size.toLong()),
+                    size = fileObj.optLong("size", fallbackSize),
                     mtime = fileObj.optLong("mtime", mtime),
                 )
             }
@@ -3969,7 +4102,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "draftSync:getAll",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -3991,7 +4124,7 @@ class BridgeClient(
                 s.emit(
                     "draftSync:set",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4029,7 +4162,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "draftSync:clearAll",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4049,7 +4182,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "aiAssistantGetSnapshot",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4070,7 +4203,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantUpsertProfile",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4092,7 +4225,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantUpsertMessage",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4122,7 +4255,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantDeleteMessages",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4143,7 +4276,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantUpsertBriefingTask",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4163,7 +4296,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantDeleteBriefingTask",
                     taskId,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4194,7 +4327,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantClaimBriefingRun",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4235,7 +4368,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantFinishBriefingRun",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -4258,7 +4391,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "aiConfigGet",
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("拉取服务端 AI 配置超时"))
@@ -4277,7 +4410,7 @@ class BridgeClient(
                 s.emit(
                     "aiConfigSave",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("保存服务端 AI 配置超时"))
@@ -4299,7 +4432,7 @@ class BridgeClient(
                 s.emit(
                     "aiConfigTest",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return AiConnectionTestResult(ok = false, latencyMs = 0L, message = "Bifröst 连通性测试超时")
@@ -4320,7 +4453,7 @@ class BridgeClient(
                 s.emit(
                     "aiConfigFetchModels",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("拉取模型列表超时"))
@@ -4357,7 +4490,7 @@ class BridgeClient(
                 s.emit(
                     "aiWebSearchTest",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return AiWebSearchTestResult(ok = false, message = "联网搜索连通性测试超时")
@@ -4379,7 +4512,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "aiAssistantRuntimeGetState",
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("获取 AI 运行状态超时"))
@@ -4425,7 +4558,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantSend",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("发送 AI 消息超时"))
@@ -4441,6 +4574,43 @@ class BridgeClient(
         bytes: ByteArray,
         mimeType: String = "application/octet-stream",
         dir: String = "inbox",
+    ): Result<AiAssistantFileAttachment> = uploadAiWorkspaceRequestBody(
+        assistantId = assistantId,
+        fileName = fileName,
+        body = bytes.toRequestBody(OCTET_STREAM_MEDIA_TYPE),
+        mimeType = mimeType,
+        dir = dir,
+    )
+
+    /**
+     * Streams a local [file] directly to the AI workspace upload endpoint without reading it into
+     * a full-file [ByteArray] in heap memory.
+     */
+    suspend fun uploadAiWorkspaceFile(
+        assistantId: String = AiAssistantIds.PRIMARY_ASSISTANT_ID,
+        fileName: String,
+        file: File,
+        mimeType: String = "application/octet-stream",
+        dir: String = "inbox",
+    ): Result<AiAssistantFileAttachment> {
+        if (!file.exists() || !file.isFile) {
+            return Result.failure(IllegalStateException("待上传文件不存在"))
+        }
+        return uploadAiWorkspaceRequestBody(
+            assistantId = assistantId,
+            fileName = fileName,
+            body = file.asRequestBody(OCTET_STREAM_MEDIA_TYPE),
+            mimeType = mimeType,
+            dir = dir,
+        )
+    }
+
+    private suspend fun uploadAiWorkspaceRequestBody(
+        assistantId: String,
+        fileName: String,
+        body: RequestBody,
+        mimeType: String,
+        dir: String,
     ): Result<AiAssistantFileAttachment> {
         val s = socket?.takeIf { authenticated && it.connected() }
             ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
@@ -4451,7 +4621,7 @@ class BridgeClient(
             suspendCancellableCoroutine<String?> { cont ->
                 s.emit(
                     "requestToken",
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull()?.toString()) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull()?.toString()) },
                 )
             }
         }?.takeIf { it.isNotBlank() } ?: return Result.failure(IllegalStateException("获取工作区上传凭证超时"))
@@ -4468,7 +4638,6 @@ class BridgeClient(
         return withContext(Dispatchers.IO) {
             try {
                 currentCoroutineContext().ensureActive()
-                val body = bytes.toRequestBody("application/octet-stream".toMediaType())
                 val request = Request.Builder()
                     .url(uploadUrl)
                     .post(body)
@@ -4491,7 +4660,11 @@ class BridgeClient(
                     )
                 }
                 response.use { res ->
-                    val rawBody = res.body?.string().orEmpty()
+                    val rawBody = readBoundedStringOrThrow(
+                        body = res.body,
+                        maxBytes = MAX_HTTP_JSON_RESPONSE_BYTES,
+                        tooLargeMessage = "AI 工作区上传响应体过大",
+                    )
                     val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
                     if (!res.isSuccessful || parsed?.optBoolean("ok", false) != true) {
                         val errMsg = parsed?.optString("error", "")?.takeIf { it.isNotBlank() }
@@ -4526,7 +4699,7 @@ class BridgeClient(
                 s.emit(
                     "aiWorkspaceList",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("拉取 AI 工作区文件列表超时"))
@@ -4551,7 +4724,7 @@ class BridgeClient(
                 s.emit(
                     "aiWorkspaceDelete",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("删除工作区文件超时"))
@@ -4572,7 +4745,7 @@ class BridgeClient(
                 s.emit(
                     "aiWorkspaceClear",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("清空工作区超时"))
@@ -4597,7 +4770,7 @@ class BridgeClient(
                 s.emit(
                     "aiWorkspaceGetDownloadUrl",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("获取工作区文件下载链接超时"))
@@ -4631,7 +4804,7 @@ class BridgeClient(
                 s.emit(
                     "aiWorkspaceTerminalHistory",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("拉取终端历史超时"))
@@ -4660,7 +4833,7 @@ class BridgeClient(
                 s.emit(
                     "aiWorkspaceTerminalExec",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("终端命令请求超时"))
@@ -4684,7 +4857,7 @@ class BridgeClient(
                 s.emit(
                     "aiWorkspaceTerminalKill",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("中止命令超时"))
@@ -4707,7 +4880,7 @@ class BridgeClient(
                 s.emit(
                     "aiWorkspaceTerminalClear",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("清空终端记录超时"))
@@ -4725,7 +4898,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantRegenerate",
                     JSONObject().put("messageId", messageId),
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("请求重新生成超时"))
@@ -4742,7 +4915,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "aiAssistantStop",
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("停止生成超时"))
@@ -4763,7 +4936,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantQueueAction",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("操作待发送队列超时"))
@@ -4784,7 +4957,7 @@ class BridgeClient(
                 s.emit(
                     "aiAssistantTriggerBriefing",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("触发服务端简报超时"))
@@ -4801,7 +4974,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "aiSummaryGetStates",
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("拉取服务端总结状态超时"))
@@ -4854,7 +5027,7 @@ class BridgeClient(
                 s.emit(
                     "aiSummaryStart",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("启动服务端消息总结超时"))
@@ -4872,7 +5045,7 @@ class BridgeClient(
                 s.emit(
                     "aiSummaryStop",
                     roomId,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         }
@@ -4886,7 +5059,7 @@ class BridgeClient(
             suspendCancellableCoroutine<JSONObject?> { cont ->
                 s.emit(
                     "aiForwardSummaryGetStates",
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("拉取服务端转发总结状态超时"))
@@ -4933,7 +5106,7 @@ class BridgeClient(
                 s.emit(
                     "aiForwardSummaryStart",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("启动服务端合并转发总结超时"))
@@ -4951,7 +5124,7 @@ class BridgeClient(
                 s.emit(
                     "aiForwardSummaryStop",
                     summaryKey,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         }
@@ -4975,7 +5148,7 @@ class BridgeClient(
                 s.emit(
                     "aiSearchRun",
                     payload,
-                    Ack { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
+                    createCancellableAck(cont) { ackArgs -> if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject) },
                 )
             }
         } ?: return Result.failure(IllegalStateException("Bifröst AI 检索超时"))
@@ -5223,7 +5396,7 @@ class BridgeClient(
         if (!scheduledMessages) return Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持定时发送"))
         val obj = withTimeoutOrNull(15_000L) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
-                val ack = Ack { ackArgs ->
+                val ack = createCancellableAck(cont) { ackArgs ->
                     if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                 }
                 if (roomId != null && roomId != 0L) {
@@ -5329,7 +5502,7 @@ class BridgeClient(
             suspendCancellableCoroutine<String?> { cont ->
                 s.emit(
                     "requestToken",
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull()?.toString())
                     },
                 )
@@ -5338,13 +5511,12 @@ class BridgeClient(
 
         return withContext(Dispatchers.IO) {
             runCatching {
-                val b64 = java.util.Base64.getEncoder().encodeToString(bytes)
-                val dataUri = "data:$mimeType;base64,$b64"
+                val sentinel = newStreamingMediaSentinel()
                 val payload = BridgeJsonMapper.buildSendMessagePayload(
                     roomId = roomId,
                     content = caption,
                     replyTo = replyTo,
-                    mediaBase64 = listOf(dataUri to mimeType),
+                    mediaBase64 = listOf(sentinel to mimeType),
                     sticker = sticker,
                     atMentions = atMentions,
                     audioFileMeta = if (mimeType.startsWith("audio/", ignoreCase = true)) {
@@ -5357,13 +5529,23 @@ class BridgeClient(
                 ).apply {
                     put("scheduledAt", scheduledAt)
                 }
+                val requestBody = createStreamingMediaJsonBody(
+                    payloadTemplate = payload,
+                    sentinel = sentinel,
+                    mediaBytes = bytes,
+                    mimeType = mimeType,
+                )
                 val request = buildMediaUploadPostRequest(
                     url = "${baseUrl.trimEnd('/')}/api/$token/scheduledMessages",
-                    jsonBody = payload.toString(),
+                    body = requestBody,
                 )
                 val activeUpload = if (BridgeHealthClient.isLocalAddress(baseUrl)) localUploadHttpClient else uploadHttpClient
                 activeUpload.newCall(request).execute().use { response ->
-                    val respBody = response.body?.string().orEmpty()
+                    val respBody = readBoundedStringOrThrow(
+                        body = response.body,
+                        maxBytes = MAX_HTTP_JSON_RESPONSE_BYTES,
+                        tooLargeMessage = "定时消息响应体过大",
+                    )
                     val obj = runCatching { JSONObject(respBody) }.getOrNull()
                     if (!response.isSuccessful) {
                         val errMsg = obj?.optString("error", "")?.takeIf { it.isNotBlank() }
@@ -5425,7 +5607,7 @@ class BridgeClient(
                 s.emit(
                     "scheduledMessages:create",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -5470,7 +5652,7 @@ class BridgeClient(
                 s.emit(
                     "scheduledMessages:update",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -5494,7 +5676,7 @@ class BridgeClient(
                 s.emit(
                     "scheduledMessages:cancel",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -5516,7 +5698,7 @@ class BridgeClient(
                 s.emit(
                     "scheduledMessages:sendNow",
                     payload,
-                    Ack { ackArgs ->
+                    createCancellableAck(cont) { ackArgs ->
                         if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                     },
                 )
@@ -5533,7 +5715,7 @@ class BridgeClient(
         val s = socket?.takeIf { it.connected() } ?: return null
         return withTimeoutOrNull(timeoutMs) {
             suspendCancellableCoroutine<JSONObject?> { cont ->
-                val ack = Ack { ackArgs ->
+                val ack = createCancellableAck(cont) { ackArgs ->
                     if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
                 }
                 if (payload != null) {
@@ -5693,6 +5875,112 @@ class BridgeClient(
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val OCTET_STREAM_MEDIA_TYPE = "application/octet-stream".toMediaType()
+        private const val STICKER_SYNC_MAX_FILE_BYTES = 15L * 1024L * 1024L
+        private const val BASE64_CHUNK_RAW_BYTES = 49_152 // 48 KiB (exact multiple of 3 -> 64 KiB Base64 output)
+        private val BASE64_ALPHABET: ByteArray =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toByteArray(StandardCharsets.US_ASCII)
+
+        internal fun newStreamingMediaSentinel(): String =
+            "__HIKARIA_STREAM_MEDIA_${java.util.UUID.randomUUID()}__"
+
+        internal fun createStreamingMediaJsonBody(
+            payloadTemplate: JSONObject,
+            sentinel: String,
+            mediaBytes: ByteArray,
+            mimeType: String,
+        ): RequestBody {
+            val templateJson = payloadTemplate.toString()
+            val quotedSentinel = "\"$sentinel\""
+            val anchoredPattern = "\"b64\":$quotedSentinel"
+            val anchoredIdx = templateJson.indexOf(anchoredPattern)
+            require(anchoredIdx >= 0) { "Streaming media sentinel missing from payload template" }
+            val sentinelStart = anchoredIdx + "\"b64\":".length
+            val prefixBytes = templateJson.substring(0, sentinelStart).toByteArray(StandardCharsets.UTF_8)
+            val suffixBytes = templateJson.substring(sentinelStart + quotedSentinel.length).toByteArray(StandardCharsets.UTF_8)
+            val quotedPrefix = JSONObject.quote("data:$mimeType;base64,")
+            // Strip trailing closing quote from JSONObject.quote(...) so we stream Base64 directly before closing '"'.
+            val dataUriOpenBytes = quotedPrefix.substring(0, quotedPrefix.length - 1).toByteArray(StandardCharsets.UTF_8)
+            val encodedB64Len = if (mediaBytes.isEmpty()) 0L else ((mediaBytes.size.toLong() + 2L) / 3L) * 4L
+            val totalLength = prefixBytes.size.toLong() +
+                dataUriOpenBytes.size.toLong() +
+                encodedB64Len +
+                1L +
+                suffixBytes.size.toLong()
+
+            return object : RequestBody() {
+                override fun contentType(): MediaType = JSON_MEDIA_TYPE
+                override fun contentLength(): Long = totalLength
+                override fun isOneShot(): Boolean = false
+                override fun writeTo(sink: BufferedSink) {
+                    sink.write(prefixBytes)
+                    sink.write(dataUriOpenBytes)
+                    writeBase64Streaming(mediaBytes, sink)
+                    sink.writeByte('"'.code)
+                    sink.write(suffixBytes)
+                }
+            }
+        }
+
+        private fun writeBase64Streaming(src: ByteArray, sink: BufferedSink) {
+            val len = src.size
+            if (len == 0) return
+            val table = BASE64_ALPHABET
+            val outBuf = ByteArray(minOf(((len + 2) / 3) * 4, (BASE64_CHUNK_RAW_BYTES / 3) * 4))
+            var offset = 0
+            while (offset < len) {
+                val chunkLen = minOf(BASE64_CHUNK_RAW_BYTES, len - offset)
+                val fullTriplesEnd = offset + (chunkLen / 3) * 3
+                var outPos = 0
+                var i = offset
+                while (i < fullTriplesEnd) {
+                    val b0 = src[i].toInt() and 0xFF
+                    val b1 = src[i + 1].toInt() and 0xFF
+                    val b2 = src[i + 2].toInt() and 0xFF
+                    val bits = (b0 shl 16) or (b1 shl 8) or b2
+                    outBuf[outPos++] = table[(bits ushr 18) and 0x3F]
+                    outBuf[outPos++] = table[(bits ushr 12) and 0x3F]
+                    outBuf[outPos++] = table[(bits ushr 6) and 0x3F]
+                    outBuf[outPos++] = table[bits and 0x3F]
+                    i += 3
+                }
+                val rem = (offset + chunkLen) - fullTriplesEnd
+                if (rem == 1) {
+                    val b0 = src[fullTriplesEnd].toInt() and 0xFF
+                    outBuf[outPos++] = table[b0 ushr 2]
+                    outBuf[outPos++] = table[(b0 shl 4) and 0x3F]
+                    outBuf[outPos++] = '='.code.toByte()
+                    outBuf[outPos++] = '='.code.toByte()
+                } else if (rem == 2) {
+                    val b0 = src[fullTriplesEnd].toInt() and 0xFF
+                    val b1 = src[fullTriplesEnd + 1].toInt() and 0xFF
+                    outBuf[outPos++] = table[b0 ushr 2]
+                    outBuf[outPos++] = table[((b0 shl 4) or (b1 ushr 4)) and 0x3F]
+                    outBuf[outPos++] = table[(b1 shl 2) and 0x3F]
+                    outBuf[outPos++] = '='.code.toByte()
+                }
+                sink.write(outBuf, 0, outPos)
+                offset += chunkLen
+            }
+        }
+
+        internal const val MAX_HTTP_JSON_RESPONSE_BYTES = 512L * 1024L
+
+        /**
+         * Wraps a Socket.IO [Ack] callback so cancelling or timing out [cont] immediately clears
+         * the strong reference to [onAck] (and its captured continuation / coroutine frame / upload
+         * buffers) even while Socket.IO keeps the [Ack] entry in `Socket.acks`.
+         */
+        internal fun createCancellableAck(
+            cont: CancellableContinuation<*>,
+            onAck: (Array<Any?>) -> Unit,
+        ): Ack {
+            val handlerRef = AtomicReference<((Array<Any?>) -> Unit)?>(onAck)
+            cont.invokeOnCancellation { handlerRef.set(null) }
+            return Ack { ackArgs ->
+                val handler = handlerRef.getAndSet(null) ?: return@Ack
+                handler(ackArgs)
+            }
+        }
 
         fun parseBridgeSendAck(obj: JSONObject?): BridgeSendAck? {
             if (obj == null) return null

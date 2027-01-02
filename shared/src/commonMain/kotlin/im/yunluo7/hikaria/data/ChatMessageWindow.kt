@@ -4,6 +4,7 @@
 package im.yunluo7.hikaria.data
 
 import androidx.compose.runtime.Immutable
+import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.SendStatus
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
@@ -821,5 +822,106 @@ object MessageWindowReducer {
     ): Boolean {
         if (!animated || targetListIndex < 0 || firstVisibleListIndex < 0) return false
         return abs(targetListIndex - firstVisibleListIndex) <= maxAnimatedDistance
+    }
+
+    /**
+     * Selects inactive room IDs eligible for in-memory eviction so callers (`desktopApp` and
+     * `androidApp` `AppStore`s) can atomically prune `messagesByRoom` alongside auxiliary maps
+     * (`messageWindowsByRoom`, `liveTailCacheByRoom`, `deferredIncomingByRoom`,
+     * `roomMessagesIndexCache`) without risking data loss or detached-window corruption.
+     *
+     * Strictly protects:
+     * - [selectedRoomId] (currently open room)
+     * - [protectedRoomIds] (e.g., pinned/active rooms requested by caller)
+     * - Virtual AI assistant rooms ([AiAssistantIds.isAiAssistantRoom])
+     * - Any room containing an unsent/failed `pending-*` message
+     *
+     * Rooms not protected are retained up to [maxRetainedRooms] (inclusive of protected rooms)
+     * ordered by recency ([roomRecencyOrder], most-recent first; ties broken by latest message
+     * timestamp descending, then roomId).
+     */
+    fun selectInactiveRoomsToEvict(
+        messagesByRoom: Map<Long, List<Message>>,
+        selectedRoomId: Long?,
+        maxRetainedRooms: Int,
+        roomRecencyOrder: List<Long> = emptyList(),
+        protectedRoomIds: Set<Long> = emptySet(),
+    ): Set<Long> {
+        val safeMax = maxRetainedRooms.coerceAtLeast(1)
+        if (messagesByRoom.size <= safeMax) return emptySet()
+
+        val protected = HashSet<Long>(protectedRoomIds.size + 4)
+        if (selectedRoomId != null && selectedRoomId != 0L) {
+            protected.add(selectedRoomId)
+        }
+        protected.addAll(protectedRoomIds)
+
+        val candidates = ArrayList<Long>(messagesByRoom.size)
+        for ((roomId, messages) in messagesByRoom) {
+            if (roomId in protected || AiAssistantIds.isAiAssistantRoom(roomId)) {
+                protected.add(roomId)
+                continue
+            }
+            var hasPending = false
+            for (i in messages.indices) {
+                val msg = messages[i]
+                if (msg.id.startsWith("pending-") && msg.sendStatus != SendStatus.SENT) {
+                    hasPending = true
+                    break
+                }
+            }
+            if (hasPending) {
+                protected.add(roomId)
+            } else {
+                candidates.add(roomId)
+            }
+        }
+
+        val remainingBudget = (safeMax - protected.size).coerceAtLeast(0)
+        if (candidates.size <= remainingBudget) return emptySet()
+
+        val recencyRank = if (roomRecencyOrder.isNotEmpty()) {
+            HashMap<Long, Int>(roomRecencyOrder.size * 2).apply {
+                for (i in roomRecencyOrder.indices) {
+                    val rid = roomRecencyOrder[i]
+                    if (!containsKey(rid)) put(rid, i)
+                }
+            }
+        } else {
+            emptyMap()
+        }
+
+        fun latestTimeOf(rid: Long): Long {
+            val list = messagesByRoom[rid] ?: return 0L
+            var maxTime = 0L
+            for (i in list.indices) {
+                val t = list[i].time
+                if (t > maxTime) maxTime = t
+            }
+            return maxTime
+        }
+
+        val latestByRoom = HashMap<Long, Long>(candidates.size * 2)
+        for (i in candidates.indices) {
+            val rid = candidates[i]
+            latestByRoom[rid] = latestTimeOf(rid)
+        }
+
+        candidates.sortWith(
+            Comparator { a, b ->
+                val rankA = recencyRank[a] ?: Int.MAX_VALUE
+                val rankB = recencyRank[b] ?: Int.MAX_VALUE
+                if (rankA != rankB) return@Comparator rankA.compareTo(rankB)
+                val timeCmp = (latestByRoom[b] ?: 0L).compareTo(latestByRoom[a] ?: 0L)
+                if (timeCmp != 0) return@Comparator timeCmp
+                a.compareTo(b)
+            },
+        )
+
+        val evict = LinkedHashSet<Long>(candidates.size - remainingBudget)
+        for (i in remainingBudget until candidates.size) {
+            evict.add(candidates[i])
+        }
+        return evict
     }
 }

@@ -111,6 +111,8 @@ class AiAssistantAgent(
         val allToolTraces = ArrayList<AiToolTraceItem>()
         val collectedJumpRefs = LinkedHashMap<String, AiMessageJumpRef>()
         val accumulatedReasoning = StringBuilder()
+        val textCoalescer = StreamingTextCoalescer(emit = onTextUpdate)
+        val reasoningCoalescer = StreamingTextCoalescer(emit = onReasoningUpdate)
         var toolsAllowedThisRun = enabledTools.isNotEmpty()
         var finalText = ""
         var totalInputTokens = 0
@@ -122,6 +124,9 @@ class AiAssistantAgent(
         val systemPromptEstimatedTokens = estimateTextTokens(systemPrompt)
 
         for (round in 0 until MAX_TOOL_ROUNDS) {
+            if (round > 0) {
+                pruneSupersededToolTurns(turns)
+            }
             val preSteer = drainSteerMessages()
             if (preSteer.isNotEmpty()) {
                 onSteerInjected(preSteer)
@@ -138,6 +143,7 @@ class AiAssistantAgent(
             onPhaseChanged(false)
             val activeTools = if (toolsAllowedThisRun) enabledTools else emptyList()
             val roundStreamText = StringBuilder()
+            textCoalescer.resetForNextRound()
             val turnResult = chatClient.streamAgentTurn(
                 config = modelConfig,
                 systemPrompt = systemPrompt,
@@ -147,12 +153,13 @@ class AiAssistantAgent(
                 maxTokens = null,
                 onDelta = { delta ->
                     roundStreamText.append(delta)
-                    onTextUpdate(roundStreamText.toString())
+                    textCoalescer.onAppend(roundStreamText)
                 },
                 onReasoningDelta = { rDelta ->
                     if (accumulatedReasoning.length < 8000) {
-                        accumulatedReasoning.append(rDelta)
-                        onReasoningUpdate(accumulatedReasoning.toString())
+                        val rem = 8000 - accumulatedReasoning.length
+                        accumulatedReasoning.append(if (rDelta.length <= rem) rDelta else rDelta.substring(0, rem))
+                        reasoningCoalescer.onAppend(accumulatedReasoning)
                     }
                 },
             )
@@ -164,9 +171,12 @@ class AiAssistantAgent(
                     toolsAllowedThisRun = false
                     continue
                 }
+                textCoalescer.flush(roundStreamText)
+                reasoningCoalescer.flush(accumulatedReasoning)
                 return Result.failure(ex ?: IllegalStateException("AI 对话请求失败"))
             }
 
+            reasoningCoalescer.flush(accumulatedReasoning)
             val output = turnResult.getOrThrow()
             val roundIn = if (output.inputTokens > 0) {
                 output.inputTokens
@@ -188,6 +198,7 @@ class AiAssistantAgent(
             lastRoundTotalDurationMs = output.durationMs
 
             if (output.toolCalls.isEmpty() || toolHost == null) {
+                textCoalescer.flush(roundStreamText)
                 val roundText = output.text.ifBlank { roundStreamText.toString().trim() }
                 val tailSteer = drainSteerMessages()
                 if (tailSteer.isNotEmpty() && round < MAX_TOOL_ROUNDS - 1) {
@@ -204,7 +215,7 @@ class AiAssistantAgent(
                             ),
                         )
                     }
-                    onTextUpdate("")
+                    textCoalescer.clearAndEmitEmpty()
                     continue
                 }
                 finalText = roundText
@@ -222,7 +233,7 @@ class AiAssistantAgent(
 
             // 清空本轮过渡文本，等待最终回答流式输出
             if (roundStreamText.isNotEmpty()) {
-                onTextUpdate("")
+                textCoalescer.clearAndEmitEmpty()
             }
 
             onPhaseChanged(true)
@@ -307,7 +318,9 @@ class AiAssistantAgent(
 
         if (finalText.isBlank()) {
             // 达到最大工具轮次仍未收敛时，禁用工具再做一次最终总结输出
+            pruneSupersededToolTurns(turns)
             val finalStream = StringBuilder()
+            textCoalescer.resetForNextRound()
             val wrapUp = chatClient.streamAgentTurn(
                 config = modelConfig,
                 systemPrompt = systemPrompt,
@@ -320,9 +333,10 @@ class AiAssistantAgent(
                 maxTokens = null,
                 onDelta = { d ->
                     finalStream.append(d)
-                    onTextUpdate(finalStream.toString())
+                    textCoalescer.onAppend(finalStream)
                 },
             )
+            textCoalescer.flush(finalStream)
             if (wrapUp.isFailure) {
                 return Result.failure(wrapUp.exceptionOrNull() ?: IllegalStateException("AI 生成最终回复失败"))
             }
@@ -449,7 +463,7 @@ class AiAssistantAgent(
                             roomName = room.roomName,
                             messageId = msg.id,
                             label = "${room.roomName} · ${msg.username}",
-                            preview = msg.content.replace(Regex("\\s+"), " ").trim().take(80),
+                            preview = msg.content.replace(WHITESPACE_REGEX, " ").trim().take(80),
                         ),
                     )
                     arr.put(
@@ -582,7 +596,7 @@ class AiAssistantAgent(
                             roomName = room.roomName,
                             messageId = msg.id,
                             label = "${room.roomName} · ${msg.username}",
-                            preview = msg.content.replace(Regex("\\s+"), " ").trim().take(80),
+                            preview = msg.content.replace(WHITESPACE_REGEX, " ").trim().take(80),
                         ),
                     )
                     arr.put(
@@ -660,7 +674,114 @@ class AiAssistantAgent(
         const val TOOL_GET_MESSAGE_CONTEXT = "get_message_context"
 
         private val DATE_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+        private val SYSTEM_PROMPT_TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm (EEE)", Locale.CHINA)
         private val JUMP_LINK_REGEX = Regex("\\[([^\\]]+)]\\((hikaria://jump/[^)]+)\\)")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+
+        internal const val STREAM_UPDATE_MIN_INTERVAL_NS: Long = 24_000_000L // ~42 Hz smooth streaming
+        internal const val STREAM_UPDATE_MIN_CHAR_DELTA: Int = 24
+        internal const val RECENT_FULL_TOOL_TURNS: Int = 3
+        internal const val PRUNED_TOOL_TURN_MAX_CHARS: Int = 1_200
+
+        internal class StreamingTextCoalescer(
+            private val minIntervalNs: Long = STREAM_UPDATE_MIN_INTERVAL_NS,
+            private val minCharDelta: Int = STREAM_UPDATE_MIN_CHAR_DELTA,
+            private val nanoClock: () -> Long = System::nanoTime,
+            private val emit: suspend (String) -> Unit,
+        ) {
+            private var lastEmitNanos: Long = 0L
+            private var lastEmittedLength: Int = -1
+            private var hasPending: Boolean = false
+
+            suspend fun onAppend(buffer: StringBuilder) {
+                hasPending = true
+                val now = nanoClock()
+                val charDelta = buffer.length - lastEmittedLength
+                val shouldEmit = lastEmittedLength < 0 ||
+                    charDelta >= minCharDelta ||
+                    (now - lastEmitNanos) >= minIntervalNs
+                if (shouldEmit) {
+                    flush(buffer, now)
+                }
+            }
+
+            suspend fun flush(buffer: StringBuilder, nowNanos: Long = nanoClock()) {
+                if (!hasPending) return
+                hasPending = false
+                lastEmitNanos = nowNanos
+                lastEmittedLength = buffer.length
+                emit(buffer.toString())
+            }
+
+            suspend fun clearAndEmitEmpty() {
+                hasPending = false
+                lastEmitNanos = nanoClock()
+                lastEmittedLength = 0
+                emit("")
+            }
+
+            fun resetForNextRound() {
+                hasPending = false
+                lastEmitNanos = 0L
+                lastEmittedLength = -1
+            }
+        }
+
+        /**
+         * Compacts superseded verbose raw tool JSON payloads in older turns beyond the most
+         * recent [keepRecentToolTurns] tool results, keeping valid compact JSON metadata so
+         * OpenAI, Anthropic, and Gemini serializers remain 100% valid while shedding old heap/token bloat.
+         */
+        internal fun pruneSupersededToolTurns(
+            turns: MutableList<AiChatTurn>,
+            keepRecentToolTurns: Int = RECENT_FULL_TOOL_TURNS,
+            maxPrunedChars: Int = PRUNED_TOOL_TURN_MAX_CHARS,
+        ): Int {
+            var remainingKeep = keepRecentToolTurns.coerceAtLeast(0)
+            var prunedCount = 0
+            for (i in turns.lastIndex downTo 0) {
+                val turn = turns[i]
+                if (turn.role != AiChatTurnRole.TOOL) continue
+                if (remainingKeep > 0) {
+                    remainingKeep--
+                    continue
+                }
+                if (turn.text.length <= maxPrunedChars) continue
+                val compacted = compactToolPayloadJson(turn.toolName, turn.text, maxPrunedChars)
+                if (compacted.length < turn.text.length) {
+                    turns[i] = turn.copy(text = compacted)
+                    prunedCount++
+                }
+            }
+            return prunedCount
+        }
+
+        private fun compactToolPayloadJson(toolName: String, rawJson: String, maxChars: Int): String {
+            val parsed = runCatching { JSONObject(rawJson) }.getOrNull()
+            val out = JSONObject()
+            if (toolName.isNotBlank()) out.put("tool", toolName)
+            out.put("compacted", true)
+            out.put("originalChars", rawJson.length)
+            if (parsed != null) {
+                if (parsed.has("roomId")) out.put("roomId", parsed.opt("roomId"))
+                if (parsed.has("roomName")) out.put("roomName", parsed.optString("roomName", "").take(64))
+                if (parsed.has("count")) out.put("count", parsed.optInt("count", 0))
+                if (parsed.has("totalVisible")) out.put("totalVisible", parsed.optInt("totalVisible", 0))
+                if (parsed.has("query")) out.put("query", parsed.optString("query", "").take(80))
+                if (parsed.has("rangeLabel")) out.put("rangeLabel", parsed.optString("rangeLabel", "").take(64))
+                if (parsed.has("error")) out.put("error", parsed.optString("error", "").take(180))
+                val summaryMd = parsed.optString("summaryMarkdown", "")
+                if (summaryMd.isNotBlank()) {
+                    out.put("summaryPreview", summaryMd.take((maxChars / 2).coerceAtLeast(240)))
+                }
+                parsed.optJSONArray("messages")?.let { out.put("omittedMessages", it.length()) }
+                parsed.optJSONArray("chats")?.let { out.put("omittedChats", it.length()) }
+                parsed.optJSONArray("hits")?.let { out.put("omittedHits", it.length()) }
+            } else {
+                out.put("preview", rawJson.take((maxChars / 2).coerceAtLeast(240)))
+            }
+            return out.toString()
+        }
 
         fun buildEnabledTools(profile: AiAssistantProfile): List<AiToolDefinition> = buildList {
             if (profile.allowListChatsTool) {
@@ -760,7 +881,7 @@ class AiAssistantAgent(
             zoneId: ZoneId = ZoneId.systemDefault(),
         ): String = buildString {
             val nowText = Instant.ofEpochMilli(nowMs).atZone(zoneId)
-                .format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm (EEE)", Locale.CHINA))
+                .format(SYSTEM_PROMPT_TIME_FMT)
             append("你的名字是「").append(profile.name).append("」。当前本地时间：").append(nowText).append("。\n")
             if (profile.systemPrompt.isNotBlank()) {
                 append("\n").append(profile.systemPrompt.trim()).append("\n")
@@ -829,15 +950,20 @@ class AiAssistantAgent(
                     AiAssistantMessageRole.USER -> {
                         if (msg.content.isNotBlank() || msg.imagePreviews.isNotEmpty()) {
                             val histImages = if (msg.imagePreviews.isNotEmpty() && remainingHistoryImages > 0) {
-                                val take = msg.imagePreviews.take(remainingHistoryImages).map { p ->
-                                    AiChatImageAttachment(
-                                        label = p.label,
-                                        mimeType = p.mimeType,
-                                        base64Data = p.base64Data,
-                                        width = p.width,
-                                        height = p.height,
-                                    )
-                                }
+                                val take = msg.imagePreviews
+                                    .asSequence()
+                                    .filter { it.base64Data.isNotBlank() }
+                                    .take(remainingHistoryImages)
+                                    .map { p ->
+                                        AiChatImageAttachment(
+                                            label = p.label,
+                                            mimeType = p.mimeType,
+                                            base64Data = p.base64Data,
+                                            width = p.width,
+                                            height = p.height,
+                                        )
+                                    }
+                                    .toList()
                                 remainingHistoryImages -= take.size
                                 take
                             } else {

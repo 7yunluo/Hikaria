@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -1487,19 +1488,28 @@ fun WarmDropletAdhesionPanelHost(
     @Suppress("UNUSED_PARAMETER") bridgeColor: Color = Color.Transparent,
     @Suppress("UNUSED_PARAMETER") bridgeRimColor: Color = Color.Transparent,
     onMeasuredHeightPx: ((Int) -> Unit)? = null,
+    idleUnmountDelayMs: Long = 0L,
+    forceUnmountWhenHidden: Boolean = false,
     content: @Composable (isVisible: Boolean) -> Unit,
 ) {
     val visible = state.isVisible
     val open = state.isOpen
     val visibleForLayout = !(dismissImmediately && !open) && visible
+    val effectiveInLayout = when {
+        externalInLayout != null -> externalInLayout || visibleForLayout
+        else -> visibleForLayout
+    }
+    val isHiddenAndSettled = !effectiveInLayout && !open && !visibleForLayout
+    val suppressMount = forceUnmountWhenHidden && isHiddenAndSettled
+
     var hasMounted by remember(resetKey) {
-        mutableStateOf(visibleForLayout || premount || externalInLayout == true)
+        mutableStateOf(visibleForLayout || externalInLayout == true || (premount && !suppressMount))
     }
     var hasCompletedPremeasure by remember(resetKey) {
         mutableStateOf(visibleForLayout || externalInLayout == true)
     }
     SideEffect {
-        if ((visibleForLayout || premount || externalInLayout == true) && !hasMounted) {
+        if ((visibleForLayout || externalInLayout == true || (premount && !suppressMount)) && !hasMounted) {
             hasMounted = true
         }
         if ((visibleForLayout || externalInLayout == true) && !hasCompletedPremeasure) {
@@ -1507,10 +1517,25 @@ fun WarmDropletAdhesionPanelHost(
         }
     }
 
-    val effectiveMounted = hasMounted || visibleForLayout || premount || externalInLayout == true
-    val effectiveInLayout = when {
-        externalInLayout != null -> externalInLayout || visibleForLayout
-        else -> visibleForLayout
+    LaunchedEffect(forceUnmountWhenHidden, isHiddenAndSettled, resetKey) {
+        if (forceUnmountWhenHidden && isHiddenAndSettled && hasMounted) {
+            hasMounted = false
+            hasCompletedPremeasure = false
+        }
+    }
+
+    LaunchedEffect(idleUnmountDelayMs, hasMounted, isHiddenAndSettled, premount, resetKey) {
+        if (idleUnmountDelayMs > 0L && hasMounted && isHiddenAndSettled && !premount) {
+            delay(idleUnmountDelayMs)
+            hasMounted = false
+            hasCompletedPremeasure = false
+        }
+    }
+
+    val effectiveMounted = if (suppressMount) {
+        false
+    } else {
+        hasMounted || visibleForLayout || premount || externalInLayout == true
     }
     val shouldRunHiddenPremeasure = effectiveMounted &&
         !effectiveInLayout &&

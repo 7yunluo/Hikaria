@@ -400,11 +400,89 @@ object UserSearchMatcher {
         val prepared = PreparedQuery.from(query)
         if (prepared.normalized.isEmpty()) return emptyList()
 
-        val initialCap = (contacts.size + rooms.size + groupMembers.size).coerceAtLeast(16)
-        val byId = LinkedHashMap<Long, UserSearchCandidate>(initialCap)
+        // Pass 1: Pre-filter raw records before allocating any UserSearchCandidate objects or
+        // building a full-directory LinkedHashMap. Because every merged candidate field comes
+        // from one of these raw records, collecting matching user IDs first preserves exact
+        // cross-source merge semantics with near-zero allocation on non-matching entries.
+        var matchedIds: HashSet<Long>? = null
+        fun markMatched(id: Long) {
+            val set = matchedIds ?: HashSet<Long>(32).also { matchedIds = it }
+            set.add(id)
+        }
+
         for (i in contacts.indices) {
             val contact = contacts[i]
             if (contact.isGroup || contact.id <= 0L) continue
+            if (matchedIds?.contains(contact.id) == true) continue
+            val directHit = matchQualityPrepared4(
+                prepared = prepared,
+                id = contact.id,
+                n1 = contact.remark,
+                n2 = contact.name,
+                n3 = null,
+                n4 = null,
+                allowPinyin = true,
+            ) != null
+            if (directHit) {
+                markMatched(contact.id)
+            } else if (contact.signature.isNotEmpty()) {
+                val nick = BridgeJsonMapper.extractNicknameFromContact(contact)
+                if (nick.isNotEmpty() && matchQualityPrepared4(
+                        prepared = prepared,
+                        id = 0L,
+                        n1 = nick,
+                        n2 = null,
+                        n3 = null,
+                        n4 = null,
+                        allowPinyin = true,
+                    ) != null
+                ) {
+                    markMatched(contact.id)
+                }
+            }
+        }
+        for (i in rooms.indices) {
+            val room = rooms[i]
+            if (room.isGroup || room.roomId <= 0L) continue
+            if (matchedIds?.contains(room.roomId) == true) continue
+            if (matchQualityPrepared4(
+                    prepared = prepared,
+                    id = room.roomId,
+                    n1 = room.roomName,
+                    n2 = null,
+                    n3 = null,
+                    n4 = null,
+                    allowPinyin = true,
+                ) != null
+            ) {
+                markMatched(room.roomId)
+            }
+        }
+        for (i in groupMembers.indices) {
+            val member = groupMembers[i]
+            if (member.userId <= 0L) continue
+            if (matchedIds?.contains(member.userId) == true) continue
+            if (matchQualityPrepared4(
+                    prepared = prepared,
+                    id = member.userId,
+                    n1 = member.displayName,
+                    n2 = member.card,
+                    n3 = member.nickname,
+                    n4 = null,
+                    allowPinyin = true,
+                ) != null
+            ) {
+                markMatched(member.userId)
+            }
+        }
+
+        val hits = matchedIds ?: return emptyList()
+
+        // Pass 2: Materialize and merge UserSearchCandidate ONLY for matched user IDs.
+        val byId = LinkedHashMap<Long, UserSearchCandidate>(hits.size * 2)
+        for (i in contacts.indices) {
+            val contact = contacts[i]
+            if (contact.isGroup || contact.id <= 0L || contact.id !in hits) continue
             val remark = contact.remark.trim()
             val nick = BridgeJsonMapper.extractNicknameFromContact(contact).trim()
             val display = remark.ifBlank { contact.name.trim() }.ifBlank { contact.id.toString() }
@@ -417,7 +495,7 @@ object UserSearchMatcher {
         }
         for (i in rooms.indices) {
             val room = rooms[i]
-            if (room.isGroup || room.roomId <= 0L) continue
+            if (room.isGroup || room.roomId <= 0L || room.roomId !in hits) continue
             if (!byId.containsKey(room.roomId)) {
                 byId[room.roomId] = UserSearchCandidate(
                     userId = room.roomId,
@@ -427,7 +505,7 @@ object UserSearchMatcher {
         }
         for (i in groupMembers.indices) {
             val member = groupMembers[i]
-            if (member.userId <= 0L) continue
+            if (member.userId <= 0L || member.userId !in hits) continue
             val existing = byId[member.userId]
             val cleanCard = member.card.trim()
             val cleanNick = member.nickname.trim()
@@ -452,7 +530,7 @@ object UserSearchMatcher {
             }
         }
 
-        val scored = ArrayList<ScoredCandidate>(32)
+        val scored = ArrayList<ScoredCandidate>(byId.size)
         for (candidate in byId.values) {
             val quality = matchQualityPrepared4(
                 prepared = prepared,

@@ -7,6 +7,7 @@ import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.ChatGroup
+import im.yunluo7.hikaria.model.CompactLongList
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.ForwardCardInfo
 import im.yunluo7.hikaria.model.GfsEntry
@@ -25,6 +26,7 @@ import im.yunluo7.hikaria.model.MessageReactionUser
 import im.yunluo7.hikaria.model.MessageReactionUsersDisplay
 import im.yunluo7.hikaria.model.MessageReactionUsersResult
 import im.yunluo7.hikaria.model.OnlineAccountInfo
+import im.yunluo7.hikaria.model.ProtocolStringPool
 import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomHistoryFetchAck
@@ -53,15 +55,22 @@ object BridgeJsonMapper {
         sysInfo = obj.optCleanString("sysInfo"),
     )
 
-    fun parseRoom(obj: JSONObject): Room {
+    fun parseRoom(obj: JSONObject): Room = parseRoomInternal(obj, interner = null)
+
+    private fun parseRoomInternal(
+        obj: JSONObject,
+        interner: ProtocolStringPool.SessionInterner?,
+    ): Room {
         val lastObj = obj.optJSONObject("lastMessage")
         val lastMsg = if (lastObj != null) {
+            val rawTimestamp = lastObj.optNullableString("timestamp").orEmpty()
+            val rawUsername = MessageFormatter.localizeLastMessageUsername(
+                lastObj.optNullableString("username").orEmpty(),
+            )
             LastMessage(
                 content = lastObj.optNullableString("content").orEmpty(),
-                timestamp = lastObj.optNullableString("timestamp").orEmpty(),
-                username = MessageFormatter.localizeLastMessageUsername(
-                    lastObj.optNullableString("username").orEmpty(),
-                ),
+                timestamp = interner?.intern(rawTimestamp) ?: ProtocolStringPool.canonicalStatic(rawTimestamp),
+                username = interner?.intern(rawUsername) ?: ProtocolStringPool.canonicalStatic(rawUsername),
                 userId = lastObj.optNullableLong("userId"),
             )
         } else {
@@ -89,22 +98,26 @@ object BridgeJsonMapper {
     }
 
     fun parseRoomsArray(arr: JSONArray?): List<Room> {
-        if (arr == null) return emptyList()
+        if (arr == null || arr.length() == 0) return emptyList()
+        val interner = ProtocolStringPool.SessionInterner()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let { add(parseRoom(it)) }
+                arr.optJSONObject(i)?.let { add(parseRoomInternal(it, interner)) }
             }
         }
     }
 
     fun parseChatGroup(obj: JSONObject): ChatGroup {
         val roomsArr = obj.optJSONArray("rooms")
-        val roomIds = buildList {
-            if (roomsArr != null) {
-                for (i in 0 until roomsArr.length()) {
-                    add(roomsArr.optLong(i))
-                }
+        val roomIds: List<Long> = if (roomsArr == null || roomsArr.length() == 0) {
+            emptyList()
+        } else {
+            val len = roomsArr.length()
+            val ids = LongArray(len)
+            for (i in 0 until len) {
+                ids[i] = roomsArr.optLong(i)
             }
+            CompactLongList(ids)
         }
         return ChatGroup(
             name = obj.optString("name", ""),
@@ -115,7 +128,7 @@ object BridgeJsonMapper {
     }
 
     fun parseChatGroupsArray(arr: JSONArray?): List<ChatGroup> {
-        if (arr == null) return emptyList()
+        if (arr == null || arr.length() == 0) return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 arr.optJSONObject(i)?.let { add(parseChatGroup(it)) }
@@ -128,6 +141,20 @@ object BridgeJsonMapper {
         fallbackRoomId: Long,
         selfUin: Long,
         serverBaseUrl: String,
+    ): Message = parseMessageInternal(
+        obj = obj,
+        fallbackRoomId = fallbackRoomId,
+        selfUin = selfUin,
+        serverBaseUrl = serverBaseUrl,
+        interner = null,
+    )
+
+    private fun parseMessageInternal(
+        obj: JSONObject,
+        fallbackRoomId: Long,
+        selfUin: Long,
+        serverBaseUrl: String,
+        interner: ProtocolStringPool.SessionInterner?,
     ): Message {
         val id = obj.optCleanAnyString("_id")
         val roomId = obj.optNullableLong("roomId") ?: fallbackRoomId
@@ -136,10 +163,10 @@ object BridgeJsonMapper {
         val isSelf = (selfUin != 0L && isRealQqSenderId(senderId) && senderId == selfUin) || username == "You"
         val senderAvatarUrl = parseMessageSenderAvatarUrl(obj, serverBaseUrl)
 
-        val rawFiles = parseMessageFiles(obj, serverBaseUrl)
+        val rawFiles = parseMessageFilesInternal(obj, serverBaseUrl, interner)
         val replyObj = obj.optJSONObject("replyMessage")
-        val replyPreview = replyObj?.let { parseReplyPreview(it, selfUin, serverBaseUrl) }
-        val reactions = parseReactions(obj.optJSONArray("emoji_reactions"))
+        val replyPreview = replyObj?.let { parseReplyPreview(it, selfUin, serverBaseUrl, interner) }
+        val reactions = parseReactionsInternal(obj.optJSONArray("emoji_reactions"), interner)
 
         val deleted = obj.optTruthyBoolean("deleted", false)
         val reveal = obj.optTruthyBoolean("reveal", false)
@@ -184,18 +211,29 @@ object BridgeJsonMapper {
             rawFiles
         }
 
+        val resolvedUsername = if (isSelf && (username.isBlank() || username == "You")) {
+            ProtocolStringPool.SELF_USERNAME
+        } else {
+            interner?.intern(username) ?: ProtocolStringPool.canonicalStatic(username)
+        }
+        val rawTimestamp = obj.optCleanString("timestamp")
+        val rawDate = obj.optCleanString("date")
+        val rawRole = ProtocolStringPool.canonicalRole(obj.optNullableString("role"))
+        val rawTitle = obj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() }
+        val rawRoomName = obj.optNullableString("_roomName")
+
         return Message(
             id = id,
             roomId = roomId,
             senderId = senderId,
-            username = if (isSelf && (username.isBlank() || username == "You")) "我" else username,
+            username = resolvedUsername,
             content = rawContent,
-            timestamp = obj.optCleanString("timestamp"),
-            date = obj.optCleanString("date"),
+            timestamp = interner?.intern(rawTimestamp) ?: ProtocolStringPool.canonicalStatic(rawTimestamp),
+            date = interner?.intern(rawDate) ?: ProtocolStringPool.canonicalDate(rawDate),
             time = obj.optLong("time", 0L),
             isSelf = isSelf,
-            role = obj.optNullableString("role"),
-            title = obj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() },
+            role = interner?.internNullable(rawRole) ?: rawRole,
+            title = interner?.internNullable(rawTitle) ?: rawTitle,
             files = files,
             replyTo = replyPreview,
             reactions = reactions,
@@ -207,7 +245,7 @@ object BridgeJsonMapper {
             buttonRows = parseButtonRows(obj.optJSONArray("button_rows")),
             isMarkdown = obj.optTruthyBoolean("markdown", false),
             hikariaMarkdown = parseHikariaMarkdownFromMirai(obj.optJSONObject("mirai")),
-            roomName = obj.optNullableString("_roomName"),
+            roomName = interner?.internNullable(rawRoomName) ?: rawRoomName,
             mention = if (roomId < 0L) parseMentionValue(obj.opt("at")) else MentionType.NONE,
             senderAvatarUrl = senderAvatarUrl,
         )
@@ -295,10 +333,11 @@ object BridgeJsonMapper {
 
     private fun parseButtonRows(arr: JSONArray?): List<List<MessageButton>> {
         if (arr == null || arr.length() == 0) return emptyList()
-        return buildList {
+        return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val rowArr = arr.optJSONArray(i) ?: continue
-                val row = buildList {
+                if (rowArr.length() == 0) continue
+                val row = buildList(rowArr.length()) {
                     for (j in 0 until rowArr.length()) {
                         val btnObj = rowArr.optJSONObject(j) ?: continue
                         val label = btnObj.optString("label", "").trim()
@@ -326,11 +365,12 @@ object BridgeJsonMapper {
         selfUin: Long,
         serverBaseUrl: String,
     ): List<Message> {
-        if (arr == null) return emptyList()
+        if (arr == null || arr.length() == 0) return emptyList()
+        val interner = ProtocolStringPool.SessionInterner()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 arr.optJSONObject(i)?.let {
-                    add(parseMessage(it, fallbackRoomId, selfUin, serverBaseUrl))
+                    add(parseMessageInternal(it, fallbackRoomId, selfUin, serverBaseUrl, interner))
                 }
             }
         }
@@ -346,9 +386,9 @@ object BridgeJsonMapper {
             id = uin,
             name = remark.ifBlank { nick },
             remark = remark,
-            category = "好友",
+            category = ProtocolStringPool.CATEGORY_FRIEND,
             isGroup = false,
-            signature = if (remark.isNotBlank() && nick.isNotBlank() && remark != nick) "昵称: $nick" else "",
+            signature = if (remark.isNotBlank() && nick.isNotBlank() && remark != nick) "昵称: $nick" else ProtocolStringPool.EMPTY,
             online = obj.optNullableTruthyBoolean("online"),
         )
     }
@@ -361,10 +401,10 @@ object BridgeJsonMapper {
             id = if (gid > 0L) -gid else gid,
             name = remark.ifBlank { groupName },
             remark = remark,
-            category = "群聊",
+            category = ProtocolStringPool.CATEGORY_GROUP,
             isGroup = true,
             memberCount = obj.optInt("member_count", 0),
-            signature = if (remark.isNotBlank() && groupName.isNotBlank() && remark != groupName) "群名: $groupName" else "",
+            signature = if (remark.isNotBlank() && groupName.isNotBlank() && remark != groupName) "群名: $groupName" else ProtocolStringPool.EMPTY,
         )
     }
 
@@ -401,20 +441,45 @@ object BridgeJsonMapper {
 
     fun parseGroupMemberCount(obj: JSONObject?): Int = obj?.optInt("member_count", 0) ?: 0
 
-    fun parseGroupMember(obj: JSONObject): GroupMember = GroupMember(
-        userId = obj.optNullableLong("user_id") ?: obj.optLong("uin", 0L),
-        nickname = obj.optCleanString("nickname").ifEmpty { obj.optCleanString("nick") },
-        card = obj.optCleanString("card"),
-        role = obj.optCleanString("role", "member").ifBlank { "member" },
-        title = obj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() },
-        sex = cleanProfileField(obj.optCleanString("sex")),
-        age = obj.optInt("age", 0).coerceAtLeast(0),
-        area = cleanProfileField(obj.optCleanString("area")),
-        level = obj.optCleanAnyString("level").trim().takeUnless { it == "0" }.orEmpty(),
-        joinTime = normalizeEpochMillis(obj.optLong("join_time", 0L)),
-        lastSentTime = normalizeEpochMillis(obj.optLong("last_sent_time", 0L)),
-        shutupTime = normalizeEpochMillis(obj.optLong("shutup_time", 0L)),
-    )
+    fun parseGroupMember(obj: JSONObject): GroupMember = parseGroupMemberInternal(obj, interner = null)
+
+    fun parseGroupMembersArray(arr: JSONArray?): List<GroupMember> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val interner = ProtocolStringPool.SessionInterner()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { add(parseGroupMemberInternal(it, interner)) }
+            }
+        }
+    }
+
+    private fun parseGroupMemberInternal(
+        obj: JSONObject,
+        interner: ProtocolStringPool.SessionInterner?,
+    ): GroupMember {
+        val rawRole = ProtocolStringPool.canonicalRoleOrDefault(obj.optCleanString("role", ProtocolStringPool.ROLE_MEMBER))
+        val rawTitle = obj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() }
+        val rawSex = ProtocolStringPool.canonicalSex(cleanProfileField(obj.optCleanString("sex")))
+        val rawArea = cleanProfileField(obj.optCleanString("area"))
+        val rawLevel = ProtocolStringPool.canonicalLevel(
+            obj.optCleanAnyString("level").trim().takeUnless { it == "0" }.orEmpty(),
+        )
+        val rawCard = obj.optCleanString("card")
+        return GroupMember(
+            userId = obj.optNullableLong("user_id") ?: obj.optLong("uin", 0L),
+            nickname = obj.optCleanString("nickname").ifEmpty { obj.optCleanString("nick") },
+            card = if (rawCard.isEmpty()) ProtocolStringPool.EMPTY else rawCard,
+            role = interner?.intern(rawRole) ?: rawRole,
+            title = interner?.internNullable(rawTitle) ?: rawTitle,
+            sex = interner?.intern(rawSex) ?: rawSex,
+            age = obj.optInt("age", 0).coerceAtLeast(0),
+            area = interner?.intern(rawArea) ?: ProtocolStringPool.canonicalStatic(rawArea),
+            level = interner?.intern(rawLevel) ?: rawLevel,
+            joinTime = normalizeEpochMillis(obj.optLong("join_time", 0L)),
+            lastSentTime = normalizeEpochMillis(obj.optLong("last_sent_time", 0L)),
+            shutupTime = normalizeEpochMillis(obj.optLong("shutup_time", 0L)),
+        )
+    }
 
     fun parseFriendProfile(obj: JSONObject): UserProfile? {
         val userId = obj.optLong("uin", obj.optLong("user_id", 0L))
@@ -478,7 +543,7 @@ object BridgeJsonMapper {
     }
 
     fun parseRoamingStamps(arr: JSONArray?): List<StickerItem> {
-        if (arr == null) return emptyList()
+        if (arr == null || arr.length() == 0) return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val objUrl = arr.optJSONObject(i)?.optCleanString("url")?.trim().orEmpty()
@@ -498,8 +563,8 @@ object BridgeJsonMapper {
         val err = obj.optNullableString("error")
         if (err != null) return Result.failure(IllegalStateException(err))
         val itemsArr = obj.optJSONArray("items")
-        val items = buildList {
-            if (itemsArr != null) {
+        val items = if (itemsArr != null && itemsArr.length() > 0) {
+            buildList(itemsArr.length()) {
                 for (i in 0 until itemsArr.length()) {
                     val itemObj = itemsArr.optJSONObject(i) ?: continue
                     val url = itemObj.optCleanString("url").trim()
@@ -508,24 +573,35 @@ object BridgeJsonMapper {
                     add(StickerItem(url = url, thumbnailUrl = thumb))
                 }
             }
+        } else {
+            emptyList()
         }
         return Result.success(items to obj.optCleanString("nextCursor"))
     }
 
-    fun parseReactions(reactionsArr: JSONArray?): List<MessageReaction> {
-        if (reactionsArr == null) return emptyList()
+    fun parseReactions(reactionsArr: JSONArray?): List<MessageReaction> =
+        parseReactionsInternal(reactionsArr, interner = null)
+
+    private fun parseReactionsInternal(
+        reactionsArr: JSONArray?,
+        interner: ProtocolStringPool.SessionInterner?,
+    ): List<MessageReaction> {
+        if (reactionsArr == null || reactionsArr.length() == 0) return emptyList()
         return buildList(reactionsArr.length()) {
             for (i in 0 until reactionsArr.length()) {
                 reactionsArr.optJSONObject(i)?.let { r ->
-                    val rId = r.optCleanString("id")
+                    val rawId = r.optCleanString("id")
+                    val rId = interner?.intern(rawId) ?: ProtocolStringPool.canonicalStatic(rawId)
                     val rType = r.optInt("type", 1)
                     val userIdsArr = r.optJSONArray("user_ids") ?: r.optJSONArray("userIds")
                     val userIds = parseReactionUserIds(userIdsArr)
+                    val rawEmoji = mapReactionDisplay(rId, rType)
+                    val emoji = interner?.intern(rawEmoji) ?: ProtocolStringPool.canonicalStatic(rawEmoji)
                     add(
                         MessageReaction(
                             id = rId,
                             type = rType,
-                            emoji = mapReactionDisplay(rId, rType),
+                            emoji = emoji,
                             count = r.optInt("count", 1),
                             isClicked = r.optTruthyBoolean("is_clicked", false),
                             userIds = userIds,
@@ -538,19 +614,44 @@ object BridgeJsonMapper {
 
     fun parseReactionUserIds(arr: JSONArray?): List<Long> {
         if (arr == null || arr.length() == 0) return emptyList()
-        val seen = LinkedHashSet<Long>(arr.length())
-        for (i in 0 until arr.length()) {
+        val len = arr.length()
+        val buf = LongArray(len)
+        var count = 0
+        var seenSet: HashSet<Long>? = null
+        for (i in 0 until len) {
             val raw = arr.opt(i)
             val id = when (raw) {
                 is Number -> raw.toLong()
                 is String -> raw.trim().toLongOrNull() ?: 0L
                 else -> 0L
             }
-            if (id > 0L) {
-                seen.add(id)
+            if (id <= 0L) continue
+            val isDuplicate = if (seenSet != null) {
+                !seenSet.add(id)
+            } else if (count < 16) {
+                var found = false
+                for (j in 0 until count) {
+                    if (buf[j] == id) {
+                        found = true
+                        break
+                    }
+                }
+                found
+            } else {
+                val set = HashSet<Long>(len)
+                for (j in 0 until count) set.add(buf[j])
+                seenSet = set
+                !set.add(id)
+            }
+            if (!isDuplicate) {
+                buf[count++] = id
             }
         }
-        return if (seen.isEmpty()) emptyList() else seen.toList()
+        return when {
+            count == 0 -> emptyList()
+            count == len -> CompactLongList(buf)
+            else -> CompactLongList(buf.copyOf(count))
+        }
     }
 
     fun parseMessageReactionUsersResponse(obj: JSONObject?): MessageReactionUsersResult {
@@ -558,9 +659,10 @@ object BridgeJsonMapper {
             return MessageReactionUsersResult(source = "partial", error = "获取回应成员返回为空")
         }
         val arr = obj.optJSONArray("users")
-        val seen = HashSet<Long>()
-        val users = buildList {
-            if (arr != null) {
+        val users = if (arr != null && arr.length() > 0) {
+            val seen = HashSet<Long>(arr.length())
+            val interner = ProtocolStringPool.SessionInterner()
+            buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val uObj = arr.optJSONObject(i) ?: continue
                     val uid = uObj.optNullableLong("userId")
@@ -569,14 +671,18 @@ object BridgeJsonMapper {
                     if (uid <= 0L || !seen.add(uid)) continue
                     val nickname = uObj.optCleanString("nickname").ifBlank { uObj.optCleanString("nick") }.trim()
                     val card = uObj.optCleanString("card").trim()
-                    val role = uObj.optNullableString("role")?.trim()?.takeIf { it.isNotEmpty() }
-                    val title = uObj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() }
+                    val role = ProtocolStringPool.canonicalRole(
+                        uObj.optNullableString("role")?.trim()?.takeIf { it.isNotEmpty() },
+                    )
+                    val title = interner.internNullable(
+                        uObj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() },
+                    )
                     val isSelf = uObj.optTruthyBoolean("isSelf", uObj.optTruthyBoolean("is_self", false))
                     add(
                         MessageReactionUser(
                             userId = uid,
                             nickname = nickname,
-                            card = card,
+                            card = if (card.isEmpty()) ProtocolStringPool.EMPTY else card,
                             role = role,
                             title = title,
                             isSelf = isSelf,
@@ -584,6 +690,8 @@ object BridgeJsonMapper {
                     )
                 }
             }
+        } else {
+            emptyList()
         }
         val totalCount = (obj.optNullableIntSingle("totalCount")
             ?: obj.optNullableIntSingle("total_count")
@@ -1708,8 +1816,8 @@ object BridgeJsonMapper {
     }
 
     fun parseSystemRequestsMap(obj: JSONObject?): List<SystemRequest> {
-        if (obj == null) return emptyList()
-        val list = mutableListOf<SystemRequest>()
+        if (obj == null || obj.length() == 0) return emptyList()
+        val list = ArrayList<SystemRequest>(obj.length())
         val keys = obj.keys()
         while (keys.hasNext()) {
             val key = keys.next()
@@ -1723,7 +1831,7 @@ object BridgeJsonMapper {
     }
 
     fun parseIgnoredChatsArray(arr: JSONArray?): List<IgnoredChat> {
-        if (arr == null) return emptyList()
+        if (arr == null || arr.length() == 0) return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -1736,7 +1844,7 @@ object BridgeJsonMapper {
     }
 
     fun parseGfsEntries(arr: JSONArray?): List<GfsEntry> {
-        if (arr == null) return emptyList()
+        if (arr == null || arr.length() == 0) return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -1777,44 +1885,68 @@ object BridgeJsonMapper {
         replyObj: JSONObject,
         selfUin: Long,
         serverBaseUrl: String,
+        interner: ProtocolStringPool.SessionInterner? = null,
     ): ReplyPreview {
         val messageId = replyObj.optCleanAnyString("_id")
         val senderId = if (replyObj.has("senderId") && !replyObj.isNull("senderId")) replyObj.optLong("senderId") else null
         val rawUsername = replyObj.optNullableString("username").orEmpty()
         val isReplySelf = (selfUin != 0L && senderId == selfUin) || rawUsername == "You"
-        val username = when {
-            isReplySelf && (rawUsername.isBlank() || rawUsername == "You") -> "我"
-            rawUsername.isNotBlank() -> rawUsername
+        val resolvedUsername = when {
+            isReplySelf && (rawUsername.isBlank() || rawUsername == "You") -> ProtocolStringPool.SELF_USERNAME
+            rawUsername.isNotBlank() -> interner?.intern(rawUsername) ?: ProtocolStringPool.canonicalStatic(rawUsername)
             senderId != null && senderId != 0L -> senderId.toString()
-            else -> ""
+            else -> ProtocolStringPool.EMPTY
         }
-        val files = parseReplyMessageFiles(replyObj, serverBaseUrl)
-        val code = replyObj.optNullableString("code")
         val deleted = replyObj.optTruthyBoolean("deleted", false)
+        val files = parseReplyMessageFiles(replyObj, serverBaseUrl, interner)
+        if (deleted) {
+            // Clear potentially large card/text payloads on recalled replies while keeping legacy
+            // parsed file references expected by BridgeJsonMapperTest#parsesRichReplyMessageFilesCodeDeletedAndRefreshesRkeyUrl.
+            return ReplyPreview(
+                messageId = messageId,
+                username = resolvedUsername,
+                content = ProtocolStringPool.EMPTY,
+                senderId = senderId,
+                files = files,
+                code = null,
+                deleted = true,
+            )
+        }
+        val code = replyObj.optNullableString("code")
         val rawContent = replyObj.optCleanString("content")
         return ReplyPreview(
             messageId = messageId,
-            username = username,
+            username = resolvedUsername,
             content = rawContent,
             senderId = senderId,
             files = files,
             code = code,
-            deleted = deleted,
+            deleted = false,
         )
     }
 
-    private fun parseReplyMessageFiles(replyObj: JSONObject, serverBaseUrl: String): List<MessageFile> {
+    private fun parseReplyMessageFiles(
+        replyObj: JSONObject,
+        serverBaseUrl: String,
+        interner: ProtocolStringPool.SessionInterner? = null,
+    ): List<MessageFile> {
         val filesArr = replyObj.optJSONArray("files")
-        val files = buildList {
-            if (filesArr != null) {
-                for (i in 0 until filesArr.length()) {
-                    filesArr.optJSONObject(i)?.let { add(parseMessageFile(it, serverBaseUrl)) }
-                }
+        val legacyFileObj = replyObj.optJSONObject("file")
+        if (filesArr == null || filesArr.length() == 0) {
+            return if (legacyFileObj != null) {
+                listOf(parseMessageFile(legacyFileObj, serverBaseUrl, interner))
+            } else {
+                emptyList()
             }
-        }.toMutableList()
-        val legacyFile = replyObj.optJSONObject("file")?.let { parseMessageFile(it, serverBaseUrl) }
+        }
+        val filesLen = filesArr.length()
+        val files = ArrayList<MessageFile>(filesLen)
+        for (i in 0 until filesLen) {
+            filesArr.optJSONObject(i)?.let { files.add(parseMessageFile(it, serverBaseUrl, interner)) }
+        }
+        val legacyFile = legacyFileObj?.let { parseMessageFile(it, serverBaseUrl, interner) }
         if (files.isEmpty()) {
-            return listOfNotNull(legacyFile)
+            return if (legacyFile != null) listOf(legacyFile) else emptyList()
         }
         if (legacyFile != null && legacyFile.url.isNotBlank()) {
             if (files.size == 1) {
@@ -1843,18 +1975,25 @@ object BridgeJsonMapper {
         return files
     }
 
-    fun parseMessageFiles(obj: JSONObject, serverBaseUrl: String): List<MessageFile> {
+    fun parseMessageFiles(obj: JSONObject, serverBaseUrl: String): List<MessageFile> =
+        parseMessageFilesInternal(obj, serverBaseUrl, interner = null)
+
+    private fun parseMessageFilesInternal(
+        obj: JSONObject,
+        serverBaseUrl: String,
+        interner: ProtocolStringPool.SessionInterner?,
+    ): List<MessageFile> {
         val filesArr = obj.optJSONArray("files")
         if (filesArr != null && filesArr.length() > 0) {
             val len = filesArr.length()
             val result = ArrayList<MessageFile>(len)
             for (i in 0 until len) {
-                filesArr.optJSONObject(i)?.let { result.add(parseMessageFile(it, serverBaseUrl)) }
+                filesArr.optJSONObject(i)?.let { result.add(parseMessageFile(it, serverBaseUrl, interner)) }
             }
             return result
         }
         val singleFile = obj.optJSONObject("file") ?: return emptyList()
-        return listOf(parseMessageFile(singleFile, serverBaseUrl))
+        return listOf(parseMessageFile(singleFile, serverBaseUrl, interner))
     }
 
     private val STICKER_SUB_TYPE_NAMES = hashSetOf(
@@ -1914,9 +2053,16 @@ object BridgeJsonMapper {
         return false
     }
 
-    private fun parseMessageFile(fileObj: JSONObject, serverBaseUrl: String): MessageFile {
-        val mimeType = fileObj.optCleanString("type", "application/octet-stream")
-            .ifBlank { "application/octet-stream" }
+    private fun parseMessageFile(
+        fileObj: JSONObject,
+        serverBaseUrl: String,
+        interner: ProtocolStringPool.SessionInterner? = null,
+    ): MessageFile {
+        val rawMime = fileObj.optCleanString("type", ProtocolStringPool.MIME_OCTET_STREAM)
+            .ifBlank { ProtocolStringPool.MIME_OCTET_STREAM }
+        val mimeType = ProtocolStringPool.canonicalMime(rawMime).let { canonical ->
+            if (canonical === rawMime && interner != null) interner.intern(canonical) else canonical
+        }
         val rawUrl = fileObj.optCleanString("url")
         val resolvedUrl = resolveBridgeAssetUrl(rawUrl, serverBaseUrl, mimeType)
 
@@ -1941,10 +2087,13 @@ object BridgeJsonMapper {
             }
         }
 
-        val summary = (fileObj.optNullableString("summary") ?: fileObj.optNullableString("prompt"))
+        val rawSummary = (fileObj.optNullableString("summary") ?: fileObj.optNullableString("prompt"))
             ?.let(::sanitizeCustomMessageSummary)
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
+        val summary = ProtocolStringPool.canonicalSummary(rawSummary)?.let { canonical ->
+            if (canonical === rawSummary && interner != null) interner.intern(canonical) else canonical
+        }
 
         var isFace = isStickerLabel ||
             MessageVisualClassifier.isStickerPicSubType(parsedPicSubType) ||

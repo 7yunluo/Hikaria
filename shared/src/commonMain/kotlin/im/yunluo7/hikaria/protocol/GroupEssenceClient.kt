@@ -3,6 +3,7 @@
 
 package im.yunluo7.hikaria.protocol
 
+import im.yunluo7.hikaria.data.readBoundedStringOrThrow
 import im.yunluo7.hikaria.model.GroupEssenceMessage
 import im.yunluo7.hikaria.model.GroupEssencePage
 import im.yunluo7.hikaria.model.GroupEssenceSegment
@@ -76,7 +77,11 @@ class GroupEssenceClient(
             .build()
         return runCatching {
             httpClient.newCall(req).execute().use { resp ->
-                val respBody = resp.body?.string().orEmpty()
+                val respBody = readBoundedStringOrThrow(
+                    body = resp.body,
+                    maxBytes = MAX_ESSENCE_RESPONSE_BYTES,
+                    tooLargeMessage = "群精华响应体过大",
+                )
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("HTTP ${resp.code} ${resp.message}".trim())
                 }
@@ -86,6 +91,7 @@ class GroupEssenceClient(
     }
 
     companion object {
+        private const val MAX_ESSENCE_RESPONSE_BYTES = 8L * 1024L * 1024L
         private const val DIGEST_LIST_URL = "https://qun.qq.com/cgi-bin/group_digest/digest_list"
         private const val CANCEL_DIGEST_URL = "https://qun.qq.com/cgi-bin/group_digest/cancel_digest"
         private const val USER_AGENT =

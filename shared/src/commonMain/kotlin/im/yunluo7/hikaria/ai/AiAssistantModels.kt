@@ -100,10 +100,38 @@ data class AiMessageJumpRef(
 data class AiAssistantImagePreview(
     val label: String = "",
     val mimeType: String = "image/jpeg",
-    val base64Data: String,
+    val base64Data: String = "",
     val width: Int = 0,
     val height: Int = 0,
-)
+    val cachedUri: String = "",
+) {
+    @Transient
+    private var cachedDataUri: String? = null
+
+    val normalizedMimeType: String
+        get() = mimeType.trim().takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/jpeg"
+
+    /**
+     * Canonical `data:<mime>;base64,<data>` URI memoized lazily per instance so repeated
+     * `toChatMessage()` mapping during streaming ticks never re-allocates large base64 strings.
+     */
+    val dataUri: String
+        get() {
+            cachedDataUri?.let { return it }
+            val b64 = base64Data.trim()
+            if (b64.isEmpty()) return ""
+            val built = "data:$normalizedMimeType;base64,$b64"
+            cachedDataUri = built
+            return built
+        }
+
+    /**
+     * Best available display URI: prefers non-blank [cachedUri] (e.g. disk `file://...`)
+     * when present, otherwise returns memoized [dataUri].
+     */
+    val preferredDisplayUri: String
+        get() = cachedUri.trim().ifEmpty { dataUri }
+}
 
 @Immutable
 data class AiAssistantFileAttachment(
@@ -414,11 +442,16 @@ data class AiAssistantProfile(
     }
 
     companion object {
+        private val PREVIEW_JUMP_LINK_REGEX = Regex("\\[([^\\]]+)]\\(hikaria://jump/[^)]+\\)")
+        private val PREVIEW_MD_LINK_REGEX = Regex("\\[([^\\]]+)]\\([^)]+\\)")
+        private val PREVIEW_MD_PUNCT_REGEX = Regex("[#*`>_~]+")
+        private val PREVIEW_WHITESPACE_REGEX = Regex("\\s+")
+
         private fun flattenMarkdownPreview(raw: String): String = raw
-            .replace(Regex("\\[([^\\]]+)]\\(hikaria://jump/[^)]+\\)"), "[$1]")
-            .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
-            .replace(Regex("[#*`>_~]+"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(PREVIEW_JUMP_LINK_REGEX, "[$1]")
+            .replace(PREVIEW_MD_LINK_REGEX, "$1")
+            .replace(PREVIEW_MD_PUNCT_REGEX, " ")
+            .replace(PREVIEW_WHITESPACE_REGEX, " ")
             .trim()
     }
 }
@@ -447,12 +480,14 @@ data class AiAssistantMessage(
     val deleted: Boolean = false,
     val isStreaming: Boolean = false,
 ) {
+    @JvmOverloads
     fun toChatMessage(
         roomId: Long,
         assistantName: String,
         selfUin: Long,
         selfName: String,
         nowMs: Long = System.currentTimeMillis(),
+        resolveImageUrl: ((AiAssistantImagePreview, Int) -> String?)? = null,
     ): Message {
         val isDivider = role == AiAssistantMessageRole.DIVIDER
         val isUser = role == AiAssistantMessageRole.USER
@@ -461,46 +496,61 @@ data class AiAssistantMessage(
             isStreaming && content.isBlank() -> "正在思考…"
             else -> content
         }
-        val mappedImages = imagePreviews.mapIndexedNotNull { idx, img ->
-            val b64 = img.base64Data.trim()
-            if (b64.isEmpty()) return@mapIndexedNotNull null
-            val safeMime = img.mimeType.trim().takeIf { it.startsWith("image/", ignoreCase = true) } ?: "image/jpeg"
-            val ext = when (safeMime.lowercase(Locale.ROOT)) {
-                "image/png" -> "png"
-                "image/webp" -> "webp"
-                "image/gif" -> "gif"
-                else -> "jpg"
+        val mappedImages = if (imagePreviews.isEmpty()) {
+            emptyList()
+        } else {
+            imagePreviews.mapIndexedNotNull { idx, img ->
+                val resolvedUrl = resolveImageUrl?.invoke(img, idx)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: img.preferredDisplayUri
+                if (resolvedUrl.isEmpty()) return@mapIndexedNotNull null
+                val safeMime = img.normalizedMimeType
+                val ext = when (safeMime.lowercase(Locale.ROOT)) {
+                    "image/png" -> "png"
+                    "image/webp" -> "webp"
+                    "image/gif" -> "gif"
+                    else -> "jpg"
+                }
+                MessageFile(
+                    type = safeMime,
+                    url = resolvedUrl,
+                    order = idx,
+                    name = img.label.trim().takeIf { it.isNotEmpty() } ?: "image_${idx + 1}.$ext",
+                    width = img.width.takeIf { it > 0 },
+                    height = img.height.takeIf { it > 0 },
+                    isFace = false,
+                )
             }
-            MessageFile(
-                type = safeMime,
-                url = "data:$safeMime;base64,$b64",
-                order = idx,
-                name = img.label.trim().takeIf { it.isNotEmpty() } ?: "image_${idx + 1}.$ext",
-                width = img.width.takeIf { it > 0 },
-                height = img.height.takeIf { it > 0 },
-                isFace = false,
-            )
         }
-        val mappedFiles = fileAttachments.mapIndexed { idx, att ->
-            val rawMime = att.mimeType.trim().lowercase(Locale.ROOT)
-            val cardType = if (
-                rawMime.isEmpty() ||
-                rawMime.startsWith("image/") ||
-                rawMime.startsWith("audio/") ||
-                rawMime.startsWith("video/")
-            ) {
-                "application/octet-stream"
-            } else {
-                att.mimeType.trim()
+        val mappedFiles = if (fileAttachments.isEmpty()) {
+            emptyList()
+        } else {
+            fileAttachments.mapIndexed { idx, att ->
+                val rawMime = att.mimeType.trim().lowercase(Locale.ROOT)
+                val cardType = if (
+                    rawMime.isEmpty() ||
+                    rawMime.startsWith("image/") ||
+                    rawMime.startsWith("audio/") ||
+                    rawMime.startsWith("video/")
+                ) {
+                    "application/octet-stream"
+                } else {
+                    att.mimeType.trim()
+                }
+                MessageFile(
+                    type = cardType,
+                    url = "",
+                    order = mappedImages.size + idx,
+                    size = att.size.takeIf { it > 0L },
+                    name = att.name.ifBlank { att.path.substringAfterLast('/') },
+                    fid = AiAssistantIds.buildWorkspaceFileFid(att.path),
+                )
             }
-            MessageFile(
-                type = cardType,
-                url = "",
-                order = mappedImages.size + idx,
-                size = att.size.takeIf { it > 0L },
-                name = att.name.ifBlank { att.path.substringAfterLast('/') },
-                fid = AiAssistantIds.buildWorkspaceFileFid(att.path),
-            )
+        }
+        val allFiles = when {
+            mappedImages.isEmpty() && mappedFiles.isEmpty() -> emptyList()
+            mappedImages.isEmpty() -> mappedFiles
+            mappedFiles.isEmpty() -> mappedImages
+            else -> mappedImages + mappedFiles
         }
         return Message(
             id = id,
@@ -511,7 +561,7 @@ data class AiAssistantMessage(
             timestamp = MessageFormatter.formatMessageTimestamp("", createdAt, showSeconds = false),
             date = ChatDateFormatter.formatChatDayLabel(createdAt, nowMs = nowMs),
             time = createdAt,
-            files = mappedImages + mappedFiles,
+            files = allFiles,
             isSelf = isUser,
             system = isDivider,
             isMarkdown = !isUser && !isDivider,
@@ -914,6 +964,8 @@ object AiAssistantCodec {
                     put("base64Data", item.base64Data)
                     if (item.width > 0) put("width", item.width)
                     if (item.height > 0) put("height", item.height)
+                    val cleanCachedUri = item.cachedUri.trim()
+                    if (cleanCachedUri.isNotEmpty()) put("cachedUri", cleanCachedUri)
                 },
             )
         }
@@ -925,7 +977,8 @@ object AiAssistantCodec {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val b64 = obj.optString("base64Data", "").trim()
-                if (b64.isEmpty()) continue
+                val cachedUri = obj.optString("cachedUri", "").trim()
+                if (b64.isEmpty() && cachedUri.isEmpty()) continue
                 add(
                     AiAssistantImagePreview(
                         label = obj.optString("label", ""),
@@ -933,6 +986,7 @@ object AiAssistantCodec {
                         base64Data = b64,
                         width = obj.optInt("width", 0).coerceAtLeast(0),
                         height = obj.optInt("height", 0).coerceAtLeast(0),
+                        cachedUri = cachedUri,
                     ),
                 )
             }
@@ -1019,6 +1073,13 @@ object AiAssistantCodec {
         val command = obj.optString("command", "")
         if (id.isEmpty() && command.isEmpty()) return null
         val exitCode = if (obj.has("exitCode") && !obj.isNull("exitCode")) obj.optInt("exitCode") else null
+        val rawStdout = obj.optString("stdout", "")
+        val rawStderr = obj.optString("stderr", "")
+        val cappedStdout = if (rawStdout.length > MAX_TERMINAL_OUTPUT_CHARS) rawStdout.takeLast(MAX_TERMINAL_OUTPUT_CHARS) else rawStdout
+        val cappedStderr = if (rawStderr.length > MAX_TERMINAL_OUTPUT_CHARS) rawStderr.takeLast(MAX_TERMINAL_OUTPUT_CHARS) else rawStderr
+        val wasTruncated = obj.optBoolean("truncated", false) ||
+            rawStdout.length > MAX_TERMINAL_OUTPUT_CHARS ||
+            rawStderr.length > MAX_TERMINAL_OUTPUT_CHARS
         return AiTerminalCommandRecord(
             id = id.ifEmpty { "term_${obj.optLong("startedAt", System.currentTimeMillis())}" },
             assistantId = obj.optString("assistantId", AiAssistantIds.PRIMARY_ASSISTANT_ID)
@@ -1029,14 +1090,16 @@ object AiAssistantCodec {
             source = obj.optString("source", "assistant").trim().ifEmpty { "assistant" },
             status = obj.optString("status", "done").trim().ifEmpty { "done" },
             exitCode = exitCode,
-            stdout = obj.optString("stdout", ""),
-            stderr = obj.optString("stderr", ""),
-            truncated = obj.optBoolean("truncated", false),
+            stdout = cappedStdout,
+            stderr = cappedStderr,
+            truncated = wasTruncated,
             startedAt = obj.optLong("startedAt", 0L),
             finishedAt = obj.optLong("finishedAt", 0L),
             durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
         )
     }
+
+    private const val MAX_TERMINAL_OUTPUT_CHARS = 128_000
 
     fun decodeTerminalState(
         obj: JSONObject?,

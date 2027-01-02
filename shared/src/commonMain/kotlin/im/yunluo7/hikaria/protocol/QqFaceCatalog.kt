@@ -719,9 +719,9 @@ object QqFaceCatalog {
         QqSuperEmojiSpec(441, 7, 10),
     )
 
-    val superEmojiByFaceId: Map<Int, QqSuperEmojiSpec> = superEmojiSpecs.associateBy { it.faceId }
+    val superEmojiByFaceId: Map<Int, QqSuperEmojiSpec> by lazy { superEmojiSpecs.associateBy { it.faceId } }
 
-    val superEmojiIds: List<Int> = superEmojiSpecs.map { it.faceId }.filter { it in availableAssetIds }
+    val superEmojiIds: List<Int> by lazy { superEmojiSpecs.map { it.faceId }.filter { it in availableAssetIds } }
 
     val sortedAvailableAssetIds: List<Int> by lazy { availableAssetIds.sorted() }
 
@@ -733,34 +733,51 @@ object QqFaceCatalog {
     // Flat O(1) dense lookup tables eliminating Int boxing and per-call asset URI String allocations.
     private const val DENSE_TABLE_SIZE = 1024
 
-    private val denseAssetUris: Array<String?> = Array<String?>(DENSE_TABLE_SIZE) { null }.apply {
+    // 128-byte bitset for O(1) hasAsset(0..1023) without forcing denseAssetUris String allocation.
+    private val denseAvailableBits: LongArray = LongArray(DENSE_TABLE_SIZE / 64).apply {
         for (id in availableAssetIds) {
             if (id in 0 until DENSE_TABLE_SIZE) {
-                this[id] = "file:///android_asset/faces/${id.toString().padStart(3, '0')}.webp"
+                this[id ushr 6] = this[id ushr 6] or (1L shl (id and 63))
             }
         }
     }
 
-    private val denseNames: Array<String?> = Array<String?>(DENSE_TABLE_SIZE) { null }.apply {
-        for ((id, name) in nameById) {
-            if (id in 0 until DENSE_TABLE_SIZE) {
-                this[id] = name
+    private val denseAssetUris: Array<String?> by lazy {
+        Array<String?>(DENSE_TABLE_SIZE) { null }.apply {
+            for (id in availableAssetIds) {
+                if (id in 0 until DENSE_TABLE_SIZE) {
+                    this[id] = "file:///android_asset/faces/${id.toString().padStart(3, '0')}.webp"
+                }
             }
         }
     }
 
-    private val denseBracketNames: Array<String?> = Array<String?>(DENSE_TABLE_SIZE) { null }.apply {
-        for ((id, name) in nameById) {
-            if (id in 0 until DENSE_TABLE_SIZE) {
-                this[id] = "[$name]"
+    private val denseNames: Array<String?> by lazy {
+        Array<String?>(DENSE_TABLE_SIZE) { null }.apply {
+            for ((id, name) in nameById) {
+                if (id in 0 until DENSE_TABLE_SIZE) {
+                    this[id] = name
+                }
             }
         }
     }
 
-    private val denseSuperSpecs: Array<QqSuperEmojiSpec?> = Array<QqSuperEmojiSpec?>(DENSE_TABLE_SIZE) { null }.apply {
-        for (spec in superEmojiSpecs) {
-            if (spec.faceId in 0 until DENSE_TABLE_SIZE) {
-                this[spec.faceId] = spec
+    private val denseBracketNames: Array<String?> by lazy {
+        Array<String?>(DENSE_TABLE_SIZE) { null }.apply {
+            for ((id, name) in nameById) {
+                if (id in 0 until DENSE_TABLE_SIZE) {
+                    this[id] = "[$name]"
+                }
+            }
+        }
+    }
+
+    private val denseSuperSpecs: Array<QqSuperEmojiSpec?> by lazy {
+        Array<QqSuperEmojiSpec?>(DENSE_TABLE_SIZE) { null }.apply {
+            for (spec in superEmojiSpecs) {
+                if (spec.faceId in 0 until DENSE_TABLE_SIZE) {
+                    this[spec.faceId] = spec
+                }
             }
         }
     }
@@ -795,7 +812,11 @@ object QqFaceCatalog {
     }
 
     internal fun hasAsset(id: Int): Boolean =
-        if (id in 0 until DENSE_TABLE_SIZE) denseAssetUris[id] != null else id in availableAssetIds
+        if (id in 0 until DENSE_TABLE_SIZE) {
+            (denseAvailableBits[id ushr 6] and (1L shl (id and 63))) != 0L
+        } else {
+            id in availableAssetIds
+        }
 
     fun isSuperEmoji(faceId: Int): Boolean =
         if (faceId in 0 until DENSE_TABLE_SIZE) denseSuperSpecs[faceId] != null else faceId in superEmojiByFaceId
