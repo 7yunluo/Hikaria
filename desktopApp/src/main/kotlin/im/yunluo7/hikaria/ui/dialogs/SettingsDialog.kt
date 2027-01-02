@@ -1380,7 +1380,7 @@ private fun ChatSettingsTab(
         SettingsGroupDivider()
         SettingsSwitchRow(
             title = "Markdown 渲染",
-            summary = "自动识别并渲染聊天中的 Markdown（标题、粗体、代码、表格等），可在右键菜单切换原文",
+            summary = "自动识别并渲染聊天中的 Markdown（标题、粗体、代码、表格、Mermaid 图表等），可在右键菜单切换原文",
             icon = MiuixIcons.Tune,
             checked = prefs.markdownEnabled,
             onCheckedChange = store::setMarkdownEnabled,

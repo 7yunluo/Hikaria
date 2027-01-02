@@ -85,6 +85,7 @@ import im.yunluo7.hikaria.ui.components.MarkdownBlocksLayout
 import im.yunluo7.hikaria.ui.components.MarkdownCompactCodeCardLayout
 import im.yunluo7.hikaria.ui.components.MarkdownDetailsCard
 import im.yunluo7.hikaria.ui.components.MarkdownDisplayMathView
+import im.yunluo7.hikaria.ui.components.MarkdownMermaidView
 import im.yunluo7.hikaria.ui.components.appendTexNodesToAnnotatedString
 import im.yunluo7.hikaria.ui.components.markdownStretchToSiblingWidth
 import im.yunluo7.hikaria.ui.components.parseTexCssColor
@@ -109,6 +110,7 @@ import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
+import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
 import im.yunluo7.hikaria.ui.theme.LocalChatMediaPreviewScale
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
@@ -450,12 +452,17 @@ internal fun MarkdownMessageContent(
         MentionDisplayLookup.Empty
     }
     val liuli = LocalLiuliPalette.current
+    val chatColors = LocalChatColors.current
     val chatFontSizeSp = baseFontSizeSpOverride ?: LocalChatFontSizeSp.current
     val effectiveLinkColor = linkColor ?: if (textColor == MiuixTheme.colorScheme.onPrimary) {
         textColor
     } else {
         MiuixTheme.colorScheme.primary
     }
+    val isOutgoingSurface = !staticExportMode && (
+        textColor == MiuixTheme.colorScheme.onPrimary ||
+            (textColor == chatColors.onMyBubble && chatColors.onMyBubble != chatColors.onOtherBubble)
+    )
     val effectivePreview = previewMode || staticExportMode
     var revealedSpoilers by remember(content) { mutableStateOf(emptySet<String>()) }
     val onRevealSpoiler: (String) -> Unit = remember(content) {
@@ -498,6 +505,7 @@ internal fun MarkdownMessageContent(
                     blocks = blocks,
                     textColor = textColor,
                     linkColor = effectiveLinkColor,
+                    isOutgoing = isOutgoingSurface,
                     mentionLookup = mentionLookup,
                     selfUin = selfUin,
                     mentionAtMeBg = liuli.mentionAtMeBg,
@@ -520,6 +528,7 @@ internal fun MarkdownMessageContent(
                     blocks = blocks,
                     textColor = textColor,
                     linkColor = effectiveLinkColor,
+                    isOutgoing = isOutgoingSurface,
                     mentionLookup = mentionLookup,
                     selfUin = selfUin,
                     mentionAtMeBg = liuli.mentionAtMeBg,
@@ -542,6 +551,7 @@ internal fun MarkdownMessageContent(
             blocks = blocks,
             textColor = textColor,
             linkColor = effectiveLinkColor,
+            isOutgoing = isOutgoingSurface,
             mentionLookup = mentionLookup,
             selfUin = selfUin,
             mentionAtMeBg = liuli.mentionAtMeBg,
@@ -566,6 +576,7 @@ private fun MarkdownBlockColumn(
     blocks: List<MarkdownBlock>,
     textColor: Color,
     linkColor: Color,
+    isOutgoing: Boolean,
     mentionLookup: MentionDisplayLookup,
     selfUin: Long,
     mentionAtMeBg: Color,
@@ -720,6 +731,7 @@ private fun MarkdownBlockColumn(
                             blocks = block.blocks,
                             textColor = textColor.copy(alpha = 0.88f),
                             linkColor = linkColor,
+                            isOutgoing = isOutgoing,
                             mentionLookup = mentionLookup,
                             selfUin = selfUin,
                             mentionAtMeBg = mentionAtMeBg,
@@ -750,6 +762,7 @@ private fun MarkdownBlockColumn(
                                 blocks = block.blocks,
                                 textColor = textColor.copy(alpha = 0.92f),
                                 linkColor = linkColor,
+                                isOutgoing = isOutgoing,
                                 mentionLookup = mentionLookup,
                                 selfUin = selfUin,
                                 mentionAtMeBg = mentionAtMeBg,
@@ -819,6 +832,7 @@ private fun MarkdownBlockColumn(
                                     blocks = block.blocks,
                                     textColor = textColor.copy(alpha = 0.92f),
                                     linkColor = linkColor,
+                                    isOutgoing = isOutgoing,
                                     mentionLookup = mentionLookup,
                                     selfUin = selfUin,
                                     mentionAtMeBg = mentionAtMeBg,
@@ -868,6 +882,24 @@ private fun MarkdownBlockColumn(
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
                         staticExportMode = staticExportMode,
+                    )
+                }
+
+                is MarkdownBlock.MermaidDiagram -> {
+                    MarkdownMermaidView(
+                        source = block.code,
+                        textColor = textColor,
+                        accentColor = linkColor,
+                        isOutgoing = isOutgoing,
+                        baseFontSizeSp = baseFontSizeSp,
+                        appFontFamily = appFontFamily,
+                        previewMode = previewMode,
+                        staticExportMode = staticExportMode,
+                        onCopySource = if (staticExportMode) {
+                            null
+                        } else {
+                            { code -> DesktopPlatform.copyTextToClipboard(code) }
+                        },
                     )
                 }
 
@@ -935,6 +967,7 @@ private fun MarkdownBlockColumn(
                                         blocks = item.blocks,
                                         textColor = fnColor,
                                         linkColor = linkColor,
+                                        isOutgoing = isOutgoing,
                                         mentionLookup = mentionLookup,
                                         selfUin = selfUin,
                                         mentionAtMeBg = mentionAtMeBg,

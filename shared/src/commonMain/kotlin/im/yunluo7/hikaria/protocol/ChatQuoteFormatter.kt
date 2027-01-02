@@ -408,6 +408,7 @@ object ChatQuoteFormatter {
             when (block) {
                 is MarkdownBlock.Table,
                 is MarkdownBlock.CodeBlock,
+                is MarkdownBlock.MermaidDiagram,
                 is MarkdownBlock.DisplayMath,
                 is MarkdownBlock.Alert,
                 is MarkdownBlock.Details,

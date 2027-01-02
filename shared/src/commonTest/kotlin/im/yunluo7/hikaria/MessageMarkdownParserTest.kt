@@ -764,4 +764,48 @@ class MessageMarkdownParserTest {
             assertTrue("Expected Markdown detection for: $sample", MessageMarkdownParser.hasMarkdownSyntax(sample))
         }
     }
+
+    @Test
+    fun parsesMermaidFencedBlocksIncludingTildeAttributesAndStreamingUnclosed() {
+        val backtickMermaid = """
+            ```mermaid
+            flowchart TD
+                A[Start] --> B[End]
+            ```
+        """.trimIndent()
+        assertTrue(MessageMarkdownParser.hasMarkdownSyntax(backtickMermaid))
+        val btBlocks = MessageMarkdownParser.parse(backtickMermaid)
+        val diagram = btBlocks.single() as MarkdownBlock.MermaidDiagram
+        assertEquals("flowchart TD\n    A[Start] --> B[End]", diagram.code)
+        assertTrue(MessageMarkdownParser.toPlainText(backtickMermaid).contains("flowchart TD"))
+        assertTrue(MessageMarkdownParser.toFallbackPlainText(backtickMermaid).contains("A[Start] --> B[End]"))
+
+        // Tilde fence + case-insensitive + trailing info string attributes
+        val tildeMermaid = "~~~Mermaid title=\"Seq\"\nsequenceDiagram\n    Alice->>Bob: Hi\n~~~"
+        assertTrue(MessageMarkdownParser.hasMarkdownSyntax(tildeMermaid))
+        val tildeDiagram = MessageMarkdownParser.parse(tildeMermaid).single() as MarkdownBlock.MermaidDiagram
+        assertEquals("sequenceDiagram\n    Alice->>Bob: Hi", tildeDiagram.code)
+
+        // Unclosed streaming mermaid fence
+        val streamingMermaid = "```mmd\ngraph LR\n    X --> Y"
+        assertTrue(MessageMarkdownParser.hasMarkdownSyntax(streamingMermaid))
+        val streamDiagram = MessageMarkdownParser.parse(streamingMermaid).single() as MarkdownBlock.MermaidDiagram
+        assertEquals("graph LR\n    X --> Y", streamDiagram.code)
+
+        // Post-processor preserves MermaidDiagram untouched
+        val processed = MessageTextPostProcessor.processMarkdownBlocks(
+            btBlocks,
+            ChatTextDisplayOptions(panguEnabled = true, blockedWords = listOf("Start")),
+        )
+        assertEquals(btBlocks, processed)
+
+        // Mermaid syntax highlighting helper
+        assertTrue(MarkdownCodeHighlighter.isMermaidLanguage("mermaid"))
+        assertTrue(MarkdownCodeHighlighter.isMermaidLanguage("MERMAID"))
+        assertTrue(MarkdownCodeHighlighter.isMermaidLanguage("mmd"))
+        assertFalse(MarkdownCodeHighlighter.isMermaidLanguage("kotlin"))
+        val mermaidTokens = MarkdownCodeHighlighter.tokenize("%% comment\nflowchart TD\nA --> B", "mermaid")
+        assertTrue(mermaidTokens.any { it.kind == MarkdownCodeTokenKind.COMMENT })
+        assertTrue(mermaidTokens.any { it.kind == MarkdownCodeTokenKind.KEYWORD })
+    }
 }

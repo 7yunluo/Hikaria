@@ -71,6 +71,11 @@ sealed interface MarkdownBlock {
     ) : MarkdownBlock
 
     @Immutable
+    data class MermaidDiagram(
+        val code: String,
+    ) : MarkdownBlock
+
+    @Immutable
     data object HorizontalRule : MarkdownBlock
 
     @Immutable
@@ -906,6 +911,9 @@ object MessageMarkdownParser {
                 is MarkdownBlock.CodeBlock -> {
                     if (block.code.isNotEmpty()) parts.add(block.code)
                 }
+                is MarkdownBlock.MermaidDiagram -> {
+                    if (block.code.isNotEmpty()) parts.add(block.code)
+                }
                 is MarkdownBlock.HorizontalRule -> Unit
                 is MarkdownBlock.Spacer -> Unit
                 is MarkdownBlock.DisplayMath -> {
@@ -1078,11 +1086,13 @@ object MessageMarkdownParser {
                         if (lines[j].isNotBlank()) hasNonBlankBody = true
                     }
                     if (closingIdx >= 0) {
-                        if (fence.character == '`' || hasNonBlankBody) {
+                        if (fence.character == '`' || hasNonBlankBody || MarkdownCodeHighlighter.isMermaidLanguage(fence.language)) {
                             return true
                         }
                         i = closingIdx + 1
                         continue
+                    } else if (fence.language.isNotEmpty() && hasNonBlankBody) {
+                        return true
                     }
                 }
             }
@@ -1750,6 +1760,9 @@ object MessageMarkdownParser {
                 is MarkdownBlock.CodeBlock -> {
                     if (block.code.isNotEmpty()) parts.add(block.code)
                 }
+                is MarkdownBlock.MermaidDiagram -> {
+                    if (block.code.isNotEmpty()) parts.add(block.code)
+                }
                 is MarkdownBlock.HorizontalRule -> Unit
                 is MarkdownBlock.Spacer -> Unit
                 is MarkdownBlock.DisplayMath -> {
@@ -1949,7 +1962,12 @@ object MessageMarkdownParser {
                         index++
                     }
                     if (index < lines.size) index++
-                    result.add(MarkdownBlock.CodeBlock(language = fence.language, code = codeLines.joinToString("\n")))
+                    val codeBody = codeLines.joinToString("\n")
+                    if (MarkdownCodeHighlighter.isMermaidLanguage(fence.language)) {
+                        result.add(MarkdownBlock.MermaidDiagram(code = codeBody))
+                    } else {
+                        result.add(MarkdownBlock.CodeBlock(language = fence.language, code = codeBody))
+                    }
                     continue
                 }
             }
@@ -4056,13 +4074,15 @@ object MessageMarkdownParser {
         while (i < len && line[i].isWhitespace()) i++
         val langStart = i
         while (i < len && !line[i].isWhitespace()) {
-            if (line[i] == '`') return null
+            if (fenceChar == '`' && line[i] == '`') return null
             i++
         }
         val langEnd = i
-        while (i < len) {
-            if (!line[i].isWhitespace()) return null
-            i++
+        if (fenceChar == '`') {
+            while (i < len) {
+                if (line[i] == '`') return null
+                i++
+            }
         }
         return CodeFence(
             character = fenceChar,

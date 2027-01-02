@@ -102,6 +102,7 @@ import im.yunluo7.hikaria.ui.components.MarkdownBlocksLayout
 import im.yunluo7.hikaria.ui.components.MarkdownCompactCodeCardLayout
 import im.yunluo7.hikaria.ui.components.MarkdownDetailsCard
 import im.yunluo7.hikaria.ui.components.MarkdownDisplayMathView
+import im.yunluo7.hikaria.ui.components.MarkdownMermaidView
 import im.yunluo7.hikaria.ui.components.appendTexNodesToAnnotatedString
 import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.components.markdownStretchToSiblingWidth
@@ -211,6 +212,7 @@ internal fun MarkdownMessageContent(
     content: String,
     textColor: Color,
     linkColor: Color? = null,
+    isOutgoing: Boolean = false,
     baseFontSizeSpOverride: Float? = null,
     previewMode: Boolean = false,
     staticExportMode: Boolean = false,
@@ -261,6 +263,7 @@ internal fun MarkdownMessageContent(
             blocks = blocks,
             textColor = textColor,
             linkColor = effectiveLinkColor,
+            isOutgoing = isOutgoing,
             mentionLookup = mentionLookup,
             baseFontSizeSp = chatFontSizeSp,
             previewMode = disableInteractions,
@@ -279,6 +282,7 @@ private fun MarkdownBlockColumn(
     blocks: List<MarkdownBlock>,
     textColor: Color,
     linkColor: Color,
+    isOutgoing: Boolean = false,
     mentionLookup: MentionDisplayLookup,
     baseFontSizeSp: Float,
     previewMode: Boolean,
@@ -422,6 +426,7 @@ private fun MarkdownBlockColumn(
                             blocks = block.blocks,
                             textColor = textColor.copy(alpha = 0.88f),
                             linkColor = linkColor,
+                            isOutgoing = isOutgoing,
                             mentionLookup = mentionLookup,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
@@ -447,6 +452,7 @@ private fun MarkdownBlockColumn(
                                 blocks = block.blocks,
                                 textColor = textColor.copy(alpha = 0.92f),
                                 linkColor = linkColor,
+                                isOutgoing = isOutgoing,
                                 mentionLookup = mentionLookup,
                                 baseFontSizeSp = baseFontSizeSp,
                                 previewMode = previewMode,
@@ -509,6 +515,7 @@ private fun MarkdownBlockColumn(
                                     blocks = block.blocks,
                                     textColor = textColor.copy(alpha = 0.92f),
                                     linkColor = linkColor,
+                                    isOutgoing = isOutgoing,
                                     mentionLookup = mentionLookup,
                                     baseFontSizeSp = baseFontSizeSp * 0.96f,
                                     previewMode = previewMode,
@@ -548,6 +555,31 @@ private fun MarkdownBlockColumn(
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
                         staticExportMode = staticExportMode,
+                    )
+                }
+
+                is MarkdownBlock.MermaidDiagram -> {
+                    val context = LocalContext.current
+                    val onCopyMermaidSource: ((String) -> Unit)? = if (staticExportMode) {
+                        null
+                    } else {
+                        remember(context) {
+                            { rawSource ->
+                                val clipboard = context.getSystemService(ClipboardManager::class.java)
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("mermaid", rawSource))
+                            }
+                        }
+                    }
+                    MarkdownMermaidView(
+                        source = block.code,
+                        textColor = textColor,
+                        accentColor = linkColor,
+                        isOutgoing = isOutgoing,
+                        baseFontSizeSp = baseFontSizeSp,
+                        appFontFamily = appFontFamily,
+                        previewMode = previewMode,
+                        staticExportMode = staticExportMode,
+                        onCopySource = onCopyMermaidSource,
                     )
                 }
 
@@ -610,6 +642,7 @@ private fun MarkdownBlockColumn(
                                         blocks = item.blocks,
                                         textColor = fnColor,
                                         linkColor = linkColor,
+                                        isOutgoing = isOutgoing,
                                         mentionLookup = mentionLookup,
                                         baseFontSizeSp = fnSizeSp,
                                         previewMode = previewMode,

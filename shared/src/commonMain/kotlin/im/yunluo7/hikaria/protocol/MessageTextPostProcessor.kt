@@ -222,6 +222,7 @@ object MessageTextPostProcessor {
             }
         }
         is MarkdownBlock.CodeBlock,
+        is MarkdownBlock.MermaidDiagram,
         is MarkdownBlock.DisplayMath,
         MarkdownBlock.HorizontalRule,
         MarkdownBlock.Spacer,

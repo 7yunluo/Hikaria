@@ -172,17 +172,34 @@ object MarkdownCodeHighlighter {
 
     private val YAML_JSON_LITERALS = setOf("true", "false", "null", "yes", "no")
 
+    private val MERMAID_KEYWORDS = setOf(
+        "graph", "flowchart", "sequencediagram", "statediagram", "statediagram-v2",
+        "classdiagram", "erdiagram", "gantt", "pie", "journey", "gitgraph", "mindmap",
+        "timeline", "subgraph", "end", "direction", "participant", "actor", "as",
+        "activate", "deactivate", "note", "left", "right", "over", "of", "loop", "alt",
+        "else", "opt", "par", "and", "critical", "option", "break", "rect", "autonumber",
+        "style", "classdef", "class", "click", "linkstyle", "state", "title", "showdata",
+        "td", "tb", "bt", "lr", "rl",
+    )
+
+    fun isMermaidLanguage(language: String): Boolean {
+        val normalized = language.trim().lowercase(Locale.ROOT)
+        return normalized == "mermaid" || normalized == "mmd"
+    }
+
     fun tokenize(code: String, language: String): List<MarkdownCodeToken> {
         if (code.isEmpty() || code.length > MAX_HIGHLIGHT_LEN) return emptyList()
         val lang = language.trim().lowercase(Locale.ROOT)
+        val isMermaid = isMermaidLanguage(lang)
         val isJson = lang == "json" || lang == "jsonc"
         val isYaml = lang == "yaml" || lang == "yml" || lang == "toml" || lang == "ini"
         val isPython = lang == "py" || lang == "python"
         val isShell = lang == "sh" || lang == "bash" || lang == "zsh" || lang == "shell" || lang == "powershell" || lang == "pwsh"
         val isSql = lang == "sql" || lang == "sqlite" || lang == "postgres" || lang == "mysql"
         val hashComments = isPython || isShell || isYaml || lang == "dockerfile" || lang == "ruby" || lang == "rb" || lang == "r" || lang == "perl" || lang == "makefile"
-        val slashComments = !isPython && !isShell && !isYaml && !isSql
+        val slashComments = !isPython && !isShell && !isYaml && !isSql && !isMermaid
         val keywords = when {
+            isMermaid -> MERMAID_KEYWORDS
             isPython -> PYTHON_KEYWORDS
             isShell -> SHELL_KEYWORDS
             isSql -> SQL_KEYWORDS
@@ -196,6 +213,15 @@ object MarkdownCodeHighlighter {
 
         while (i < len) {
             val ch = code[i]
+
+            // Mermaid %% line comments
+            if (isMermaid && ch == '%' && i + 1 < len && code[i + 1] == '%') {
+                val start = i
+                i += 2
+                while (i < len && code[i] != '\n') i++
+                tokens.add(MarkdownCodeToken(start, i, MarkdownCodeTokenKind.COMMENT))
+                continue
+            }
 
             // Line comments: // ...
             if (slashComments && ch == '/' && i + 1 < len && code[i + 1] == '/') {
@@ -305,13 +331,13 @@ object MarkdownCodeHighlighter {
             // Identifiers, keywords, YAML keys, PascalCase types
             if (ch.isLetter() || ch == '_') {
                 val start = i
-                while (i < len && (isIdentChar(code[i]) || (isYaml && code[i] == '-'))) i++
+                while (i < len && (isIdentChar(code[i]) || ((isYaml || isMermaid) && code[i] == '-'))) i++
                 val word = code.substring(start, i)
                 var lookahead = i
                 while (lookahead < len && (code[lookahead] == ' ' || code[lookahead] == '\t')) lookahead++
                 val isLineStartYamlKey = isYaml && lookahead < len && code[lookahead] == ':' &&
                     (lookahead + 1 >= len || code[lookahead + 1] == ' ' || code[lookahead + 1] == '\t' || code[lookahead + 1] == '\n')
-                val wordKey = if (isSql || isJson || isYaml) word.lowercase(Locale.ROOT) else word
+                val wordKey = if (isSql || isJson || isYaml || isMermaid) word.lowercase(Locale.ROOT) else word
                 val kind = when {
                     isLineStartYamlKey -> MarkdownCodeTokenKind.PROPERTY
                     wordKey in keywords -> MarkdownCodeTokenKind.KEYWORD

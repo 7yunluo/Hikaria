@@ -2301,6 +2301,7 @@ internal fun MessageVisualContent(
                                             content = effectiveTextBody,
                                             textColor = bubbleFg,
                                             linkColor = markdownLinkColor,
+                                            isOutgoing = message.isSelf,
                                             previewMode = previewMode,
                                             focusedForTextSelection = isFocusedForTextSelection,
                                             focusedTextSelectionHost = focusedTextSelectionHost,
