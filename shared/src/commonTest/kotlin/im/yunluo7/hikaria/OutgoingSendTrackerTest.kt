@@ -263,4 +263,72 @@ class OutgoingSendTrackerTest {
         assertNotNull(cleanRetry)
         assertFalse("Authoritative clientMsgId server failure needs no extra history probe", cleanRetry!!.needsServerVerification)
     }
+
+    @Test
+    fun hasDispatchedCurrentAttemptAndHadAmbiguousFailureOrRetryCoverLifecycleAndUntrackedItems() {
+        var now = 1_700_000_700_000L
+        val tracker = OutgoingSendTracker(clockMs = { now })
+        val roomId = -7007L
+
+        // Blank pendingId always returns false for both queries
+        assertFalse(tracker.hasDispatchedCurrentAttempt(""))
+        assertFalse(tracker.hasDispatchedCurrentAttempt("   "))
+        assertFalse(tracker.hadAmbiguousFailureOrRetry(""))
+        assertFalse(tracker.hadAmbiguousFailureOrRetry("   "))
+
+        // Legacy untracked pendingId remains backward-compatible for hasDispatchedCurrentAttempt
+        assertTrue(tracker.hasDispatchedCurrentAttempt("pending-legacy-untracked"))
+        assertFalse(tracker.hadAmbiguousFailureOrRetry("pending-legacy-untracked"))
+
+        // Lifecycle 1: registerInitial -> markDispatched -> markAmbiguousFailure -> beginRetry -> markStillInFlightOnBridge
+        val pAmbig = "pending-ambig-lifecycle"
+        val t1 = tracker.registerInitial(roomId, pAmbig, emptyList())
+        assertFalse(tracker.hasDispatchedCurrentAttempt(pAmbig))
+        assertFalse(tracker.hadAmbiguousFailureOrRetry(pAmbig))
+
+        assertTrue(tracker.markDispatched(pAmbig, t1, nowMs = now))
+        assertTrue(tracker.hasDispatchedCurrentAttempt(pAmbig))
+        assertFalse(tracker.hadAmbiguousFailureOrRetry(pAmbig))
+
+        now += 15_000L
+        assertTrue(tracker.markAmbiguousFailure(pAmbig, t1, nowMs = now))
+        assertFalse(tracker.hasDispatchedCurrentAttempt(pAmbig))
+        assertTrue(tracker.hadAmbiguousFailureOrRetry(pAmbig))
+
+        val retryTicket = tracker.beginRetry(roomId, pAmbig)!!
+        assertFalse(
+            "Undispatched retry must report hasDispatchedCurrentAttempt=false until dispatched",
+            tracker.hasDispatchedCurrentAttempt(pAmbig),
+        )
+        assertTrue(tracker.hadAmbiguousFailureOrRetry(pAmbig))
+
+        now += 1_000L
+        assertTrue(tracker.markStillInFlightOnBridge(pAmbig, retryTicket.attemptToken, nowMs = now))
+        assertTrue(tracker.hasDispatchedCurrentAttempt(pAmbig))
+        assertTrue(
+            "Resuming an in-flight bridge send must preserve hadAmbiguousFailureOrRetry=true",
+            tracker.hadAmbiguousFailureOrRetry(pAmbig),
+        )
+
+        // Lifecycle 2: clean undispatched local failure -> beginRetry -> markDispatched
+        val pCleanRetry = "pending-clean-retry"
+        val c1 = tracker.registerInitial(roomId, pCleanRetry, emptyList())
+        assertFalse(tracker.hasDispatchedCurrentAttempt(pCleanRetry))
+        assertFalse(tracker.hadAmbiguousFailureOrRetry(pCleanRetry))
+
+        assertTrue(tracker.markLocalFailure(pCleanRetry, c1))
+        assertFalse(tracker.hasDispatchedCurrentAttempt(pCleanRetry))
+        assertFalse(tracker.hadAmbiguousFailureOrRetry(pCleanRetry))
+
+        val c2 = tracker.beginRetry(roomId, pCleanRetry)!!
+        assertFalse(tracker.hasDispatchedCurrentAttempt(pCleanRetry))
+        assertTrue(
+            "Retry attempt (attemptToken > 1) must report hadAmbiguousFailureOrRetry=true",
+            tracker.hadAmbiguousFailureOrRetry(pCleanRetry),
+        )
+
+        assertTrue(tracker.markDispatched(pCleanRetry, c2.attemptToken, nowMs = now))
+        assertTrue(tracker.hasDispatchedCurrentAttempt(pCleanRetry))
+        assertTrue(tracker.hadAmbiguousFailureOrRetry(pCleanRetry))
+    }
 }

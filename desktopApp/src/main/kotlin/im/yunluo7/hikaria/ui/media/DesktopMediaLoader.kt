@@ -300,6 +300,22 @@ internal class ByteBudgetLruCache<K, V>(
     }
 
     @Synchronized
+    fun removeIf(predicate: (K, V) -> Boolean): Int {
+        var removed = 0
+        val it = map.entries.iterator()
+        while (it.hasNext()) {
+            val entry = it.next()
+            if (predicate(entry.key, entry.value)) {
+                totalBytes -= sizeOf(entry.value).coerceAtLeast(0L)
+                it.remove()
+                removed++
+            }
+        }
+        if (totalBytes < 0L) totalBytes = 0L
+        return removed
+    }
+
+    @Synchronized
     fun trimToBytes(targetBytes: Long) {
         evictIfNeeded(targetBytes.coerceAtLeast(0L), maxEntries)
     }
@@ -1476,6 +1492,67 @@ object DesktopImageLoaderHolder {
             runCatching { pruneDataUriImageCacheDir(deleteAll = true) }
         }
         runCatching { Graphics.purgeAllCaches() }
+    }
+
+    fun evictCacheKeys(cacheKeys: Set<String>) {
+        if (cacheKeys.isEmpty()) return
+        val normalizedKeys = LinkedHashSet<String>(cacheKeys.size * 3)
+        for (raw in cacheKeys) {
+            val key = raw.trim()
+            if (key.isEmpty()) continue
+            normalizedKeys.add(key)
+            val base = key.removeSuffix(":thumb720").removeSuffix(":vposter")
+            if (base.isNotEmpty() && base != key) {
+                normalizedKeys.add(base)
+            } else if (base == key) {
+                normalizedKeys.add(MediaCacheKey.thumbnailKeyFor(key))
+                normalizedKeys.add(MediaCacheKey.videoPosterKeyFor(key))
+            }
+        }
+        if (normalizedKeys.isEmpty()) return
+
+        val evictedFilePaths = HashSet<String>(normalizedKeys.size)
+        resolvedFileIndex.removeIf { logicalKey, info ->
+            val keyPart = logicalKey.substringBefore('|')
+            val matched = keyPart in normalizedKeys ||
+                (info.file.name.length >= 9 && normalizedKeys.any { key ->
+                    MediaCacheKey.matchesOwnedLocalFileName(key, info.file.name)
+                })
+            if (matched) {
+                evictedFilePaths.add(info.filePath)
+            }
+            matched
+        }
+
+        fun matchesEvictedFile(decodedKey: String): Boolean {
+            val pathPart = decodedKey.substringBefore('@')
+            if (pathPart.isEmpty()) return false
+            if (pathPart in evictedFilePaths) return true
+            val fileName = pathPart.substringAfterLast('/').substringAfterLast('\\')
+            if (fileName.length < 9) return false
+            return normalizedKeys.any { key -> MediaCacheKey.matchesOwnedLocalFileName(key, fileName) }
+        }
+
+        staticBitmapCache.removeIf { decodedKey, _ -> matchesEvictedFile(decodedKey) }
+        animatedFramesCache.removeIf { decodedKey, _ -> matchesEvictedFile(decodedKey) }
+        staticOnlyFileCache.removeIf { stampKey, _ -> matchesEvictedFile(stampKey) }
+
+        cachedLoader?.memoryCache?.let { memCache ->
+            runCatching {
+                val keysToRemove = memCache.keys.filter { memKey ->
+                    val rawKey = memKey.key
+                    normalizedKeys.any { k ->
+                        rawKey == k ||
+                            rawKey.startsWith("${k}_") ||
+                            rawKey.startsWith("$k:") ||
+                            rawKey.startsWith("$k@")
+                    }
+                }
+                for (memKey in keysToRemove) {
+                    memCache.remove(memKey)
+                }
+            }
+        }
     }
 
     internal fun currentStaticBitmapCacheBytes(): Long = staticBitmapCache.currentBytes()

@@ -148,6 +148,7 @@ import im.yunluo7.hikaria.platform.WindowsAutoStartState
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemManager
 import im.yunluo7.hikaria.platform.macos.MacOsLoginItemState
 import im.yunluo7.hikaria.protocol.AddFriendValidation
+import im.yunluo7.hikaria.ui.media.DesktopImageLoaderHolder
 import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.protocol.BridgeCallbacks
 import im.yunluo7.hikaria.protocol.BridgeClient
@@ -221,7 +222,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -1241,6 +1244,7 @@ class AppStore(
     private val groupEssenceMutationEpoch = ConcurrentHashMap<Long, Long>()
     private val groupMemberCounts = mutableMapOf<Long, Int>()
     private val pendingOutgoingMeta = ConcurrentHashMap<String, PendingOutgoingPayload>()
+    private val pendingAckServerMessageIds = ConcurrentHashMap<String, String>()
     private val pendingUploadHashes = PendingUploadHashTracker()
     internal var outgoingClockMsForTest: () -> Long = System::currentTimeMillis
     private val outgoingSendTracker = OutgoingSendTracker(clockMs = { outgoingClockMsForTest() })
@@ -1556,6 +1560,7 @@ class AppStore(
 
     private fun cleanupSettledPendingTracking(pendingId: String) {
         pendingCreatedAtMs.remove(pendingId)
+        pendingAckServerMessageIds.remove(pendingId)
         outgoingSendTracker.remove(pendingId)
         pendingSendJobs.remove(pendingId)?.cancel()
         pendingTimeoutJobs.remove(pendingId)?.cancel()
@@ -1568,15 +1573,46 @@ class AppStore(
         }
     }
 
+    internal fun recordConfirmedPendingServerMessageId(clientMsgId: String, serverMessageId: String) {
+        val cleanPending = clientMsgId.trim()
+        val cleanServer = serverMessageId.trim()
+        if (cleanPending.isNotEmpty() && cleanServer.isNotEmpty() && !cleanServer.startsWith("pending-")) {
+            if (pendingAckServerMessageIds.size >= 512) {
+                val iter = pendingAckServerMessageIds.keys.iterator()
+                while (pendingAckServerMessageIds.size >= 256 && iter.hasNext()) {
+                    val key = iter.next()
+                    if (!pendingOutgoingMeta.containsKey(key)) {
+                        iter.remove()
+                    }
+                }
+            }
+            pendingAckServerMessageIds[cleanPending] = cleanServer
+        }
+    }
+
+    internal fun recordPendingAckServerMessageIdForTest(pendingId: String, serverMessageId: String) {
+        recordConfirmedPendingServerMessageId(pendingId, serverMessageId)
+    }
+
     private fun handleBridgeSendAck(
         roomId: Long,
         pendingId: String,
         attemptToken: Long,
         ack: BridgeSendAck,
     ) {
+        if (ack.status != BridgeSendAckStatus.FAILED) {
+            ack.messageId?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("pending-") }?.let { srvId ->
+                recordConfirmedPendingServerMessageId(pendingId, srvId)
+            }
+        }
         onMain {
             if (!pendingOutgoingMeta.containsKey(pendingId)) return@onMain
             if (!outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)) return@onMain
+            if (ack.status != BridgeSendAckStatus.FAILED) {
+                ack.messageId?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("pending-") }?.let { srvId ->
+                    recordConfirmedPendingServerMessageId(pendingId, srvId)
+                }
+            }
             when (ack.status) {
                 BridgeSendAckStatus.IN_FLIGHT -> {
                     outgoingSendTracker.markStillInFlightOnBridge(pendingId, attemptToken)
@@ -1843,7 +1879,13 @@ class AppStore(
             if (statusRes.isFailure) {
                 return RetryVerificationOutcome.LINK_UNAVAILABLE
             }
-            when (statusRes.getOrThrow().status) {
+            val statusPayload = statusRes.getOrThrow()
+            if (statusPayload.status == BridgeSendStatus.SENT) {
+                statusPayload.messageId?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("pending-") }?.let { srvId ->
+                    recordConfirmedPendingServerMessageId(pendingId, srvId)
+                }
+            }
+            when (statusPayload.status) {
                 BridgeSendStatus.IN_FLIGHT -> return RetryVerificationOutcome.STILL_IN_FLIGHT
                 BridgeSendStatus.SENT -> {
                     fetchAndReconcile()
@@ -1975,6 +2017,7 @@ class AppStore(
     private val kvWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val stickerWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
     private val outgoingImageSendDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val outgoingImageSendMutex = Mutex()
 
     internal fun nextPendingMessageId(): String = "pending-$pendingSessionToken-${nextMessageSeq.getAndIncrement()}"
     private val sharedStickerHttpClientInitialized = AtomicBoolean(false)
@@ -2016,7 +2059,7 @@ class AppStore(
     private val edtPendingQueue = ArrayDeque<() -> Unit>()
     private var edtDrainScheduled = false
     private val cacheStoreLazy = lazy {
-        injectedCacheStore ?: paths?.let { LocalCacheStore(it.cacheDbFile) }
+        injectedCacheStore ?: paths?.let { LocalCacheStore(it.cacheDbFile, mediaCacheDir = it.mediaCacheDir) }
     }
     private val cacheStore: LocalCacheStore?
         get() = cacheStoreLazy.value
@@ -2622,6 +2665,17 @@ class AppStore(
                     clientMsgId: String?,
                 ) = onMain {
                     handleSendMessageFailed(roomId, fileHash, error, clientMsgId)
+                }
+
+                override fun onSendMessageConfirmed(
+                    clientMsgId: String,
+                    roomId: Long,
+                    messageId: String,
+                ) {
+                    recordConfirmedPendingServerMessageId(clientMsgId, messageId)
+                    onMain {
+                        applySendMessageConfirmed(clientMsgId, roomId, messageId)
+                    }
                 }
 
                 override fun onSendMessageDedupCapabilityChanged(supported: Boolean) = onMain {
@@ -5885,45 +5939,24 @@ class AppStore(
                 val byId = LinkedHashMap<String, Message>(baseReal.size)
                 baseReal.forEach { byId[it.id] = it }
                 val existingRealIds = existingReal.mapTo(HashSet()) { it.id }
-                val matchedNormalizedIds = HashSet<String>()
-                val matchedPendingToReal = HashMap<String, Message>()
-                for (m in existingPending) {
-                    if (m.sendStatus != SendStatus.SENDING) continue
-                    val matchedMsg = normalized.firstOrNull { f ->
-                        f.isSelf &&
-                            f.id !in matchedNormalizedIds &&
-                            existingRealIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
-                            matchesPendingMessage(m, f)
-                    }
-                    if (matchedMsg != null) {
-                        matchedNormalizedIds.add(matchedMsg.id)
-                        matchedPendingToReal[m.id] = matchedMsg
-                    }
-                }
-                for (m in existingPending) {
-                    if (m.sendStatus != SendStatus.FAILED || m.id in matchedPendingToReal) continue
-                    val matchedMsg = normalized.firstOrNull { f ->
-                        f.isSelf &&
-                            f.id !in matchedNormalizedIds &&
-                            existingRealIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
-                            outgoingSendTracker.canMatchFailedEcho(m.id, f, isLiveAddMessage = false) &&
-                            matchesPendingMessage(m, f)
-                    }
-                    if (matchedMsg != null) {
-                        matchedNormalizedIds.add(matchedMsg.id)
-                        matchedPendingToReal[m.id] = matchedMsg
-                    }
-                }
+                val matchedPendingToReal = matchPendingToFetchedMessages(
+                    existingPending = existingPending,
+                    candidates = normalized,
+                    existingSettledIds = existingRealIds,
+                )
                 val pendingToKeep = existingPending.filter { m ->
                     val matchedMsg = matchedPendingToReal[m.id]
                     if (matchedMsg != null) {
-                        val removedMeta = pendingOutgoingMeta.remove(m.id)
-                        outgoingSendTracker.recordClaimedServerMessageId(roomId, matchedMsg.id)
-                        cleanupSettledPendingTracking(m.id)
-                        val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
-                        recordStableMessageKeyAlias(m.id, enriched.id)
-                        byId[enriched.id] = enriched
-                        aliasPendingImageCacheIfPresent(roomId, removedMeta, enriched)
+                        val rawTarget = byId[matchedMsg.id] ?: matchedMsg
+                        val rawClientMsgId = rawTarget.clientMsgId
+                        val matchedClientMsgId = matchedMsg.clientMsgId?.trim()
+                        val baseTarget = if (rawClientMsgId.isNullOrBlank() && !matchedClientMsgId.isNullOrBlank()) {
+                            rawTarget.copy(clientMsgId = matchedClientMsgId)
+                        } else {
+                            rawTarget
+                        }
+                        val resolved = settleMatchedPendingMessage(roomId, m, baseTarget)
+                        byId[resolved.id] = resolved
                         false
                     } else {
                         true
@@ -6694,30 +6727,56 @@ class AppStore(
             val idxToDrop = if (alreadySettled) {
                 -1
             } else {
-                val sendingIdx = existing.indexOfFirst {
+                val authoritativeSendingIdx = existing.indexOfFirst {
                     it.id.startsWith("pending-") &&
                         it.sendStatus == SendStatus.SENDING &&
-                        matchesPendingMessage(it, message)
+                        matchesAuthoritativePending(it.id, message)
                 }
-                if (sendingIdx >= 0) {
-                    sendingIdx
+                val authoritativeIdx = if (authoritativeSendingIdx >= 0) {
+                    authoritativeSendingIdx
                 } else {
                     existing.indexOfFirst {
                         it.id.startsWith("pending-") &&
                             it.sendStatus == SendStatus.FAILED &&
-                            outgoingSendTracker.canMatchFailedEcho(it.id, message, isLiveAddMessage = true) &&
+                            matchesAuthoritativePending(it.id, message)
+                    }
+                }
+                if (authoritativeIdx >= 0) {
+                    authoritativeIdx
+                } else {
+                    val dispatchedSendingIdx = existing.indexOfFirst {
+                        it.id.startsWith("pending-") &&
+                            it.sendStatus == SendStatus.SENDING &&
+                            outgoingSendTracker.hasDispatchedCurrentAttempt(it.id) &&
+                            canHeuristicallyMatchSendingPending(it.id, message, isLiveAddMessage = true) &&
                             matchesPendingMessage(it, message)
+                    }
+                    if (dispatchedSendingIdx >= 0) {
+                        dispatchedSendingIdx
+                    } else {
+                        val undispatchedAmbiguousRetryIdx = existing.indexOfFirst {
+                            it.id.startsWith("pending-") &&
+                                it.sendStatus == SendStatus.SENDING &&
+                                !outgoingSendTracker.hasDispatchedCurrentAttempt(it.id) &&
+                                canHeuristicallyMatchSendingPending(it.id, message, isLiveAddMessage = true) &&
+                                matchesPendingMessage(it, message)
+                        }
+                        if (undispatchedAmbiguousRetryIdx >= 0) {
+                            undispatchedAmbiguousRetryIdx
+                        } else {
+                            existing.indexOfFirst {
+                                it.id.startsWith("pending-") &&
+                                    it.sendStatus == SendStatus.FAILED &&
+                                    outgoingSendTracker.canMatchFailedEcho(it.id, message, isLiveAddMessage = true) &&
+                                    matchesPendingMessage(it, message)
+                            }
+                        }
                     }
                 }
             }
             if (idxToDrop >= 0) {
                 val dropped = existing[idxToDrop]
-                val removedMeta = pendingOutgoingMeta.remove(dropped.id)
-                outgoingSendTracker.recordClaimedServerMessageId(roomId, message.id)
-                cleanupSettledPendingTracking(dropped.id)
-                resolvedMessage = enrichIncomingFromPending(roomId, dropped, removedMeta, message)
-                recordStableMessageKeyAlias(dropped.id, resolvedMessage.id)
-                aliasPendingImageCacheIfPresent(roomId, removedMeta, resolvedMessage)
+                resolvedMessage = settleMatchedPendingMessage(roomId, dropped, message)
                 existing.filterIndexed { i, _ -> i != idxToDrop }
             } else {
                 existing
@@ -6778,45 +6837,24 @@ class AppStore(
         }
         val existingSettledIds = existingSettled.mapTo(HashSet()) { it.id }
         val existingPending = existing.filter { it.id.startsWith("pending-") }
-        val matchedFetchedIds = HashSet<String>()
-        val matchedPendingToReal = HashMap<String, Message>()
-        for (m in existingPending) {
-            if (m.sendStatus != SendStatus.SENDING) continue
-            val matchedMsg = fetched.firstOrNull { f ->
-                f.isSelf &&
-                    f.id !in matchedFetchedIds &&
-                    existingSettledIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
-                    matchesPendingMessage(m, f)
-            }
-            if (matchedMsg != null) {
-                matchedFetchedIds.add(matchedMsg.id)
-                matchedPendingToReal[m.id] = matchedMsg
-            }
-        }
-        for (m in existingPending) {
-            if (m.sendStatus != SendStatus.FAILED || m.id in matchedPendingToReal) continue
-            val matchedMsg = fetched.firstOrNull { f ->
-                f.isSelf &&
-                    f.id !in matchedFetchedIds &&
-                    existingSettledIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) } &&
-                    outgoingSendTracker.canMatchFailedEcho(m.id, f, isLiveAddMessage = false) &&
-                    matchesPendingMessage(m, f)
-            }
-            if (matchedMsg != null) {
-                matchedFetchedIds.add(matchedMsg.id)
-                matchedPendingToReal[m.id] = matchedMsg
-            }
-        }
+        val matchedPendingToReal = matchPendingToFetchedMessages(
+            existingPending = existingPending,
+            candidates = fetched,
+            existingSettledIds = existingSettledIds,
+        )
         val pendingToKeep = existingPending.filter { m ->
             val matchedMsg = matchedPendingToReal[m.id]
             if (matchedMsg != null) {
-                val removedMeta = pendingOutgoingMeta.remove(m.id)
-                outgoingSendTracker.recordClaimedServerMessageId(roomId, matchedMsg.id)
-                cleanupSettledPendingTracking(m.id)
-                val enriched = enrichIncomingFromPending(roomId, m, removedMeta, matchedMsg)
-                recordStableMessageKeyAlias(m.id, enriched.id)
-                byId[enriched.id] = enriched
-                aliasPendingImageCacheIfPresent(roomId, removedMeta, enriched)
+                val rawTarget = byId[matchedMsg.id] ?: matchedMsg
+                val rawClientMsgId = rawTarget.clientMsgId
+                val matchedClientMsgId = matchedMsg.clientMsgId?.trim()
+                val baseTarget = if (rawClientMsgId.isNullOrBlank() && !matchedClientMsgId.isNullOrBlank()) {
+                    rawTarget.copy(clientMsgId = matchedClientMsgId)
+                } else {
+                    rawTarget
+                }
+                val resolved = settleMatchedPendingMessage(roomId, m, baseTarget)
+                byId[resolved.id] = resolved
                 false
             } else {
                 true
@@ -6840,8 +6878,9 @@ class AppStore(
         pending: Message,
         meta: PendingOutgoingPayload?,
         incoming: Message,
+        allowMediaEnrichment: Boolean = true,
     ): Message {
-        if (incoming.files.isEmpty() || pending.files.isEmpty()) return incoming
+        if (!allowMediaEnrichment || incoming.files.isEmpty() || pending.files.isEmpty()) return incoming
         val pendingWasSticker = meta is PendingOutgoingPayload.Sticker ||
             pending.files.all { it.isImage && MessageVisualClassifier.isDeclaredSticker(it) }
         val updatedFiles = incoming.files.mapIndexed { idx, realFile ->
@@ -7089,10 +7128,10 @@ class AppStore(
             val incomingImages = incomingMessage.files.filter { it.isImage }
             if (incomingImages.isEmpty()) return
             val sourceImages = meta.sourceMessage.files.filter { it.isImage }
-            if (sourceImages.isEmpty()) return
+            if (sourceImages.size != incomingImages.size) return
             val srcRoomId = meta.sourceMessage.roomId.takeIf { it != 0L } ?: roomId
             val pairs = incomingImages.mapIndexedNotNull { idx, incImg ->
-                val srcImg = sourceImages.getOrNull(idx) ?: sourceImages.firstOrNull() ?: return@mapIndexedNotNull null
+                val srcImg = sourceImages.getOrNull(idx) ?: return@mapIndexedNotNull null
                 val fromKey = MediaCacheKey.forMessageFile(srcRoomId, meta.sourceMessage.id, srcImg)
                 val targetKey = MediaCacheKey.forMessageFile(roomId, incomingMessage.id, incImg)
                 MediaContentHashCache.alias(fromKey, srcImg.url, targetKey, incImg.url)
@@ -7173,7 +7212,7 @@ class AppStore(
             )
             return
         }
-        val realImg = incomingMessage.files.firstOrNull { it.isImage } ?: return
+        val realImg = incomingMessage.files.filter { it.isImage }.singleOrNull() ?: return
         val toKey = MediaCacheKey.forMessageFile(roomId, incomingMessage.id, realImg)
         when (meta) {
             is PendingOutgoingPayload.Image -> {
@@ -7189,10 +7228,16 @@ class AppStore(
             }
             is PendingOutgoingPayload.Sticker -> {
                 ioScope.launch {
-                    val cachedSticker = mgr.getCachedFileByUrl(meta.stickerUrl, touchAccess = false)
-                    if (cachedSticker != null) {
+                    val stickerKey = MediaCacheKey.forSticker(meta.stickerUrl)
+                    val fromKey = when {
+                        mgr.getCachedFile(stickerKey, touchAccess = false) != null -> stickerKey
+                        mgr.getCachedFile(MediaCacheKey.forUrl(meta.stickerUrl), touchAccess = false) != null ->
+                            MediaCacheKey.forUrl(meta.stickerUrl)
+                        else -> mgr.getCachedEntryByUrl(meta.stickerUrl)?.cacheKey
+                    }
+                    if (fromKey != null) {
                         mgr.aliasCachedEntry(
-                            fromKey = MediaCacheKey.forUrl(meta.stickerUrl),
+                            fromKey = fromKey,
                             toKey = toKey,
                             roomId = roomId,
                             messageId = incomingMessage.id,
@@ -7205,27 +7250,322 @@ class AppStore(
         }
     }
 
-    private fun matchesPendingMessage(pending: Message, incoming: Message): Boolean =
-        when (val meta = pendingOutgoingMeta[pending.id]) {
-            is PendingOutgoingPayload.Image -> {
-                val incomingHikariaMd = incoming.hikariaMarkdown
-                if (!incoming.files.any { it.isImage }) {
-                    false
-                } else if (meta.caption.isBlank() && incoming.content.isBlank()) {
-                    true
-                } else {
-                    MessageFormatter.matchesPendingOutgoing(
-                        pendingContent = meta.caption,
-                        incomingContent = incoming.content,
-                        sentMentions = meta.mentions,
-                    ) || (!incomingHikariaMd.isNullOrBlank() && MessageFormatter.matchesPendingOutgoing(
-                        pendingContent = meta.caption,
-                        incomingContent = incomingHikariaMd,
-                        sentMentions = meta.mentions,
-                    ))
+    private fun matchesAuthoritativePending(pendingId: String, incoming: Message): Boolean =
+        isAuthoritativelyCorrelatedPendingMatch(
+            pendingId = pendingId,
+            incoming = incoming,
+            confirmedServerId = pendingAckServerMessageIds[pendingId],
+        )
+
+    private fun canHeuristicallyMatchSendingPending(
+        pendingId: String,
+        incoming: Message,
+        isLiveAddMessage: Boolean,
+    ): Boolean {
+        if (outgoingSendTracker.hasDispatchedCurrentAttempt(pendingId)) {
+            return !outgoingSendTracker.hadAmbiguousFailureOrRetry(pendingId) ||
+                outgoingSendTracker.canMatchFailedEcho(pendingId, incoming, isLiveAddMessage = isLiveAddMessage)
+        }
+        return outgoingSendTracker.hadAmbiguousFailureOrRetry(pendingId) &&
+            outgoingSendTracker.isUndispatchedRetryInFlight(pendingId) &&
+            outgoingSendTracker.canMatchFailedEcho(pendingId, incoming, isLiveAddMessage = isLiveAddMessage)
+    }
+
+    internal fun applySendMessageConfirmed(
+        clientMsgId: String,
+        roomId: Long,
+        messageId: String,
+    ) {
+        val cleanClientId = clientMsgId.trim()
+        val cleanMsgId = messageId.trim()
+        if (cleanClientId.isEmpty() || cleanMsgId.isEmpty() || cleanMsgId.startsWith("pending-")) return
+        recordConfirmedPendingServerMessageId(cleanClientId, cleanMsgId)
+        if (roomId == 0L) return
+
+        fun settleList(list: List<Message>): Pair<List<Message>, Message>? {
+            val pendingIdx = list.indexOfFirst { it.id == cleanClientId }
+            if (pendingIdx < 0) return null
+            val serverIdx = list.indexOfFirst {
+                !it.id.startsWith("pending-") && MessageIdMatcher.isDuplicateMessageId(it.id, cleanMsgId)
+            }
+            if (serverIdx < 0) return null
+            val pending = list[pendingIdx]
+            val existingServer = list[serverIdx]
+            val resolved = settleMatchedPendingMessage(roomId, pending, existingServer)
+            val updated = ArrayList<Message>(list.size - 1)
+            for (i in list.indices) {
+                when (i) {
+                    pendingIdx -> Unit
+                    serverIdx -> updated.add(resolved)
+                    else -> updated.add(list[i])
                 }
             }
-            is PendingOutgoingPayload.Sticker -> incoming.files.any { it.isImage }
+            return updated to resolved
+        }
+
+        val current = messagesByRoom[roomId]
+        val settledWindow = current?.let(::settleList)
+        if (settledWindow != null) {
+            val (updated, resolved) = settledWindow
+            messagesByRoom = messagesByRoom + (roomId to updated)
+            reconcileRoomPreviewFromMessages(roomId, updated)
+            persistRoomMessages(roomId, listOf(resolved))
+            liveTailCacheByRoom[roomId]?.let { tail ->
+                val hasPendingOrServer = tail.any {
+                    it.id == cleanClientId ||
+                        (!it.id.startsWith("pending-") && MessageIdMatcher.isDuplicateMessageId(it.id, cleanMsgId))
+                }
+                if (hasPendingOrServer) {
+                    liveTailCacheByRoom[roomId] = tail.mapNotNull { msg ->
+                        when {
+                            msg.id == cleanClientId -> null
+                            !msg.id.startsWith("pending-") && MessageIdMatcher.isDuplicateMessageId(msg.id, cleanMsgId) -> resolved
+                            else -> msg
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        val tail = liveTailCacheByRoom[roomId]
+        val settledTail = tail?.let(::settleList)
+        if (settledTail != null) {
+            val (updatedTail, resolved) = settledTail
+            liveTailCacheByRoom[roomId] = updatedTail
+            persistRoomMessages(roomId, listOf(resolved))
+        }
+    }
+
+    private fun matchPendingToFetchedMessages(
+        existingPending: List<Message>,
+        candidates: List<Message>,
+        existingSettledIds: Set<String>,
+    ): Map<String, Message> {
+        val matchedCandidateIds = HashSet<String>()
+        val matchedPendingToReal = HashMap<String, Message>()
+
+        fun isAuthoritativeCandidate(f: Message): Boolean =
+            f.isSelf && f.id !in matchedCandidateIds
+
+        fun isHeuristicCandidate(f: Message): Boolean =
+            f.isSelf &&
+                f.id !in matchedCandidateIds &&
+                existingSettledIds.none { MessageIdMatcher.isDuplicateMessageId(it, f.id) }
+
+        // Tier 1: Authoritative correlation (clientMsgId or confirmed server messageId) for SENDING.
+        // Do NOT exclude existingSettledIds so a stranded pending item whose server echo arrived
+        // before sendMessageConfirmed still settles cleanly on subsequent history sync/merge.
+        for (m in existingPending) {
+            if (m.sendStatus != SendStatus.SENDING) continue
+            val matchedMsg = candidates.firstOrNull { f ->
+                isAuthoritativeCandidate(f) && matchesAuthoritativePending(m.id, f)
+            }
+            if (matchedMsg != null) {
+                matchedCandidateIds.add(matchedMsg.id)
+                matchedPendingToReal[m.id] = matchedMsg
+            }
+        }
+        // Tier 2: Authoritative correlation for FAILED (beats heuristic SENDING so confirmed IDs are never stolen).
+        for (m in existingPending) {
+            if (m.sendStatus != SendStatus.FAILED || m.id in matchedPendingToReal) continue
+            val matchedMsg = candidates.firstOrNull { f ->
+                isAuthoritativeCandidate(f) && matchesAuthoritativePending(m.id, f)
+            }
+            if (matchedMsg != null) {
+                matchedCandidateIds.add(matchedMsg.id)
+                matchedPendingToReal[m.id] = matchedMsg
+            }
+        }
+        // Tier 3: Heuristic match for actively dispatched SENDING items.
+        for (m in existingPending) {
+            if (m.sendStatus != SendStatus.SENDING || m.id in matchedPendingToReal) continue
+            if (!outgoingSendTracker.hasDispatchedCurrentAttempt(m.id)) continue
+            val matchedMsg = candidates.firstOrNull { f ->
+                isHeuristicCandidate(f) &&
+                    canHeuristicallyMatchSendingPending(m.id, f, isLiveAddMessage = false) &&
+                    matchesPendingMessage(m, f)
+            }
+            if (matchedMsg != null) {
+                matchedCandidateIds.add(matchedMsg.id)
+                matchedPendingToReal[m.id] = matchedMsg
+            }
+        }
+        // Tier 4: Heuristic match for undispatched ambiguous retry probing server history.
+        for (m in existingPending) {
+            if (m.sendStatus != SendStatus.SENDING || m.id in matchedPendingToReal) continue
+            if (outgoingSendTracker.hasDispatchedCurrentAttempt(m.id)) continue
+            val matchedMsg = candidates.firstOrNull { f ->
+                isHeuristicCandidate(f) &&
+                    canHeuristicallyMatchSendingPending(m.id, f, isLiveAddMessage = false) &&
+                    matchesPendingMessage(m, f)
+            }
+            if (matchedMsg != null) {
+                matchedCandidateIds.add(matchedMsg.id)
+                matchedPendingToReal[m.id] = matchedMsg
+            }
+        }
+        // Tier 5: Heuristic match for ambiguous FAILED items.
+        for (m in existingPending) {
+            if (m.sendStatus != SendStatus.FAILED || m.id in matchedPendingToReal) continue
+            val matchedMsg = candidates.firstOrNull { f ->
+                isHeuristicCandidate(f) &&
+                    outgoingSendTracker.canMatchFailedEcho(m.id, f, isLiveAddMessage = false) &&
+                    matchesPendingMessage(m, f)
+            }
+            if (matchedMsg != null) {
+                matchedCandidateIds.add(matchedMsg.id)
+                matchedPendingToReal[m.id] = matchedMsg
+            }
+        }
+        return matchedPendingToReal
+    }
+
+    private fun settleMatchedPendingMessage(
+        roomId: Long,
+        pending: Message,
+        incoming: Message,
+    ): Message {
+        val confirmedServerId = pendingAckServerMessageIds[pending.id]
+        val isAuthoritative = isAuthoritativelyCorrelatedPendingMatch(
+            pendingId = pending.id,
+            incoming = incoming,
+            confirmedServerId = confirmedServerId,
+        )
+        val removedMeta = pendingOutgoingMeta.remove(pending.id)
+        outgoingSendTracker.recordClaimedServerMessageId(roomId, incoming.id)
+        cleanupSettledPendingTracking(pending.id)
+        val resolved = if (isAuthoritative) {
+            enrichIncomingFromPending(
+                roomId = roomId,
+                pending = pending,
+                meta = removedMeta,
+                incoming = incoming,
+                allowMediaEnrichment = true,
+            )
+        } else {
+            incoming
+        }
+        recordStableMessageKeyAlias(pending.id, resolved.id)
+        if (isAuthoritative) {
+            aliasPendingImageCacheIfPresent(roomId, removedMeta, resolved)
+        } else {
+            if (removedMeta is PendingOutgoingPayload.Video) {
+                removedMeta.stagedTempFile?.let { tmpPath -> runCatching { File(tmpPath).delete() } }
+            }
+            invalidatePendingMediaCacheEntries(pending.id, removedMeta)
+        }
+        return resolved
+    }
+
+    private fun invalidatePendingMediaCacheEntries(
+        pendingId: String,
+        meta: PendingOutgoingPayload?,
+    ) {
+        val mgr = mediaCache ?: return
+        val keys = LinkedHashSet<String>(8)
+        if (pendingId.isNotBlank()) {
+            keys.add("pending_img:$pendingId")
+            keys.add("pending_voice:$pendingId")
+            keys.add("pending_video:$pendingId")
+            keys.add(MediaCacheKey.videoPosterKeyFor("pending_video:$pendingId"))
+            keys.add("pending_vid:$pendingId")
+            keys.add(MediaCacheKey.videoPosterKeyFor("pending_vid:$pendingId"))
+            keys.add("pending_file:$pendingId")
+        }
+        when (meta) {
+            is PendingOutgoingPayload.Image -> meta.pendingCacheKey?.takeIf { it.isNotBlank() }?.let(keys::add)
+            is PendingOutgoingPayload.Voice -> meta.pendingCacheKey?.takeIf { it.isNotBlank() }?.let(keys::add)
+            is PendingOutgoingPayload.Video -> {
+                meta.pendingVideoCacheKey?.takeIf { it.isNotBlank() }?.let { key ->
+                    keys.add(key)
+                    keys.add(MediaCacheKey.videoPosterKeyFor(key))
+                }
+                meta.posterCacheKey?.takeIf { it.isNotBlank() }?.let(keys::add)
+            }
+            is PendingOutgoingPayload.File -> meta.pendingCacheKey?.takeIf { it.isNotBlank() }?.let(keys::add)
+            else -> Unit
+        }
+        for (key in keys) {
+            mgr.invalidateCacheEntry(key)
+        }
+    }
+
+    private fun matchesPendingImageDimensions(
+        pending: Message,
+        meta: PendingOutgoingPayload?,
+        incomingImages: List<MessageFile>,
+    ): Boolean {
+        if (incomingImages.isEmpty()) return false
+        val pendingImages = pending.files.filter { it.isImage }
+        if (pendingImages.size > 1 && incomingImages.size == pendingImages.size) {
+            return pendingImages.indices.all { idx ->
+                val pendingImg = pendingImages[idx]
+                val incImg = incomingImages[idx]
+                val pendingKey = MediaCacheKey.forMessageFile(pending.roomId, pending.id, pendingImg)
+                val cachedMeta = MediaVisualMetaCache.get(pendingKey, pendingImg.url)
+                val pendingW = pendingImg.width?.takeIf { it > 0 } ?: cachedMeta?.width?.takeIf { it > 0 }
+                val pendingH = pendingImg.height?.takeIf { it > 0 } ?: cachedMeta?.height?.takeIf { it > 0 }
+                hasCompatibleImageAspectRatio(
+                    pendingWidth = pendingW,
+                    pendingHeight = pendingH,
+                    incomingWidth = incImg.width,
+                    incomingHeight = incImg.height,
+                )
+            }
+        }
+        val pendingImg = pendingImages.firstOrNull()
+        val imgMetaKey = (meta as? PendingOutgoingPayload.Image)?.pendingCacheKey
+            ?: pendingImg?.let { MediaCacheKey.forMessageFile(pending.roomId, pending.id, it) }
+        val cachedMeta = MediaVisualMetaCache.get(imgMetaKey, pendingImg?.url)
+        val pendingWidth = pendingImg?.width?.takeIf { it > 0 } ?: cachedMeta?.width?.takeIf { it > 0 }
+        val pendingHeight = pendingImg?.height?.takeIf { it > 0 } ?: cachedMeta?.height?.takeIf { it > 0 }
+        val incImg = incomingImages.singleOrNull() ?: return false
+        if (pendingWidth == null || pendingHeight == null) return true
+        return hasCompatibleImageAspectRatio(
+            pendingWidth = pendingWidth,
+            pendingHeight = pendingHeight,
+            incomingWidth = incImg.width,
+            incomingHeight = incImg.height,
+        )
+    }
+
+    private fun matchesPendingMessage(pending: Message, incoming: Message): Boolean {
+        val incomingClientMsgId = incoming.clientMsgId?.trim()
+        if (!incomingClientMsgId.isNullOrBlank()) {
+            return incomingClientMsgId == pending.id
+        }
+        val expectedServerId = pendingAckServerMessageIds[pending.id]?.trim()
+        if (!expectedServerId.isNullOrBlank()) {
+            return MessageIdMatcher.isDuplicateMessageId(expectedServerId, incoming.id)
+        }
+        return when (val meta = pendingOutgoingMeta[pending.id]) {
+            is PendingOutgoingPayload.Image -> {
+                val incomingImages = incoming.files.filter { it.isImage }
+                val incomingHikariaMd = incoming.hikariaMarkdown
+                if (incomingImages.size != 1) {
+                    false
+                } else {
+                    val captionMatches = if (meta.caption.isBlank() && incoming.content.isBlank()) {
+                        true
+                    } else {
+                        MessageFormatter.matchesPendingOutgoing(
+                            pendingContent = meta.caption,
+                            incomingContent = incoming.content,
+                            sentMentions = meta.mentions,
+                        ) || (!incomingHikariaMd.isNullOrBlank() && MessageFormatter.matchesPendingOutgoing(
+                            pendingContent = meta.caption,
+                            incomingContent = incomingHikariaMd,
+                            sentMentions = meta.mentions,
+                        ))
+                    }
+                    captionMatches && matchesPendingImageDimensions(pending, meta, incomingImages)
+                }
+            }
+            is PendingOutgoingPayload.Sticker -> {
+                val incomingImages = incoming.files.filter { it.isImage }
+                incomingImages.size == 1 && matchesPendingImageDimensions(pending, meta, incomingImages)
+            }
             is PendingOutgoingPayload.Voice -> incoming.files.any { it.isAudio }
             is PendingOutgoingPayload.Video -> incoming.files.any {
                 val incomingName = it.name
@@ -7258,14 +7598,21 @@ class AppStore(
             }
             null -> matchesFallbackPending(pending, incoming)
         }
+    }
 
     private fun matchesFallbackPending(pending: Message, incoming: Message): Boolean {
-        if (pending.files.any { it.isImage }) {
-            if (!incoming.files.any { it.isImage }) return false
+        val pendingImages = pending.files.filter { it.isImage }
+        if (pendingImages.isNotEmpty()) {
+            val incomingImages = incoming.files.filter { it.isImage }
+            if (incomingImages.size != pendingImages.size) return false
             val pendingCaption = MessageRepeatPolicy.effectiveMediaCaption(pending)
             val incomingCaption = MessageRepeatPolicy.effectiveMediaCaption(incoming)
-            if (pendingCaption.isBlank() && incomingCaption.isBlank()) return true
-            return MessageFormatter.matchesPendingOutgoing(pendingCaption, incomingCaption, emptyList())
+            val captionMatches = if (pendingCaption.isBlank() && incomingCaption.isBlank()) {
+                true
+            } else {
+                MessageFormatter.matchesPendingOutgoing(pendingCaption, incomingCaption, emptyList())
+            }
+            return captionMatches && matchesPendingImageDimensions(pending, null, incomingImages)
         }
         if (pending.files.any { it.isAudio }) {
             return incoming.files.any { it.isAudio }
@@ -7377,47 +7724,57 @@ class AppStore(
                         }
                         return@launch
                     }
-                    val res = sendImageViaBridge(
-                        roomId = roomId,
-                        imageBytes = bytes,
-                        mimeType = meta.mimeType,
-                        caption = meta.caption,
-                        replyTo = replyMsg,
-                        atMentions = meta.mentions,
-                        sticker = meta.asSticker,
-                        imageSummary = prefsState.effectiveCustomMessageSummary,
-                        original = meta.sendOriginal,
-                        clientMsgId = pendingId,
-                        onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
-                        onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
-                        onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
-                    )
-                    onMain {
-                        if (!pendingOutgoingMeta.containsKey(pendingId) ||
-                            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-                        ) {
-                            return@onMain
-                        }
-                        res.onSuccess {
-                            schedulePendingTimeout(
-                                roomId,
-                                pendingId,
-                                OutgoingMediaPolicy.computePendingUploadTimeoutMs(
-                                    byteSize = bytes.size.toLong(),
-                                    isVideo = false,
-                                    isOriginal = meta.sendOriginal,
-                                ),
-                                attemptToken = attemptToken,
-                            )
-                        }.onFailure { err ->
-                            removePendingUploadHashesFor(pendingId)
-                            if (outgoingSendTracker.hasDispatchedCurrentAttempt(pendingId)) {
-                                outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)
-                            } else {
-                                outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                    withContext(outgoingImageSendDispatcher) {
+                        outgoingImageSendMutex.withLock {
+                            if (!currentCoroutineContext().isActive ||
+                                !pendingOutgoingMeta.containsKey(pendingId) ||
+                                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                            ) {
+                                return@withLock
                             }
-                            markPendingFailed(roomId, pendingId)
-                            emitToast(err.message ?: "图片重试发送失败")
+                            val res = sendImageViaBridge(
+                                roomId = roomId,
+                                imageBytes = bytes,
+                                mimeType = meta.mimeType,
+                                caption = meta.caption,
+                                replyTo = replyMsg,
+                                atMentions = meta.mentions,
+                                sticker = meta.asSticker,
+                                imageSummary = prefsState.effectiveCustomMessageSummary,
+                                original = meta.sendOriginal,
+                                clientMsgId = pendingId,
+                                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
+                                onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                                onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
+                            )
+                            onMain {
+                                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                                ) {
+                                    return@onMain
+                                }
+                                res.onSuccess {
+                                    schedulePendingTimeout(
+                                        roomId,
+                                        pendingId,
+                                        OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                                            byteSize = bytes.size.toLong(),
+                                            isVideo = false,
+                                            isOriginal = meta.sendOriginal,
+                                        ),
+                                        attemptToken = attemptToken,
+                                    )
+                                }.onFailure { err ->
+                                    removePendingUploadHashesFor(pendingId)
+                                    if (outgoingSendTracker.hasDispatchedCurrentAttempt(pendingId)) {
+                                        outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)
+                                    } else {
+                                        outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                                    }
+                                    markPendingFailed(roomId, pendingId)
+                                    emitToast(err.message ?: "图片重试发送失败")
+                                }
+                            }
                         }
                     }
                 }
@@ -7439,38 +7796,42 @@ class AppStore(
                             RetryVerificationOutcome.PROCEED_TO_SEND -> Unit
                         }
                     }
-                    if (!currentCoroutineContext().isActive ||
-                        !pendingOutgoingMeta.containsKey(pendingId) ||
-                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-                    ) {
-                        return@launch
-                    }
-                    val sentOk = sendStickerViaBridge(
-                        roomId = roomId,
-                        stickerUrl = meta.stickerUrl,
-                        replyTo = replyMsg,
-                        imageSummary = prefsState.effectiveCustomMessageSummary,
-                        clientMsgId = pendingId,
-                        onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
-                        onRejected = {
-                            onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，表情重试发送失败")
-                        },
-                    )
-                    if (sentOk) {
-                        outgoingSendTracker.markDispatched(pendingId, attemptToken)
-                    }
-                    onMain {
-                        if (!pendingOutgoingMeta.containsKey(pendingId) ||
-                            !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-                        ) {
-                            return@onMain
-                        }
-                        if (sentOk) {
-                            schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
-                        } else {
-                            outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
-                            markPendingFailed(roomId, pendingId)
-                            emitToast("表情重试发送失败")
+                    withContext(outgoingImageSendDispatcher) {
+                        outgoingImageSendMutex.withLock {
+                            if (!currentCoroutineContext().isActive ||
+                                !pendingOutgoingMeta.containsKey(pendingId) ||
+                                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                            ) {
+                                return@withLock
+                            }
+                            val sentOk = sendStickerViaBridge(
+                                roomId = roomId,
+                                stickerUrl = meta.stickerUrl,
+                                replyTo = replyMsg,
+                                imageSummary = prefsState.effectiveCustomMessageSummary,
+                                clientMsgId = pendingId,
+                                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
+                                onRejected = {
+                                    onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，表情重试发送失败")
+                                },
+                            )
+                            if (sentOk) {
+                                outgoingSendTracker.markDispatched(pendingId, attemptToken)
+                            }
+                            onMain {
+                                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                                ) {
+                                    return@onMain
+                                }
+                                if (sentOk) {
+                                    schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
+                                } else {
+                                    outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                                    markPendingFailed(roomId, pendingId)
+                                    emitToast("表情重试发送失败")
+                                }
+                            }
                         }
                     }
                 }
@@ -7685,38 +8046,49 @@ class AppStore(
                             RetryVerificationOutcome.PROCEED_TO_SEND -> Unit
                         }
                     }
-                    if (!currentCoroutineContext().isActive ||
-                        !pendingOutgoingMeta.containsKey(pendingId) ||
-                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-                    ) {
-                        return@launch
-                    }
-                    val sentOk = sendPlusOneViaBridge(
-                        roomId = roomId,
-                        message = meta.sourceMessage,
-                        imageSummary = prefsState.effectiveCustomMessageSummary,
-                        clientMsgId = pendingId,
-                        onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
-                        onRejected = {
-                            onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，复读重试发送失败")
-                        },
-                    )
-                    if (sentOk) {
-                        outgoingSendTracker.markDispatched(pendingId, attemptToken)
-                    }
-                    onMain {
-                        if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                    val executeRepeatRetry: suspend () -> Unit = executeRepeatRetry@{
+                        if (!currentCoroutineContext().isActive ||
+                            !pendingOutgoingMeta.containsKey(pendingId) ||
                             !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
                         ) {
-                            return@onMain
+                            return@executeRepeatRetry
                         }
+                        val sentOk = sendPlusOneViaBridge(
+                            roomId = roomId,
+                            message = meta.sourceMessage,
+                            imageSummary = prefsState.effectiveCustomMessageSummary,
+                            clientMsgId = pendingId,
+                            onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
+                            onRejected = {
+                                onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，复读重试发送失败")
+                            },
+                        )
                         if (sentOk) {
-                            schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
-                        } else {
-                            outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
-                            markPendingFailed(roomId, pendingId)
-                            emitToast("复读重试发送失败")
+                            outgoingSendTracker.markDispatched(pendingId, attemptToken)
                         }
+                        onMain {
+                            if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                            ) {
+                                return@onMain
+                            }
+                            if (sentOk) {
+                                schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
+                            } else {
+                                outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                                markPendingFailed(roomId, pendingId)
+                                emitToast("复读重试发送失败")
+                            }
+                        }
+                    }
+                    if (meta.sourceMessage.files.isNotEmpty()) {
+                        withContext(outgoingImageSendDispatcher) {
+                            outgoingImageSendMutex.withLock {
+                                executeRepeatRetry()
+                            }
+                        }
+                    } else {
+                        executeRepeatRetry()
                     }
                 }
                 registerAndStartPendingJob(pendingId, job)
@@ -7816,6 +8188,7 @@ class AppStore(
         if (removed is PendingOutgoingPayload.Video) {
             removed.stagedTempFile?.let { path -> runCatching { File(path).delete() } }
         }
+        invalidatePendingMediaCacheEntries(pendingId, removed)
         val current = messagesByRoom[roomId] ?: return
         messagesByRoom = messagesByRoom + (roomId to current.filterNot { it.id == pendingId })
     }
@@ -9440,152 +9813,166 @@ class AppStore(
                             continue
                         }
                         val itemJob = ioScope.launch(outgoingImageSendDispatcher, start = CoroutineStart.LAZY) {
-                            val rawBytes = try {
-                                runCatching { task.file.readBytes() }.getOrNull()
-                            } finally {
-                                task.cleanupFile?.delete()
-                            }
-                            if (!currentCoroutineContext().isActive ||
-                                !pendingOutgoingMeta.containsKey(task.pendingId) ||
-                                !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
-                            ) {
-                                return@launch
-                            }
-                            if (rawBytes == null || rawBytes.isEmpty()) {
-                                onMain {
-                                    if (pendingOutgoingMeta.containsKey(task.pendingId) &&
-                                        outgoingSendTracker.markLocalFailure(task.pendingId, task.attemptToken)
+                            try {
+                                outgoingImageSendMutex.withLock {
+                                    if (!currentCoroutineContext().isActive ||
+                                        !pendingOutgoingMeta.containsKey(task.pendingId) ||
+                                        !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
                                     ) {
-                                        markPendingFailed(roomId, task.pendingId)
-                                        emitToast("无法读取图片内容")
+                                        return@withLock
                                     }
-                                }
-                                return@launch
-                            }
-                            val overOriginalLimit = task.sendOriginal && rawBytes.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
-                            if (overOriginalLimit) {
-                                onMain { emitToast("原图超过 28 MB，已自动压缩发送") }
-                            }
-                            val effectiveSendOriginal = task.sendOriginal && !overOriginalLimit
-                            val prepared = DesktopImageProcessor.prepare(
-                                rawBytes = rawBytes,
-                                mimeType = task.initialMime,
-                                sendOriginal = effectiveSendOriginal,
-                            )
-                            if (!currentCoroutineContext().isActive ||
-                                !pendingOutgoingMeta.containsKey(task.pendingId) ||
-                                !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
-                            ) {
-                                return@launch
-                            }
-                            val pendingCacheKey = "pending_img:${task.pendingId}"
-                            val cachedFile = mediaCache?.putBytes(
-                                cacheKey = pendingCacheKey,
-                                roomId = roomId,
-                                messageId = task.pendingId,
-                                category = MediaCacheCategory.PHOTOS,
-                                bytes = prepared.bytes,
-                                suggestedName = null,
-                                mimeType = prepared.mimeType,
-                            )
-                            val cachedUrl = cachedFile?.let { "file://${it.absolutePath}" }
-                            val taskFileUrl = task.file.toURI().toString()
-                            val isAnimatedPrepared = ImageContainerInspector.isAnimatedImageBytes(prepared.bytes) ||
-                                ImageContainerInspector.isAnimatedMime(prepared.mimeType)
-                            if (prepared.width != null && prepared.height != null) {
-                                val meta = DecodedMediaMeta(
-                                    width = prepared.width,
-                                    height = prepared.height,
-                                    isAnimated = isAnimatedPrepared,
-                                    isSticker = false,
-                                )
-                                MediaVisualMetaCache.put(pendingCacheKey, cachedUrl, meta)
-                                MediaVisualMetaCache.put(null, taskFileUrl, meta)
-                            }
-                            onMain {
-                                val stillPending = pendingOutgoingMeta.containsKey(task.pendingId) &&
-                                    outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
-                                if (stillPending) {
-                                    pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Image(
-                                        mimeType = prepared.mimeType,
-                                        caption = task.caption,
-                                        mentions = task.mentions,
-                                        pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
-                                        localFilePath = cachedFile?.absolutePath,
-                                        bytes = if (cachedFile == null) prepared.bytes else null,
+                                    val rawBytes = try {
+                                        runCatching { task.file.readBytes() }.getOrNull()
+                                    } finally {
+                                        task.cleanupFile?.delete()
+                                    }
+                                    if (!currentCoroutineContext().isActive ||
+                                        !pendingOutgoingMeta.containsKey(task.pendingId) ||
+                                        !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                                    ) {
+                                        return@withLock
+                                    }
+                                    if (rawBytes == null || rawBytes.isEmpty()) {
+                                        onMain {
+                                            if (pendingOutgoingMeta.containsKey(task.pendingId) &&
+                                                outgoingSendTracker.markLocalFailure(task.pendingId, task.attemptToken)
+                                            ) {
+                                                markPendingFailed(roomId, task.pendingId)
+                                                emitToast("无法读取图片内容")
+                                            }
+                                        }
+                                        return@withLock
+                                    }
+                                    val overOriginalLimit = task.sendOriginal && rawBytes.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
+                                    if (overOriginalLimit) {
+                                        onMain { emitToast("原图超过 28 MB，已自动压缩发送") }
+                                    }
+                                    val effectiveSendOriginal = task.sendOriginal && !overOriginalLimit
+                                    val prepared = DesktopImageProcessor.prepare(
+                                        rawBytes = rawBytes,
+                                        mimeType = task.initialMime,
                                         sendOriginal = effectiveSendOriginal,
                                     )
-                                    val roomMsgs = messagesByRoom[roomId]
-                                    if (roomMsgs != null) {
-                                        messagesByRoom = messagesByRoom + (
-                                            roomId to roomMsgs.map { m ->
-                                                if (m.id == task.pendingId) {
-                                                    m.copy(
-                                                        files = listOf(
-                                                            MessageFile(
-                                                                type = prepared.mimeType,
-                                                                url = cachedUrl ?: taskFileUrl,
-                                                                width = prepared.width ?: m.files.firstOrNull()?.width,
-                                                                height = prepared.height ?: m.files.firstOrNull()?.height,
-                                                                summary = prefsState.effectiveCustomMessageSummary,
-                                                            ),
-                                                        ),
-                                                    )
-                                                } else {
-                                                    m
-                                                }
-                                            }
-                                            )
+                                    if (!currentCoroutineContext().isActive ||
+                                        !pendingOutgoingMeta.containsKey(task.pendingId) ||
+                                        !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                                    ) {
+                                        return@withLock
                                     }
-                                }
-                            }
-                            if (!currentCoroutineContext().isActive ||
-                                !pendingOutgoingMeta.containsKey(task.pendingId) ||
-                                !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
-                            ) {
-                                return@launch
-                            }
-                            val result = sendImageViaBridge(
-                                roomId = roomId,
-                                imageBytes = prepared.bytes,
-                                mimeType = prepared.mimeType,
-                                caption = task.caption,
-                                replyTo = task.replyMsg,
-                                atMentions = task.mentions,
-                                imageSummary = prefsState.effectiveCustomMessageSummary,
-                                original = effectiveSendOriginal,
-                                clientMsgId = task.pendingId,
-                                onAck = { ack -> handleBridgeSendAck(roomId, task.pendingId, task.attemptToken, ack) },
-                                onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, task.pendingId) },
-                                onHttpPostStarted = { outgoingSendTracker.markDispatched(task.pendingId, task.attemptToken) },
-                            )
-                            onMain {
-                                if (!pendingOutgoingMeta.containsKey(task.pendingId) ||
-                                    !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
-                                ) {
-                                    return@onMain
-                                }
-                                result.onSuccess {
-                                    schedulePendingTimeout(
-                                        roomId,
-                                        task.pendingId,
-                                        OutgoingMediaPolicy.computePendingUploadTimeoutMs(
-                                            byteSize = prepared.bytes.size.toLong(),
-                                            isVideo = false,
-                                            isOriginal = effectiveSendOriginal,
-                                        ),
-                                        attemptToken = task.attemptToken,
+                                    val pendingCacheKey = "pending_img:${task.pendingId}"
+                                    val cachedFile = mediaCache?.putBytes(
+                                        cacheKey = pendingCacheKey,
+                                        roomId = roomId,
+                                        messageId = task.pendingId,
+                                        category = MediaCacheCategory.PHOTOS,
+                                        bytes = prepared.bytes,
+                                        suggestedName = null,
+                                        mimeType = prepared.mimeType,
                                     )
-                                }.onFailure { err ->
-                                    removePendingUploadHashesFor(task.pendingId)
-                                    if (outgoingSendTracker.hasDispatchedCurrentAttempt(task.pendingId)) {
-                                        outgoingSendTracker.markAmbiguousFailure(task.pendingId, task.attemptToken)
-                                    } else {
-                                        outgoingSendTracker.markLocalFailure(task.pendingId, task.attemptToken)
+                                    val cachedUrl = cachedFile?.let { "file://${it.absolutePath}" }
+                                    val taskFileUrl = task.file.toURI().toString()
+                                    val isAnimatedPrepared = ImageContainerInspector.isAnimatedImageBytes(prepared.bytes) ||
+                                        ImageContainerInspector.isAnimatedMime(prepared.mimeType)
+                                    if (prepared.width != null && prepared.height != null) {
+                                        val meta = DecodedMediaMeta(
+                                            width = prepared.width,
+                                            height = prepared.height,
+                                            isAnimated = isAnimatedPrepared,
+                                            isSticker = false,
+                                        )
+                                        MediaVisualMetaCache.put(pendingCacheKey, cachedUrl, meta)
+                                        MediaVisualMetaCache.put(null, taskFileUrl, meta)
                                     }
-                                    markPendingFailed(roomId, task.pendingId)
-                                    emitToast(err.message ?: "图片发送失败")
+                                    onMain {
+                                        val stillPending = pendingOutgoingMeta.containsKey(task.pendingId) &&
+                                            outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                                        if (stillPending) {
+                                            pendingOutgoingMeta[task.pendingId] = PendingOutgoingPayload.Image(
+                                                mimeType = prepared.mimeType,
+                                                caption = task.caption,
+                                                mentions = task.mentions,
+                                                pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
+                                                localFilePath = cachedFile?.absolutePath,
+                                                bytes = if (cachedFile == null) prepared.bytes else null,
+                                                sendOriginal = effectiveSendOriginal,
+                                            )
+                                            val roomMsgs = messagesByRoom[roomId]
+                                            if (roomMsgs != null) {
+                                                messagesByRoom = messagesByRoom + (
+                                                    roomId to roomMsgs.map { m ->
+                                                        if (m.id == task.pendingId) {
+                                                            m.copy(
+                                                                files = listOf(
+                                                                    MessageFile(
+                                                                        type = prepared.mimeType,
+                                                                        url = cachedUrl ?: taskFileUrl,
+                                                                        width = prepared.width ?: m.files.firstOrNull()?.width,
+                                                                        height = prepared.height ?: m.files.firstOrNull()?.height,
+                                                                        summary = prefsState.effectiveCustomMessageSummary,
+                                                                    ),
+                                                                ),
+                                                            )
+                                                        } else {
+                                                            m
+                                                        }
+                                                    }
+                                                    )
+                                            }
+                                        } else if (cachedFile != null) {
+                                            mediaCache?.invalidateCacheEntry(pendingCacheKey)
+                                        }
+                                    }
+                                    if (!currentCoroutineContext().isActive ||
+                                        !pendingOutgoingMeta.containsKey(task.pendingId) ||
+                                        !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                                    ) {
+                                        return@withLock
+                                    }
+                                    val result = sendImageViaBridge(
+                                        roomId = roomId,
+                                        imageBytes = prepared.bytes,
+                                        mimeType = prepared.mimeType,
+                                        caption = task.caption,
+                                        replyTo = task.replyMsg,
+                                        atMentions = task.mentions,
+                                        imageSummary = prefsState.effectiveCustomMessageSummary,
+                                        original = effectiveSendOriginal,
+                                        clientMsgId = task.pendingId,
+                                        onAck = { ack -> handleBridgeSendAck(roomId, task.pendingId, task.attemptToken, ack) },
+                                        onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, task.pendingId) },
+                                        onHttpPostStarted = { outgoingSendTracker.markDispatched(task.pendingId, task.attemptToken) },
+                                    )
+                                    onMain {
+                                        if (!pendingOutgoingMeta.containsKey(task.pendingId) ||
+                                            !outgoingSendTracker.isCurrentAttempt(task.pendingId, task.attemptToken)
+                                        ) {
+                                            return@onMain
+                                        }
+                                        result.onSuccess {
+                                            schedulePendingTimeout(
+                                                roomId,
+                                                task.pendingId,
+                                                OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                                                    byteSize = prepared.bytes.size.toLong(),
+                                                    isVideo = false,
+                                                    isOriginal = effectiveSendOriginal,
+                                                ),
+                                                attemptToken = task.attemptToken,
+                                            )
+                                        }.onFailure { err ->
+                                            removePendingUploadHashesFor(task.pendingId)
+                                            if (outgoingSendTracker.hasDispatchedCurrentAttempt(task.pendingId)) {
+                                                outgoingSendTracker.markAmbiguousFailure(task.pendingId, task.attemptToken)
+                                            } else {
+                                                outgoingSendTracker.markLocalFailure(task.pendingId, task.attemptToken)
+                                            }
+                                            markPendingFailed(roomId, task.pendingId)
+                                            emitToast(err.message ?: "图片发送失败")
+                                        }
+                                    }
                                 }
+                            } finally {
+                                task.cleanupFile?.delete()
                             }
                         }
                         if (registerAndStartPendingJob(task.pendingId, itemJob)) {
@@ -9696,134 +10083,138 @@ class AppStore(
         clearDraftAfterSend(roomId, clearText = trimmedCaption.isNotEmpty(), clearReply = true)
 
         val job = ioScope.launch(outgoingImageSendDispatcher, start = CoroutineStart.LAZY) {
-            if (!currentCoroutineContext().isActive ||
-                !pendingOutgoingMeta.containsKey(pendingId) ||
-                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-            ) {
-                return@launch
-            }
-            val outBytes: ByteArray
-            val outMime: String
-            val outW: Int?
-            val outH: Int?
-            if (asSticker) {
-                val probedBounds = DesktopImageProcessor.probeBoundsFromBytes(imageBytes)
-                outBytes = imageBytes
-                outMime = ImageContainerInspector.sniffMimeType(imageBytes) ?: mimeType.ifBlank { "image/png" }
-                outW = probedBounds?.first
-                outH = probedBounds?.second
-            } else {
-                val prepared = DesktopImageProcessor.prepare(imageBytes, mimeType)
-                outBytes = prepared.bytes
-                outMime = prepared.mimeType
-                outW = prepared.width
-                outH = prepared.height
-            }
-            if (!currentCoroutineContext().isActive ||
-                !pendingOutgoingMeta.containsKey(pendingId) ||
-                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-            ) {
-                return@launch
-            }
-            val pendingCacheKey = "pending_img:$pendingId"
-            val cachedFile = mediaCache?.putBytes(
-                cacheKey = pendingCacheKey,
-                roomId = roomId,
-                messageId = pendingId,
-                category = if (asSticker) MediaCacheCategory.STICKERS else MediaCacheCategory.PHOTOS,
-                bytes = outBytes,
-                suggestedName = null,
-                mimeType = outMime,
-            )
-            onMain {
-                if (pendingOutgoingMeta.containsKey(pendingId) &&
-                    outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-                ) {
-                    pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Image(
-                        mimeType = outMime,
-                        caption = trimmedCaption,
-                        mentions = activeMentions,
-                        pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
-                        localFilePath = cachedFile?.absolutePath,
-                        bytes = if (cachedFile == null) outBytes else null,
-                        asSticker = asSticker,
-                    )
-                    val roomMsgs = messagesByRoom[roomId]
-                    if (roomMsgs != null) {
-                        messagesByRoom = messagesByRoom + (
-                            roomId to roomMsgs.map { m ->
-                                if (m.id == pendingId) {
-                                    m.copy(
-                                        files = listOf(
-                                            MessageFile(
-                                                type = outMime,
-                                                url = cachedFile?.let { "file://${it.absolutePath}" }.orEmpty(),
-                                                width = outW,
-                                                height = outH,
-                                                isFace = asSticker,
-                                                picSubType = if (asSticker) {
-                                                    MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER
-                                                } else {
-                                                    MessageVisualClassifier.QQ_PIC_SUB_TYPE_NORMAL
-                                                },
-                                                summary = prefsState.effectiveCustomMessageSummary,
-                                            ),
-                                        ),
-                                    )
-                                } else {
-                                    m
-                                }
-                            }
-                            )
-                    }
-                }
-            }
-            if (!currentCoroutineContext().isActive ||
-                !pendingOutgoingMeta.containsKey(pendingId) ||
-                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-            ) {
-                return@launch
-            }
-            val result = sendImageViaBridge(
-                roomId = roomId,
-                imageBytes = outBytes,
-                mimeType = outMime,
-                caption = trimmedCaption,
-                replyTo = replyMsg,
-                atMentions = activeMentions,
-                sticker = asSticker,
-                imageSummary = prefsState.effectiveCustomMessageSummary,
-                clientMsgId = pendingId,
-                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
-                onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
-                onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
-            )
-            onMain {
-                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+            outgoingImageSendMutex.withLock {
+                if (!currentCoroutineContext().isActive ||
+                    !pendingOutgoingMeta.containsKey(pendingId) ||
                     !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
                 ) {
-                    return@onMain
+                    return@withLock
                 }
-                result.onSuccess {
-                    schedulePendingTimeout(
-                        roomId,
-                        pendingId,
-                        OutgoingMediaPolicy.computePendingUploadTimeoutMs(
-                            byteSize = outBytes.size.toLong(),
-                            isVideo = false,
-                            isOriginal = false,
-                        ),
-                        attemptToken = attemptToken,
-                    )
-                }.onFailure { err ->
-                    removePendingUploadHashesFor(pendingId)
-                    if (outgoingSendTracker.hasDispatchedCurrentAttempt(pendingId)) {
-                        outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)
-                    } else {
-                        outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                val outBytes: ByteArray
+                val outMime: String
+                val outW: Int?
+                val outH: Int?
+                if (asSticker) {
+                    val probedBounds = DesktopImageProcessor.probeBoundsFromBytes(imageBytes)
+                    outBytes = imageBytes
+                    outMime = ImageContainerInspector.sniffMimeType(imageBytes) ?: mimeType.ifBlank { "image/png" }
+                    outW = probedBounds?.first
+                    outH = probedBounds?.second
+                } else {
+                    val prepared = DesktopImageProcessor.prepare(imageBytes, mimeType)
+                    outBytes = prepared.bytes
+                    outMime = prepared.mimeType
+                    outW = prepared.width
+                    outH = prepared.height
+                }
+                if (!currentCoroutineContext().isActive ||
+                    !pendingOutgoingMeta.containsKey(pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    return@withLock
+                }
+                val pendingCacheKey = "pending_img:$pendingId"
+                val cachedFile = mediaCache?.putBytes(
+                    cacheKey = pendingCacheKey,
+                    roomId = roomId,
+                    messageId = pendingId,
+                    category = if (asSticker) MediaCacheCategory.STICKERS else MediaCacheCategory.PHOTOS,
+                    bytes = outBytes,
+                    suggestedName = null,
+                    mimeType = outMime,
+                )
+                onMain {
+                    if (pendingOutgoingMeta.containsKey(pendingId) &&
+                        outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
+                        pendingOutgoingMeta[pendingId] = PendingOutgoingPayload.Image(
+                            mimeType = outMime,
+                            caption = trimmedCaption,
+                            mentions = activeMentions,
+                            pendingCacheKey = pendingCacheKey.takeIf { cachedFile != null },
+                            localFilePath = cachedFile?.absolutePath,
+                            bytes = if (cachedFile == null) outBytes else null,
+                            asSticker = asSticker,
+                        )
+                        val roomMsgs = messagesByRoom[roomId]
+                        if (roomMsgs != null) {
+                            messagesByRoom = messagesByRoom + (
+                                roomId to roomMsgs.map { m ->
+                                    if (m.id == pendingId) {
+                                        m.copy(
+                                            files = listOf(
+                                                MessageFile(
+                                                    type = outMime,
+                                                    url = cachedFile?.let { "file://${it.absolutePath}" }.orEmpty(),
+                                                    width = outW,
+                                                    height = outH,
+                                                    isFace = asSticker,
+                                                    picSubType = if (asSticker) {
+                                                        MessageVisualClassifier.QQ_PIC_SUB_TYPE_STICKER
+                                                    } else {
+                                                        MessageVisualClassifier.QQ_PIC_SUB_TYPE_NORMAL
+                                                    },
+                                                    summary = prefsState.effectiveCustomMessageSummary,
+                                                ),
+                                            ),
+                                        )
+                                    } else {
+                                        m
+                                    }
+                                }
+                                )
+                        }
+                    } else if (cachedFile != null) {
+                        mediaCache?.invalidateCacheEntry(pendingCacheKey)
                     }
-                    markPendingFailed(roomId, pendingId)
-                    emitToast(err.message ?: if (asSticker) "表情发送失败" else "图片发送失败")
+                }
+                if (!currentCoroutineContext().isActive ||
+                    !pendingOutgoingMeta.containsKey(pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    return@withLock
+                }
+                val result = sendImageViaBridge(
+                    roomId = roomId,
+                    imageBytes = outBytes,
+                    mimeType = outMime,
+                    caption = trimmedCaption,
+                    replyTo = replyMsg,
+                    atMentions = activeMentions,
+                    sticker = asSticker,
+                    imageSummary = prefsState.effectiveCustomMessageSummary,
+                    clientMsgId = pendingId,
+                    onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
+                    onFileHashReady = { hash -> registerPendingUploadHash(hash, roomId, pendingId) },
+                    onHttpPostStarted = { outgoingSendTracker.markDispatched(pendingId, attemptToken) },
+                )
+                onMain {
+                    if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
+                        return@onMain
+                    }
+                    result.onSuccess {
+                        schedulePendingTimeout(
+                            roomId,
+                            pendingId,
+                            OutgoingMediaPolicy.computePendingUploadTimeoutMs(
+                                byteSize = outBytes.size.toLong(),
+                                isVideo = false,
+                                isOriginal = false,
+                            ),
+                            attemptToken = attemptToken,
+                        )
+                    }.onFailure { err ->
+                        removePendingUploadHashesFor(pendingId)
+                        if (outgoingSendTracker.hasDispatchedCurrentAttempt(pendingId)) {
+                            outgoingSendTracker.markAmbiguousFailure(pendingId, attemptToken)
+                        } else {
+                            outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                        }
+                        markPendingFailed(roomId, pendingId)
+                        emitToast(err.message ?: if (asSticker) "表情发送失败" else "图片发送失败")
+                    }
                 }
             }
         }
@@ -9886,7 +10277,7 @@ class AppStore(
             mimeType = mimeType,
             durationMs = durationMs,
             waveform = waveform,
-            pendingCacheKey = pendingCacheKey,
+            pendingCacheKey = null,
             bytes = audioBytes,
         )
         appendOptimisticMessages(roomId, listOf(pendingMsg))
@@ -9947,6 +10338,8 @@ class AppStore(
                                 )
                         }
                     }
+                } else if (cachedFile != null) {
+                    mediaCache?.invalidateCacheEntry(pendingCacheKey)
                 }
             }
             if (!currentCoroutineContext().isActive ||
@@ -10893,7 +11286,16 @@ class AppStore(
         }
     }
 
+    private var attachedMediaCache: MediaCacheManager? = null
+
     private fun attachMediaCacheCallbacks(cache: MediaCacheManager) {
+        if (attachedMediaCache === cache) return
+        attachedMediaCache = cache
+        val previousInvalidationCallback = cache.onCacheKeysInvalidated
+        cache.onCacheKeysInvalidated = { invalidatedKeys ->
+            previousInvalidationCallback?.invoke(invalidatedKeys)
+            DesktopImageLoaderHolder.evictCacheKeys(invalidatedKeys)
+        }
         cache.ntPicUrlRefresher = { fileId, appid ->
             if (!bridgeClient.isConnected) {
                 null
@@ -12535,52 +12937,63 @@ class AppStore(
         }
         appendOptimisticMessages(roomId, listOf(pendingMsg))
 
-        val repeatJob = ioScope.launch(start = CoroutineStart.LAZY) {
-            if (!currentCoroutineContext().isActive ||
-                !pendingOutgoingMeta.containsKey(pendingId) ||
-                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-            ) {
-                return@launch
-            }
-            val mgr = mediaCache
-            if (mgr != null && repeatHashPairs.isNotEmpty()) {
-                for ((srcKey, srcUrl, pendingTarget) in repeatHashPairs) {
-                    mgr.ensureImageContentHashIndexed(srcKey, srcUrl)
-                    MediaContentHashCache.alias(srcKey, srcUrl, pendingTarget.first, pendingTarget.second)
-                }
-            }
-            if (!currentCoroutineContext().isActive ||
-                !pendingOutgoingMeta.containsKey(pendingId) ||
-                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-            ) {
-                return@launch
-            }
-            val ok = sendPlusOneViaBridge(
-                roomId = roomId,
-                message = normalizedSourceMessage,
-                imageSummary = prefsState.effectiveCustomMessageSummary,
-                clientMsgId = pendingId,
-                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
-                onRejected = {
-                    onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，复读发送失败")
-                },
-            )
-            if (ok) {
-                outgoingSendTracker.markDispatched(pendingId, attemptToken)
-            }
-            onMain {
-                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+        val isMediaRepeat = normalizedSourceMessage.files.isNotEmpty()
+        val repeatDispatcher = if (isMediaRepeat) outgoingImageSendDispatcher else Dispatchers.IO
+        val repeatJob = ioScope.launch(repeatDispatcher, start = CoroutineStart.LAZY) {
+            val executeRepeat: suspend () -> Unit = executeRepeat@{
+                if (!currentCoroutineContext().isActive ||
+                    !pendingOutgoingMeta.containsKey(pendingId) ||
                     !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
                 ) {
-                    return@onMain
+                    return@executeRepeat
                 }
+                val mgr = mediaCache
+                if (mgr != null && repeatHashPairs.isNotEmpty()) {
+                    for ((srcKey, srcUrl, pendingTarget) in repeatHashPairs) {
+                        mgr.ensureImageContentHashIndexed(srcKey, srcUrl)
+                        MediaContentHashCache.alias(srcKey, srcUrl, pendingTarget.first, pendingTarget.second)
+                    }
+                }
+                if (!currentCoroutineContext().isActive ||
+                    !pendingOutgoingMeta.containsKey(pendingId) ||
+                    !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                ) {
+                    return@executeRepeat
+                }
+                val ok = sendPlusOneViaBridge(
+                    roomId = roomId,
+                    message = normalizedSourceMessage,
+                    imageSummary = prefsState.effectiveCustomMessageSummary,
+                    clientMsgId = pendingId,
+                    onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
+                    onRejected = {
+                        onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，复读发送失败")
+                    },
+                )
                 if (ok) {
-                    schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
-                } else {
-                    outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
-                    markPendingFailed(roomId, pendingId)
-                    emitToast("复读发送失败")
+                    outgoingSendTracker.markDispatched(pendingId, attemptToken)
                 }
+                onMain {
+                    if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
+                        return@onMain
+                    }
+                    if (ok) {
+                        schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
+                    } else {
+                        outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                        markPendingFailed(roomId, pendingId)
+                        emitToast("复读发送失败")
+                    }
+                }
+            }
+            if (isMediaRepeat) {
+                outgoingImageSendMutex.withLock {
+                    executeRepeat()
+                }
+            } else {
+                executeRepeat()
             }
         }
         registerAndStartPendingJob(pendingId, repeatJob)
@@ -17989,39 +18402,41 @@ class AppStore(
         replyingTo = null
         clearDraftAfterSend(roomId, clearText = false, clearReply = true)
 
-        val stickerJob = ioScope.launch(start = CoroutineStart.LAZY) {
-            if (!currentCoroutineContext().isActive ||
-                !pendingOutgoingMeta.containsKey(pendingId) ||
-                !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
-            ) {
-                return@launch
-            }
-            val sentOk = sendStickerViaBridge(
-                roomId = roomId,
-                stickerUrl = stickerUrl,
-                replyTo = replyMsg,
-                imageSummary = prefsState.effectiveCustomMessageSummary,
-                clientMsgId = pendingId,
-                onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
-                onRejected = {
-                    onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，表情发送失败")
-                },
-            )
-            if (sentOk) {
-                outgoingSendTracker.markDispatched(pendingId, attemptToken)
-            }
-            onMain {
-                if (!pendingOutgoingMeta.containsKey(pendingId) ||
+        val stickerJob = ioScope.launch(outgoingImageSendDispatcher, start = CoroutineStart.LAZY) {
+            outgoingImageSendMutex.withLock {
+                if (!currentCoroutineContext().isActive ||
+                    !pendingOutgoingMeta.containsKey(pendingId) ||
                     !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
                 ) {
-                    return@onMain
+                    return@withLock
                 }
+                val sentOk = sendStickerViaBridge(
+                    roomId = roomId,
+                    stickerUrl = stickerUrl,
+                    replyTo = replyMsg,
+                    imageSummary = prefsState.effectiveCustomMessageSummary,
+                    clientMsgId = pendingId,
+                    onAck = { ack -> handleBridgeSendAck(roomId, pendingId, attemptToken, ack) },
+                    onRejected = {
+                        onVolatileEmitRejected(roomId, pendingId, attemptToken, "Bifröst 连接已断开，表情发送失败")
+                    },
+                )
                 if (sentOk) {
-                    schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
-                } else {
-                    outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
-                    markPendingFailed(roomId, pendingId)
-                    emitToast("表情发送失败")
+                    outgoingSendTracker.markDispatched(pendingId, attemptToken)
+                }
+                onMain {
+                    if (!pendingOutgoingMeta.containsKey(pendingId) ||
+                        !outgoingSendTracker.isCurrentAttempt(pendingId, attemptToken)
+                    ) {
+                        return@onMain
+                    }
+                    if (sentOk) {
+                        schedulePendingTimeout(roomId, pendingId, attemptToken = attemptToken)
+                    } else {
+                        outgoingSendTracker.markLocalFailure(pendingId, attemptToken)
+                        markPendingFailed(roomId, pendingId)
+                        emitToast("表情发送失败")
+                    }
                 }
             }
         }
@@ -21085,6 +21500,7 @@ class AppStore(
         pendingSendJobs.clear()
         pendingTimeoutJobs.values.forEach { it.cancel() }
         pendingTimeoutJobs.clear()
+        pendingAckServerMessageIds.clear()
         outgoingSendTracker.clear()
         supportsBridgeDraftSync = false
         supportsBridgeScheduledMessages = false
@@ -21363,6 +21779,46 @@ private val SILENT_SEND_STATUS_NOTICES = setOf(
     "图片上传中",
     "图片上传成功",
 )
+
+internal const val PENDING_IMAGE_ASPECT_RATIO_MAX_DIVERGENCE: Double = 0.25
+
+internal fun isAuthoritativelyCorrelatedPendingMatch(
+    pendingId: String,
+    incoming: Message,
+    confirmedServerId: String?,
+): Boolean {
+    val cleanPendingId = pendingId.trim()
+    if (cleanPendingId.isEmpty()) return false
+    val incomingClientMsgId = incoming.clientMsgId?.trim()
+    if (!incomingClientMsgId.isNullOrBlank()) {
+        return incomingClientMsgId == cleanPendingId
+    }
+    val cleanConfirmedId = confirmedServerId?.trim()
+    if (!cleanConfirmedId.isNullOrBlank()) {
+        return MessageIdMatcher.isDuplicateMessageId(cleanConfirmedId, incoming.id)
+    }
+    return false
+}
+
+internal fun hasCompatibleImageAspectRatio(
+    pendingWidth: Int?,
+    pendingHeight: Int?,
+    incomingWidth: Int?,
+    incomingHeight: Int?,
+    maxDivergence: Double = PENDING_IMAGE_ASPECT_RATIO_MAX_DIVERGENCE,
+): Boolean {
+    if (pendingWidth == null || pendingHeight == null || pendingWidth <= 0 || pendingHeight <= 0) {
+        return true
+    }
+    if (incomingWidth == null || incomingHeight == null || incomingWidth <= 0 || incomingHeight <= 0) {
+        return true
+    }
+    val pendingRatio = pendingWidth.toDouble() / pendingHeight.toDouble()
+    val incomingRatio = incomingWidth.toDouble() / incomingHeight.toDouble()
+    val larger = maxOf(pendingRatio, incomingRatio)
+    val smaller = minOf(pendingRatio, incomingRatio)
+    return larger <= smaller * (1.0 + maxDivergence)
+}
 
 internal fun shouldShowServerNotice(
     text: String,

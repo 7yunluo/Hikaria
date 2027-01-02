@@ -783,11 +783,14 @@ object MediaCacheKey {
     }
 
     /**
-     * Identifies `media_cache_index` rows that were previously aliased to another entry's
-     * `localPath` due to overly aggressive query-parameter stripping in cross-message cache dedup.
+     * Identifies `media_cache_index` rows that were aliased or overwritten onto another entry's
+     * `localPath` (e.g. legacy query-parameter stripping or cross-session unowned pending-path
+     * reuse).
      *
-     * Owner rows (and their underlying disk files) are preserved; only poisoned alias rows
-     * (plus any `:vposter` derived from a poisoned video alias) are returned for index deletion.
+     * Owned rows (and their underlying disk files) are preserved while conflicting or poisoned
+     * aliases are returned for index deletion. When multiple non-pending rows collide on an
+     * unowned `localPath`, all colliding rows (plus any derived `:vposter`) are returned because
+     * the oldest row's disk bytes are the ones overwritten.
      */
     fun selectPoisonedAliasKeys(entries: List<MediaCacheEntry>): List<String> {
         if (entries.isEmpty()) return emptyList()
@@ -810,6 +813,18 @@ object MediaCacheKey {
             }
         }
 
+        fun hasConflictingSizeBytes(left: MediaCacheEntry, right: MediaCacheEntry): Boolean =
+            left.sizeBytes > 0L && right.sizeBytes > 0L && left.sizeBytes != right.sizeBytes
+
+        fun isSameMessage(left: MediaCacheEntry, right: MediaCacheEntry): Boolean =
+            left.roomId == right.roomId &&
+                left.messageId.isNotBlank() &&
+                (left.messageId == right.messageId ||
+                    MessageIdMatcher.isDuplicateMessageId(left.messageId, right.messageId))
+
+        fun isImageCategory(category: MediaCacheCategory): Boolean =
+            category == MediaCacheCategory.PHOTOS || category == MediaCacheCategory.STICKERS
+
         fun couldHaveBeenPoisonedByLegacyQueryStripping(url: String): Boolean {
             val clean = url.trim()
             if (clean.isEmpty()) return false
@@ -820,18 +835,25 @@ object MediaCacheKey {
             return clean.indexOf('?') >= 0
         }
 
-        fun isSafeImageAliasPair(ownerUrl: String, aliasUrl: String): Boolean {
-            val cleanOwner = ownerUrl.trim()
-            val cleanAlias = aliasUrl.trim()
-            if (cleanOwner.isEmpty() && cleanAlias.isEmpty()) return true
+        fun isSafeImageAliasPair(
+            owner: MediaCacheEntry,
+            alias: MediaCacheEntry,
+            ownerOwnsLocalPath: Boolean,
+        ): Boolean {
+            if (hasConflictingSizeBytes(owner, alias)) return false
+            val cleanOwner = owner.sourceUrl.trim()
+            val cleanAlias = alias.sourceUrl.trim()
+            if (cleanOwner.isEmpty() && cleanAlias.isEmpty()) return ownerOwnsLocalPath
             if (cleanOwner.isEmpty() || cleanAlias.isEmpty()) return false
             val ownerStrict = strictUrlIdentity(cleanOwner)
             val aliasStrict = strictUrlIdentity(cleanAlias)
             if (ownerStrict.isNotEmpty() && ownerStrict == aliasStrict) return true
             // Two distinct canonical QQ image URLs (both with explicit NT fileid or legacy qpic path)
-            // could not have collided under the legacy query-stripping bug; they come from intentional
-            // repeat/forward aliasing of identical image bytes.
-            return isCanonicalQqImageUrl(cleanOwner) && isCanonicalQqImageUrl(cleanAlias)
+            // are only safe when the owner actually owns the disk filename and sizes do not conflict
+            // (intentional repeat/forward aliasing of identical image bytes).
+            return ownerOwnsLocalPath &&
+                isCanonicalQqImageUrl(cleanOwner) &&
+                isCanonicalQqImageUrl(cleanAlias)
         }
 
         for ((_, group) in byLocalPath) {
@@ -847,70 +869,151 @@ object MediaCacheKey {
             }
 
             val nonPendingGroup = group.filterNot { isPendingCacheKey(it.cacheKey) }
-            val owner = nonPendingGroup.firstOrNull { matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
-                ?: group.firstOrNull { matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
-                ?: group.minWith(compareBy<MediaCacheEntry>({ it.createdAt }, { it.cacheKey }))
-            if (isPendingCacheKey(owner.cacheKey) && nonPendingGroup.isNotEmpty()) {
+            val ownedNonPending = nonPendingGroup
+                .filter { matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
+                .minWithOrNull(compareBy<MediaCacheEntry>({ it.createdAt }, { it.cacheKey }))
+
+            if (ownedNonPending != null) {
+                val ownerIsImage = isImageCategory(ownedNonPending.category)
                 for (entry in group) {
+                    if (entry === ownedNonPending) continue
                     if (isPendingCacheKey(entry.cacheKey)) {
                         markPoisoned(entry)
+                        continue
                     }
-                }
-                val promotedOwner = nonPendingGroup.minWith(compareBy<MediaCacheEntry>({ it.createdAt }, { it.cacheKey }))
-                val promotedIsImage = promotedOwner.category == MediaCacheCategory.PHOTOS ||
-                    promotedOwner.category == MediaCacheCategory.STICKERS
-                for (entry in nonPendingGroup) {
-                    if (entry === promotedOwner) continue
-                    val sameMessage = entry.roomId == promotedOwner.roomId &&
-                        entry.messageId.isNotBlank() &&
-                        (entry.messageId == promotedOwner.messageId ||
-                            MessageIdMatcher.isDuplicateMessageId(entry.messageId, promotedOwner.messageId))
-                    if (sameMessage && entry.category == promotedOwner.category) continue
-                    if (entry.category != promotedOwner.category) {
+                    if (hasConflictingSizeBytes(ownedNonPending, entry)) {
                         markPoisoned(entry)
-                    } else if (!promotedIsImage) {
-                        val cleanOwner = promotedOwner.sourceUrl.trim()
+                        continue
+                    }
+                    if (entry.category != ownedNonPending.category) {
+                        markPoisoned(entry)
+                        continue
+                    }
+                    if (isSameMessage(ownedNonPending, entry)) {
+                        continue
+                    }
+                    if (!ownerIsImage) {
+                        val cleanOwner = ownedNonPending.sourceUrl.trim()
                         val cleanEntry = entry.sourceUrl.trim()
                         val sameExactUrl = (cleanOwner.isEmpty() && cleanEntry.isEmpty()) ||
                             (cleanOwner.isNotEmpty() && cleanOwner == cleanEntry)
                         if (!sameExactUrl) {
                             markPoisoned(entry)
                         }
-                    } else if (!isSafeImageAliasPair(promotedOwner.sourceUrl, entry.sourceUrl)) {
+                    } else if (!isSafeImageAliasPair(ownedNonPending, entry, ownerOwnsLocalPath = true)) {
                         markPoisoned(entry)
                     }
                 }
                 continue
             }
-            val ownerIsImage = owner.category == MediaCacheCategory.PHOTOS ||
-                owner.category == MediaCacheCategory.STICKERS
 
-            for (entry in group) {
-                if (entry === owner) continue
-                if (isPendingCacheKey(entry.cacheKey)) {
-                    markPoisoned(entry)
-                    continue
-                }
-                val sameMessage = entry.roomId == owner.roomId &&
-                    entry.messageId.isNotBlank() &&
-                    (entry.messageId == owner.messageId ||
-                        MessageIdMatcher.isDuplicateMessageId(entry.messageId, owner.messageId))
-                if (sameMessage && entry.category == owner.category) {
-                    continue
-                }
-                if (entry.category != owner.category) {
-                    markPoisoned(entry)
-                    continue
-                }
-                if (!ownerIsImage) {
-                    val cleanOwner = owner.sourceUrl.trim()
-                    val cleanEntry = entry.sourceUrl.trim()
-                    val sameExactUrl = (cleanOwner.isEmpty() && cleanEntry.isEmpty()) ||
-                        (cleanOwner.isNotEmpty() && cleanOwner == cleanEntry)
-                    if (!sameExactUrl) {
+            if (nonPendingGroup.isEmpty()) {
+                val ownedPending = group
+                    .filter { matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
+                    .minWithOrNull(compareBy<MediaCacheEntry>({ it.createdAt }, { it.cacheKey }))
+                for (entry in group) {
+                    if (entry !== ownedPending) {
                         markPoisoned(entry)
                     }
-                } else if (!isSafeImageAliasPair(owner.sourceUrl, entry.sourceUrl)) {
+                }
+                continue
+            }
+
+            // group.size > 1 and NO non-pending row owns localPath.
+            // Any pending row sharing this localPath is always marked poisoned once non-pending rows exist.
+            val pendingGroup = group.filter { isPendingCacheKey(it.cacheKey) }
+            for (pending in pendingGroup) {
+                markPoisoned(pending)
+            }
+
+            // If a pending row in this group conflicts with non-pending rows (category, positive size,
+            // or non-zero room mismatch), the pending write may have overwritten the settled file.
+            val pendingConflictsWithNonPending = pendingGroup.any { pending ->
+                nonPendingGroup.any { settled ->
+                    pending.category != settled.category ||
+                        hasConflictingSizeBytes(pending, settled)
+                } || (pending.roomId != 0L && nonPendingGroup.none { it.roomId == 0L || it.roomId == pending.roomId })
+            }
+            if (pendingConflictsWithNonPending) {
+                for (entry in nonPendingGroup) {
+                    markPoisoned(entry)
+                }
+                continue
+            }
+
+            val pendingOwnsPath = pendingGroup.any { matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
+            if (nonPendingGroup.size == 1) {
+                val single = nonPendingGroup[0]
+                if (!pendingOwnsPath &&
+                    !single.cacheKey.endsWith(":vposter") &&
+                    couldHaveBeenPoisonedByLegacyQueryStripping(single.sourceUrl)
+                ) {
+                    markPoisoned(single)
+                }
+                continue
+            }
+
+            // Multiple non-pending rows share an unowned localPath. Do NOT blindly promote
+            // minWith(createdAt) when rows collide: under cross-session pending-path reuse,
+            // the oldest row's disk file is the exact one overwritten.
+            val anchor = nonPendingGroup.minWith(compareBy<MediaCacheEntry>({ it.createdAt }, { it.cacheKey }))
+            val hasDistinctCategories = nonPendingGroup.any { it.category != anchor.category }
+            var firstPositiveSize = 0L
+            var hasConflictingSizes = false
+            for (entry in nonPendingGroup) {
+                if (entry.sizeBytes > 0L) {
+                    if (firstPositiveSize == 0L) {
+                        firstPositiveSize = entry.sizeBytes
+                    } else if (entry.sizeBytes != firstPositiveSize) {
+                        hasConflictingSizes = true
+                        break
+                    }
+                }
+            }
+            if (hasDistinctCategories || hasConflictingSizes) {
+                for (entry in nonPendingGroup) {
+                    markPoisoned(entry)
+                }
+                continue
+            }
+
+            val isImage = isImageCategory(anchor.category)
+            val allSameMessage = nonPendingGroup.all { isSameMessage(anchor, it) }
+            if (allSameMessage) {
+                if (isImage) {
+                    val distinctStableImageIds = HashSet<String>(2)
+                    for (entry in nonPendingGroup) {
+                        val clean = entry.sourceUrl.trim()
+                        if (clean.isNotEmpty() && !couldHaveBeenPoisonedByLegacyQueryStripping(clean)) {
+                            val strict = strictUrlIdentity(clean)
+                            if (strict.isNotEmpty()) {
+                                distinctStableImageIds.add(strict)
+                            }
+                        }
+                    }
+                    if (distinctStableImageIds.size > 1) {
+                        for (entry in nonPendingGroup) {
+                            markPoisoned(entry)
+                        }
+                    }
+                }
+                continue
+            }
+
+            val allShareCompatibleUrl = if (isImage) {
+                nonPendingGroup.all { entry ->
+                    entry === anchor || isSafeImageAliasPair(anchor, entry, ownerOwnsLocalPath = false)
+                }
+            } else {
+                val anchorClean = anchor.sourceUrl.trim()
+                anchorClean.isNotEmpty() && nonPendingGroup.all { it.sourceUrl.trim() == anchorClean }
+            }
+
+            val safeUnownedGroup = allShareCompatibleUrl &&
+                (pendingOwnsPath || !couldHaveBeenPoisonedByLegacyQueryStripping(anchor.sourceUrl))
+
+            if (!safeUnownedGroup) {
+                for (entry in nonPendingGroup) {
                     markPoisoned(entry)
                 }
             }

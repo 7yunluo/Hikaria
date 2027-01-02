@@ -191,6 +191,7 @@ class OutgoingSendTracker(
         synchronized(lock) {
             val record = records[pendingId] ?: return false
             if (record.attemptToken != attemptToken || !record.inFlight) return false
+            // Preserve record.hadTimedOutAmbiguousDispatch when resuming an in-flight bridge send.
             record.dispatchedToBridge = true
             record.deliveryAmbiguous = true
             if (record.firstAmbiguousDispatchAtMs == 0L) {
@@ -260,8 +261,16 @@ class OutgoingSendTracker(
     fun hasDispatchedCurrentAttempt(pendingId: String): Boolean {
         if (pendingId.isBlank()) return false
         synchronized(lock) {
-            val record = records[pendingId] ?: return false
+            val record = records[pendingId] ?: return true
             return record.inFlight && record.dispatchedToBridge
+        }
+    }
+
+    fun hadAmbiguousFailureOrRetry(pendingId: String): Boolean {
+        if (pendingId.isBlank()) return false
+        synchronized(lock) {
+            val record = records[pendingId] ?: return false
+            return record.hadTimedOutAmbiguousDispatch || record.attemptToken > 1L
         }
     }
 

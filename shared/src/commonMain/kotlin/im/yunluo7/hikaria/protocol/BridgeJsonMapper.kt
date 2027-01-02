@@ -221,6 +221,8 @@ object BridgeJsonMapper {
         val rawRole = ProtocolStringPool.canonicalRole(obj.optNullableString("role"))
         val rawTitle = obj.optNullableString("title")?.trim()?.takeIf { it.isNotEmpty() }
         val rawRoomName = obj.optNullableString("_roomName")
+        val clientMsgId = obj.optNullableString("clientMsgId")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: obj.optNullableString("client_msg_id")?.trim()?.takeIf { it.isNotEmpty() }
 
         return Message(
             id = id,
@@ -248,6 +250,7 @@ object BridgeJsonMapper {
             roomName = interner?.internNullable(rawRoomName) ?: rawRoomName,
             mention = if (roomId < 0L) parseMentionValue(obj.opt("at")) else MentionType.NONE,
             senderAvatarUrl = senderAvatarUrl,
+            clientMsgId = clientMsgId,
         )
     }
 

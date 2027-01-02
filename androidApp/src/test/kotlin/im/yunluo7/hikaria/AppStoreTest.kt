@@ -524,6 +524,7 @@ class AppStoreTest {
             time = 1700000013000L,
             isSelf = true,
             files = listOf(MessageFile(type = "image/jpeg", url = "https://gchat.qpic.cn/sticker.png", isFace = false, width = null, height = null)),
+            clientMsgId = "pending-img-1",
         )
         val pendingStickerWithDims = pendingSticker.copy(
             files = listOf(MessageFile(type = "image/png", url = "https://example.com/sticker.png", width = 320, height = 240, isFace = true)),
@@ -548,6 +549,7 @@ class AppStoreTest {
             time = 1700000014000L,
             isSelf = true,
             files = listOf(MessageFile(type = "image/jpeg", url = "https://gchat.qpic.cn/photo.jpg")),
+            clientMsgId = "pending-img-2",
         )
         val merged = store.mergeFetchedInitialMessages(
             roomId = roomId,
@@ -3595,6 +3597,7 @@ class AppStoreTest {
                 isSelf = true,
                 files = listOf(echoedFile),
                 sendStatus = SendStatus.SENT,
+                clientMsgId = pendingId,
             )
             val reconciled = store.reconcileIncomingMessage(roomId, store.messagesFor(roomId), echoedMsg)
             store.seedStateForTest(

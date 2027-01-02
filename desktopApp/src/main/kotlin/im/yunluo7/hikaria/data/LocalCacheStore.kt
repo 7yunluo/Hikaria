@@ -614,7 +614,10 @@ object LocalCacheCodec {
     }
 }
 
-class LocalCacheStore(private val dbFile: File) : Closeable {
+class LocalCacheStore(
+    private val dbFile: File,
+    private val mediaCacheDir: File? = null,
+) : Closeable {
 
     private class KvFingerprint(
         val length: Int,
@@ -684,6 +687,9 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
             createV2Tables(opened)
             if (currentVersion == 0) {
                 repairOversizedRows(opened)
+            }
+            if (currentVersion < 5) {
+                runCatching { repairMediaCacheIndexV5(opened) }
             }
             runCatching {
                 opened.createStatement().use { st ->
@@ -860,6 +866,124 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
                 st.executeUpdate(
                     "DELETE FROM messages WHERE length(payload_json) > $MAX_MESSAGE_PAYLOAD_LENGTH",
                 )
+            }
+        }
+    }
+
+    private fun repairMediaCacheIndexV5(conn: Connection) {
+        val allEntries = ArrayList<MediaCacheEntry>()
+        conn.createStatement().use { st ->
+            st.executeQuery(SQL_LIST_ALL_MEDIA).use { rs ->
+                while (rs.next()) {
+                    allEntries.add(readMediaEntry(rs))
+                }
+            }
+        }
+        if (allEntries.isEmpty()) return
+
+        val keysToDelete = LinkedHashSet<String>()
+        val touchedPaths = LinkedHashSet<String>()
+
+        // (a) Delete orphaned pending_* rows left behind by prior sessions or crashes.
+        val afterPending = ArrayList<MediaCacheEntry>(allEntries.size)
+        for (entry in allEntries) {
+            if (MediaCacheKey.isPendingCacheKey(entry.cacheKey)) {
+                keysToDelete.add(entry.cacheKey)
+                if (entry.localPath.isNotBlank()) touchedPaths.add(entry.localPath)
+            } else {
+                afterPending.add(entry)
+            }
+        }
+
+        // (b) Delete rows whose backing disk file is missing, empty, or disagrees with recorded sizeBytes.
+        val afterDiskCheck = ArrayList<MediaCacheEntry>(afterPending.size)
+        val mediaDir = mediaCacheDir
+        if (mediaDir != null) {
+            val diskSizeCache = HashMap<String, Long>(afterPending.size)
+            for (entry in afterPending) {
+                val relPath = entry.localPath
+                if (relPath.isBlank()) {
+                    keysToDelete.add(entry.cacheKey)
+                    continue
+                }
+                val diskSize = diskSizeCache.getOrPut(relPath) {
+                    val file = File(mediaDir, relPath)
+                    if (file.isFile) file.length() else -1L
+                }
+                if (diskSize <= 0L || (entry.sizeBytes > 0L && diskSize != entry.sizeBytes)) {
+                    keysToDelete.add(entry.cacheKey)
+                    touchedPaths.add(relPath)
+                } else {
+                    afterDiskCheck.add(entry)
+                }
+            }
+        } else {
+            afterDiskCheck.addAll(afterPending)
+        }
+
+        // (c) Detect and delete poisoned cross-message alias rows.
+        val poisonedKeys = MediaCacheKey.selectPoisonedAliasKeys(afterDiskCheck)
+        val poisonedSet = poisonedKeys.toHashSet()
+        val afterPoisoned = ArrayList<MediaCacheEntry>(afterDiskCheck.size)
+        for (entry in afterDiskCheck) {
+            if (entry.cacheKey in poisonedSet) {
+                keysToDelete.add(entry.cacheKey)
+                if (entry.localPath.isNotBlank()) touchedPaths.add(entry.localPath)
+            } else {
+                afterPoisoned.add(entry)
+            }
+        }
+
+        // (d) Self-heal HTTP-backed msg:* rows whose localPath is unowned by any remaining row.
+        val byLocalPath = LinkedHashMap<String, MutableList<MediaCacheEntry>>(afterPoisoned.size)
+        for (entry in afterPoisoned) {
+            if (entry.localPath.isNotBlank()) {
+                byLocalPath.getOrPut(entry.localPath) { ArrayList(2) }.add(entry)
+            }
+        }
+        val survivingEntries = ArrayList<MediaCacheEntry>(afterPoisoned.size)
+        for (entry in afterPoisoned) {
+            val group = byLocalPath[entry.localPath].orEmpty()
+            val pathHasOwner = group.any { MediaCacheKey.matchesOwnedLocalFileName(it.cacheKey, it.localPath) }
+            val isHttpBackedMsg = entry.cacheKey.startsWith("msg:") &&
+                (entry.sourceUrl.startsWith("http://", ignoreCase = true) ||
+                    entry.sourceUrl.startsWith("https://", ignoreCase = true))
+            if (!pathHasOwner && isHttpBackedMsg) {
+                keysToDelete.add(entry.cacheKey)
+                if (entry.localPath.isNotBlank()) touchedPaths.add(entry.localPath)
+            } else {
+                survivingEntries.add(entry)
+            }
+        }
+
+        if (keysToDelete.isNotEmpty()) {
+            val prevAutoCommit = conn.autoCommit
+            conn.autoCommit = false
+            try {
+                conn.prepareStatement(SQL_DELETE_MEDIA_BY_KEY).use { ps ->
+                    for (key in keysToDelete) {
+                        ps.setString(1, key)
+                        ps.addBatch()
+                    }
+                    ps.executeBatch()
+                }
+                conn.commit()
+            } catch (t: Throwable) {
+                runCatching { conn.rollback() }
+                throw t
+            } finally {
+                runCatching { conn.autoCommit = prevAutoCommit }
+            }
+        }
+
+        // Clean up any disk files left unreferenced after the index repair.
+        if (mediaDir != null && touchedPaths.isNotEmpty()) {
+            val survivingPaths = survivingEntries.mapTo(HashSet(survivingEntries.size)) { it.localPath }
+            for (relPath in touchedPaths) {
+                if (relPath.isNotBlank() && relPath !in survivingPaths) {
+                    val file = File(mediaDir, relPath)
+                    runCatching { if (file.isFile) file.delete() }
+                }
             }
         }
     }
@@ -2116,6 +2240,55 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
         }
     }
 
+    fun hasMediaEntryWithLocalPathExcluding(
+        localPath: String,
+        excludingCacheKey: String,
+        secondaryExcludingCacheKey: String? = null,
+    ): Boolean {
+        if (localPath.isBlank()) return false
+        if (secondaryExcludingCacheKey.isNullOrBlank() || secondaryExcludingCacheKey == excludingCacheKey) {
+            return hasMediaEntryWithLocalPath(localPath, excludingCacheKey = excludingCacheKey)
+        }
+        return synchronized(dbLock) {
+            if (closed) return true
+            runCatching {
+                val ps = prepareCachedLocked(conn(), SQL_HAS_MEDIA_BY_LOCAL_PATH_EXCLUDING_TWO_KEYS).apply {
+                    setString(1, localPath)
+                    setString(2, excludingCacheKey)
+                    setString(3, secondaryExcludingCacheKey)
+                }
+                ps.executeQuery().use { rs -> rs.next() }
+            }.getOrDefault(true)
+        }
+    }
+
+    fun hasValidMediaEntryWithLocalPath(
+        localPath: String,
+        actualSizeBytes: Long,
+        excludingCacheKey: String? = null,
+    ): Boolean {
+        if (localPath.isBlank()) return false
+        return synchronized(dbLock) {
+            if (closed) return true
+            runCatching {
+                val c = conn()
+                val ps = if (excludingCacheKey.isNullOrBlank()) {
+                    prepareCachedLocked(c, SQL_HAS_VALID_MEDIA_BY_LOCAL_PATH).apply {
+                        setString(1, localPath)
+                        setLong(2, actualSizeBytes)
+                    }
+                } else {
+                    prepareCachedLocked(c, SQL_HAS_VALID_MEDIA_BY_LOCAL_PATH_EXCLUDING_KEY).apply {
+                        setString(1, localPath)
+                        setString(2, excludingCacheKey)
+                        setLong(3, actualSizeBytes)
+                    }
+                }
+                ps.executeQuery().use { rs -> rs.next() }
+            }.getOrDefault(true)
+        }
+    }
+
     fun touchMediaEntry(cacheKey: String, nowMs: Long) {
         synchronized(dbLock) {
             if (closed) return
@@ -2273,7 +2446,7 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
     }
 
     private companion object {
-        const val SCHEMA_VERSION = 4
+        const val SCHEMA_VERSION = 5
         const val DEFAULT_MMAP_SIZE_BYTES = 16_777_216L
         const val DEFAULT_JOURNAL_SIZE_LIMIT_BYTES = 16_777_216L
         const val MAX_MESSAGE_PAYLOAD_LENGTH = 524_288
@@ -2321,6 +2494,12 @@ class LocalCacheStore(private val dbFile: File) : Closeable {
             "SELECT 1 FROM media_cache_index WHERE local_path = ? LIMIT 1"
         const val SQL_HAS_MEDIA_BY_LOCAL_PATH_EXCLUDING_KEY =
             "SELECT 1 FROM media_cache_index WHERE local_path = ? AND cache_key != ? LIMIT 1"
+        const val SQL_HAS_MEDIA_BY_LOCAL_PATH_EXCLUDING_TWO_KEYS =
+            "SELECT 1 FROM media_cache_index WHERE local_path = ? AND cache_key != ? AND cache_key != ? LIMIT 1"
+        const val SQL_HAS_VALID_MEDIA_BY_LOCAL_PATH =
+            "SELECT 1 FROM media_cache_index WHERE local_path = ? AND (size_bytes <= 0 OR size_bytes = ?) LIMIT 1"
+        const val SQL_HAS_VALID_MEDIA_BY_LOCAL_PATH_EXCLUDING_KEY =
+            "SELECT 1 FROM media_cache_index WHERE local_path = ? AND cache_key != ? AND (size_bytes <= 0 OR size_bytes = ?) LIMIT 1"
         const val SQL_TOUCH_MEDIA =
             "UPDATE media_cache_index SET last_accessed_at = ? WHERE cache_key = ?"
         const val SQL_DELETE_MEDIA_BY_KEY =

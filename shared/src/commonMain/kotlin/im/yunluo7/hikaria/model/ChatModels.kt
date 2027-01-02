@@ -575,6 +575,7 @@ data class Message(
     val roomName: String? = null,
     val mention: MentionType = MentionType.NONE,
     val senderAvatarUrl: String? = null,
+    val clientMsgId: String? = null,
 ) {
     val hasRealSenderId: Boolean
         get() = isRealQqSenderId(senderId)

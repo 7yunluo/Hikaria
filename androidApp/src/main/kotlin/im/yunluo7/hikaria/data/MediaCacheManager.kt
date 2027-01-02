@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -48,8 +49,10 @@ import java.io.IOException
 import java.net.Proxy
 import java.security.MessageDigest
 import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -284,13 +287,107 @@ internal class CompactMessageKeyIndex {
         entries[MessageLookupKey(roomId, messageId)] is String
 }
 
-class MediaCacheManager(
-    context: Context,
+internal interface MediaCacheIndexStore {
+    fun upsertMediaEntry(entry: MediaCacheEntry)
+    fun getMediaEntry(cacheKey: String): MediaCacheEntry?
+    fun getMediaEntryByUrl(url: String): MediaCacheEntry?
+    fun getNonDerivedMediaEntryByUrl(url: String): MediaCacheEntry?
+    fun hasOtherMediaEntryForLocalPath(localPath: String, excludeCacheKey: String? = null): Boolean
+    fun listMediaEntriesByLocalPath(localPath: String): List<MediaCacheEntry>
+    fun touchMediaEntry(cacheKey: String, nowMs: Long)
+    fun touchMediaEntriesBatch(touches: Map<String, Long>)
+    fun deleteMediaEntries(cacheKeys: Collection<String>)
+    fun listAllMediaEntries(): List<MediaCacheEntry>
+    fun listMediaEntriesByCategories(categories: Set<MediaCacheCategory>): List<MediaCacheEntry>
+    fun listMediaEntriesByRoom(roomId: Long, categories: Set<MediaCacheCategory>? = null): List<MediaCacheEntry>
+    fun clearAllMediaEntries()
+    fun upsertMediaProbe(info: RemoteImageProbeInfo)
+    fun getMediaProbe(identity: String): RemoteImageProbeInfo?
+    fun listAllMediaProbes(limit: Int): List<RemoteImageProbeInfo>
+    fun pruneMediaProbesIfNeeded()
+    fun databaseStats(): DatabaseStats
+}
+
+private class LocalCacheStoreMediaIndexAdapter(
     private val store: LocalCacheStore,
-    val mediaRootDir: File = File(context.applicationContext.cacheDir, "media_cache"),
-    eagerLoadIndex: Boolean = false,
+) : MediaCacheIndexStore {
+    override fun upsertMediaEntry(entry: MediaCacheEntry) = store.upsertMediaEntry(entry)
+    override fun getMediaEntry(cacheKey: String): MediaCacheEntry? = store.getMediaEntry(cacheKey)
+    override fun getMediaEntryByUrl(url: String): MediaCacheEntry? = store.getMediaEntryByUrl(url)
+    override fun getNonDerivedMediaEntryByUrl(url: String): MediaCacheEntry? = store.getNonDerivedMediaEntryByUrl(url)
+    override fun hasOtherMediaEntryForLocalPath(localPath: String, excludeCacheKey: String?): Boolean =
+        store.hasOtherMediaEntryForLocalPath(localPath, excludeCacheKey)
+    override fun listMediaEntriesByLocalPath(localPath: String): List<MediaCacheEntry> =
+        store.listMediaEntriesByLocalPath(localPath)
+    override fun touchMediaEntry(cacheKey: String, nowMs: Long) = store.touchMediaEntry(cacheKey, nowMs)
+    override fun touchMediaEntriesBatch(touches: Map<String, Long>) = store.touchMediaEntriesBatch(touches)
+    override fun deleteMediaEntries(cacheKeys: Collection<String>) = store.deleteMediaEntries(cacheKeys)
+    override fun listAllMediaEntries(): List<MediaCacheEntry> = store.listAllMediaEntries()
+    override fun listMediaEntriesByCategories(categories: Set<MediaCacheCategory>): List<MediaCacheEntry> =
+        store.listMediaEntriesByCategories(categories)
+    override fun listMediaEntriesByRoom(roomId: Long, categories: Set<MediaCacheCategory>?): List<MediaCacheEntry> =
+        store.listMediaEntriesByRoom(roomId, categories)
+    override fun clearAllMediaEntries() = store.clearAllMediaEntries()
+    override fun upsertMediaProbe(info: RemoteImageProbeInfo) = store.upsertMediaProbe(info)
+    override fun getMediaProbe(identity: String): RemoteImageProbeInfo? = store.getMediaProbe(identity)
+    override fun listAllMediaProbes(limit: Int): List<RemoteImageProbeInfo> = store.listAllMediaProbes(limit)
+    override fun pruneMediaProbesIfNeeded() = store.pruneMediaProbesIfNeeded()
+    override fun databaseStats(): DatabaseStats = store.databaseStats()
+}
+
+class MediaCacheManager private constructor(
+    private val appContext: Context?,
+    private val store: MediaCacheIndexStore,
+    val mediaRootDir: File,
+    eagerLoadIndex: Boolean,
+    private val cacheDirOverride: File? = null,
+    private val mainThreadProvider: (() -> Boolean)? = null,
+    onCacheKeysInvalidated: ((Set<String>) -> Unit)? = null,
 ) {
-    private val appContext: Context = context.applicationContext
+    constructor(
+        context: Context,
+        store: LocalCacheStore,
+        mediaRootDir: File = File(context.applicationContext.cacheDir, "media_cache"),
+        eagerLoadIndex: Boolean = false,
+        onCacheKeysInvalidated: ((Set<String>) -> Unit)? = null,
+    ) : this(
+        appContext = context.applicationContext,
+        store = LocalCacheStoreMediaIndexAdapter(store),
+        mediaRootDir = mediaRootDir,
+        eagerLoadIndex = eagerLoadIndex,
+        onCacheKeysInvalidated = onCacheKeysInvalidated,
+    )
+
+    internal constructor(
+        store: MediaCacheIndexStore,
+        mediaRootDir: File,
+        eagerLoadIndex: Boolean = false,
+        cacheDirForTests: File? = mediaRootDir.parentFile,
+        mainThreadProvider: (() -> Boolean)? = null,
+        onCacheKeysInvalidated: ((Set<String>) -> Unit)? = null,
+    ) : this(
+        appContext = null,
+        store = store,
+        mediaRootDir = mediaRootDir,
+        eagerLoadIndex = eagerLoadIndex,
+        cacheDirOverride = cacheDirForTests,
+        mainThreadProvider = mainThreadProvider,
+        onCacheKeysInvalidated = onCacheKeysInvalidated,
+    )
+
+    private data class VerifiedFileMeta(
+        val sizeBytes: Long,
+        val verifiedAtMs: Long,
+    )
+
+    private data class AllocatedTarget(
+        val fileName: String,
+        val relPath: String,
+        val targetFile: File,
+    )
+
+    private val baseCacheDir: File?
+        get() = cacheDirOverride ?: appContext?.cacheDir
 
     private val defaultHttpClient: OkHttpClient
         get() = SharedHttpClients.mediaClient
@@ -308,10 +405,12 @@ class MediaCacheManager(
     private val inFlightProbes = ConcurrentHashMap<String, CompletableDeferred<RemoteImageProbeInfo?>>()
     private val inFlightAutoGifUpgrades = ConcurrentHashMap<String, Job>()
     private val localPathRefCounts = ConcurrentHashMap<String, Int>()
-    private val verifiedFilePaths = ConcurrentHashMap<String, Long>()
+    private val verifiedFilePaths = ConcurrentHashMap<String, VerifiedFileMeta>()
     private val pendingTouchUpdates = ConcurrentHashMap<String, Long>()
     private val touchFlushLock = Any()
     private var touchFlushJob: Job? = null
+    private val targetPathAllocLock = Any()
+    private val inFlightTargetPaths = ConcurrentHashMap.newKeySet<String>()
     // Fixed-size striped lock table prevents unbounded per-avatar lock retention.
     private val avatarWriteLocks = Array(32) { Any() }
     private val inFlightNtRefreshes = ConcurrentHashMap<String, CompletableDeferred<String?>>()
@@ -337,6 +436,13 @@ class MediaCacheManager(
     var onMediaUrlRefreshed: ((roomId: Long, messageId: String, oldUrl: String, newUrl: String) -> Unit)? = null
 
     @Volatile
+    var onCacheKeysInvalidated: ((Set<String>) -> Unit)? = onCacheKeysInvalidated
+
+    internal var renameFileForMove: (File, File) -> Boolean = { src, dst -> src.renameTo(dst) }
+
+    internal var dbDrainTimeoutMsForTest: Long = DB_DRAIN_TIMEOUT_MS
+
+    @Volatile
     private var indexLoaded = false
     private val indexLifecycleEpoch = AtomicLong(0L)
     private val indexRwLock = ReentrantReadWriteLock()
@@ -346,7 +452,16 @@ class MediaCacheManager(
     private val indexScanLock = Any()
     private val indexLoadLock = Any()
     private val removedBeforeIndexLoad = ConcurrentHashMap.newKeySet<String>()
+    // Tombstones for keys whose async SQLite delete is in flight; preserved across unloadIndexForBackground().
+    private val pendingDeletedKeys = ConcurrentHashMap<String, Long>()
+    private var deleteTokenSeq = 0L
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val dbWriteDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val dbWriteScope = CoroutineScope(SupervisorJob() + dbWriteDispatcher)
+    private val dbWriteQueueLock = Any()
+    private var lastDbWriteJob: Job? = null
+    private val inDbWriteLane = ThreadLocal<Boolean>()
     private val downloadCoordinator = SingleFlightDownloadCoordinator(bgScope)
 
     init {
@@ -400,7 +515,7 @@ class MediaCacheManager(
         } else {
             val now = System.currentTimeMillis()
             val fileCutoff = now - FILE_VERIFY_TTL_MS
-            verifiedFilePaths.entries.removeIf { it.value < fileCutoff }
+            verifiedFilePaths.entries.removeIf { it.value.verifiedAtMs < fileCutoff }
             val ntCutoff = now - NT_URL_CACHE_TTL_MS
             resolvedNtUrlCache.entries.removeIf { it.value.second < ntCutoff }
         }
@@ -433,8 +548,9 @@ class MediaCacheManager(
         if (expectedEpoch != null && indexLifecycleEpoch.get() != expectedEpoch) return
         val initialPending = drainPendingTouchUpdates()
         if (initialPending.isNotEmpty()) {
-            runCatching { store.touchMediaEntriesBatch(initialPending) }
+            enqueueDbWrite { store.touchMediaEntriesBatch(initialPending) }
         }
+        drainPendingDbWrites()
         var finalPending: Map<String, Long> = emptyMap()
         indexRwLock.writeLock().lock()
         try {
@@ -453,13 +569,15 @@ class MediaCacheManager(
                 resolvedNtUrlCache.clear()
                 probeCache.clear()
                 removedBeforeIndexLoad.clear()
+                // Preserve pendingDeletedKeys across unload so in-flight async deletes cannot
+                // be resurrected if ensureIndexLoaded() runs before the delete lands in SQLite.
                 indexLoaded = false
             }
         } finally {
             indexRwLock.writeLock().unlock()
         }
         if (finalPending.isNotEmpty()) {
-            runCatching { store.touchMediaEntriesBatch(finalPending) }
+            enqueueDbWrite { store.touchMediaEntriesBatch(finalPending) }
         }
     }
 
@@ -485,24 +603,84 @@ class MediaCacheManager(
 
     internal fun verifiedPathCacheSizeForTest(): Int = verifiedFilePaths.size
 
+    internal fun pendingDeletedKeysSizeForTest(): Int = pendingDeletedKeys.size
+
+    internal fun localPathRefCountForTest(localPath: String): Int = localPathRefCounts[localPath] ?: 0
+
+    private fun enqueueDbWrite(block: () -> Unit): Job = synchronized(dbWriteQueueLock) {
+        if (!dbWriteScope.isActive) {
+            return@synchronized CompletableDeferred(Unit)
+        }
+        val job = dbWriteScope.launch {
+            inDbWriteLane.set(true)
+            try {
+                runCatching { block() }
+            } finally {
+                inDbWriteLane.remove()
+            }
+        }
+        lastDbWriteJob = job
+        job
+    }
+
+    internal fun drainPendingDbWrites(timeoutMs: Long = dbDrainTimeoutMsForTest) {
+        if (inDbWriteLane.get() == true) return
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
+        while (true) {
+            val targetJob = synchronized(dbWriteQueueLock) { lastDbWriteJob } ?: return
+            if (targetJob.isCompleted) return
+            val remainingNs = deadlineNs - System.nanoTime()
+            if (remainingNs <= 0L) return
+            val latch = CountDownLatch(1)
+            targetJob.invokeOnCompletion { latch.countDown() }
+            if (!targetJob.isCompleted) {
+                runCatching { latch.await(remainingNs, TimeUnit.NANOSECONDS) }
+            }
+            val nextJob = synchronized(dbWriteQueueLock) { lastDbWriteJob }
+            if (nextJob == null || nextJob === targetJob || nextJob.isCompleted) return
+        }
+    }
+
     fun close() {
         val pendingTouches = drainPendingTouchUpdates()
         synchronized(touchFlushLock) {
             touchFlushJob?.cancel()
             touchFlushJob = null
         }
-        if (pendingTouches.isNotEmpty()) {
-            runCatching { store.touchMediaEntriesBatch(pendingTouches) }
-        }
         bgScope.cancel()
+        if (pendingTouches.isNotEmpty()) {
+            if (dbWriteScope.isActive) {
+                enqueueDbWrite { store.touchMediaEntriesBatch(pendingTouches) }
+            } else {
+                runCatching { store.touchMediaEntriesBatch(pendingTouches) }
+            }
+        }
+        drainPendingDbWrites()
+        dbWriteScope.cancel()
         ntPicUrlRefresher = null
         onMediaUrlRefreshed = null
+        onCacheKeysInvalidated = null
     }
 
-    private fun isOnMainThread(): Boolean = runCatching {
-        val main = Looper.getMainLooper()
-        main != null && Looper.myLooper() === main
-    }.getOrDefault(false)
+    private fun notifyCacheKeysInvalidated(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        val cb = onCacheKeysInvalidated ?: return
+        runCatching { cb(keys) }
+    }
+
+    private fun notifyCacheKeyInvalidated(cacheKey: String) {
+        if (cacheKey.isBlank()) return
+        notifyCacheKeysInvalidated(setOf(cacheKey))
+    }
+
+    private fun isOnMainThread(): Boolean {
+        if (inDbWriteLane.get() == true) return false
+        mainThreadProvider?.let { return it() }
+        return runCatching {
+            val main = Looper.getMainLooper()
+            main != null && Looper.myLooper() === main
+        }.getOrDefault(false)
+    }
 
     private fun incrementLocalPathRef(localPath: String) {
         if (localPath.isEmpty()) return
@@ -525,7 +703,7 @@ class MediaCacheManager(
                 delay(TOUCH_FLUSH_DEBOUNCE_MS)
                 val batch = drainPendingTouchUpdates()
                 if (batch.isNotEmpty()) {
-                    store.touchMediaEntriesBatch(batch)
+                    enqueueDbWrite { store.touchMediaEntriesBatch(batch) }
                 }
             }
         }
@@ -609,11 +787,14 @@ class MediaCacheManager(
             synchronized(indexLoadLock) {
                 if (indexLoaded) return
                 for (entry in entries) {
-                    // 避免启动异步加载的旧 SQLite 快照复活已删除条目或覆盖更新的内存状态
-                    if (entry.cacheKey in removedBeforeIndexLoad || memoryIndex.containsKey(entry.cacheKey)) {
+                    // 避免启动异步加载的旧 SQLite 快照复活已删除或正在异步删除的条目，或覆盖更新的内存状态
+                    if (entry.cacheKey in removedBeforeIndexLoad ||
+                        pendingDeletedKeys.containsKey(entry.cacheKey) ||
+                        memoryIndex.containsKey(entry.cacheKey)
+                    ) {
                         continue
                     }
-                    trackMemoryEntryUnlocked(entry)
+                    trackMemoryEntryUnlockedWithPrevious(entry)
                 }
                 for (probe in probes) {
                     if (probe.identity.isNotBlank()) {
@@ -626,7 +807,7 @@ class MediaCacheManager(
         }
     }
 
-    private fun trackMemoryEntryUnlocked(entry: MediaCacheEntry): MediaCacheEntry {
+    private fun trackMemoryEntryUnlockedWithPrevious(entry: MediaCacheEntry): Pair<MediaCacheEntry, MediaCacheEntry?> {
         val cleanUrl = sanitizeSourceUrl(entry.sourceUrl)
         val canonicalMime = internCommonMimeType(entry.mimeType)
         val tracked = if (cleanUrl == entry.sourceUrl && canonicalMime === entry.mimeType) {
@@ -653,26 +834,10 @@ class MediaCacheManager(
         }
         recordUrlMapping(cleanUrl, tracked.cacheKey)
         indexEntryByIdentity(tracked)
-        return tracked
+        return tracked to previous
     }
 
-    private fun trackMemoryEntry(entry: MediaCacheEntry) {
-        val tracked: MediaCacheEntry
-        indexRwLock.readLock().lock()
-        try {
-            tracked = if (!indexLoaded) {
-                synchronized(indexLoadLock) {
-                    if (!indexLoaded) {
-                        removedBeforeIndexLoad.remove(entry.cacheKey)
-                    }
-                    trackMemoryEntryUnlocked(entry)
-                }
-            } else {
-                trackMemoryEntryUnlocked(entry)
-            }
-        } finally {
-            indexRwLock.readLock().unlock()
-        }
+    private fun emitPostTrackNotifications(tracked: MediaCacheEntry) {
         val cleanUrl = tracked.sourceUrl
         if (!tracked.cacheKey.endsWith(":thumb720") && !tracked.cacheKey.endsWith(":vposter")) {
             val identity = stableIdentityForUrl(cleanUrl)
@@ -694,11 +859,46 @@ class MediaCacheManager(
                         updatedAtMs = System.currentTimeMillis(),
                     )
                     putProbeInMemory(identity, updated)
-                    bgScope.launch { store.upsertMediaProbe(updated) }
+                    enqueueDbWrite { store.upsertMediaProbe(updated) }
                     probeUpdatedBus.tryEmit(identity)
                 }
             }
             originalCachedBus.tryEmit(tracked.cacheKey to tracked.sourceUrl)
+        }
+    }
+
+    private fun trackMemoryEntry(entry: MediaCacheEntry): MediaCacheEntry? {
+        val tracked: MediaCacheEntry
+        val previous: MediaCacheEntry?
+        indexRwLock.readLock().lock()
+        try {
+            synchronized(indexLoadLock) {
+                if (!indexLoaded) {
+                    removedBeforeIndexLoad.remove(entry.cacheKey)
+                }
+                pendingDeletedKeys.remove(entry.cacheKey)
+                val pair = trackMemoryEntryUnlockedWithPrevious(entry)
+                tracked = pair.first
+                previous = pair.second
+            }
+        } finally {
+            indexRwLock.readLock().unlock()
+        }
+        emitPostTrackNotifications(tracked)
+        return previous
+    }
+
+    private fun trackLoadedDbEntryIfLive(entry: MediaCacheEntry): MediaCacheEntry? {
+        indexRwLock.readLock().lock()
+        try {
+            synchronized(indexLoadLock) {
+                if (pendingDeletedKeys.containsKey(entry.cacheKey)) return null
+                if (!indexLoaded && entry.cacheKey in removedBeforeIndexLoad) return null
+                memoryIndex[entry.cacheKey]?.let { return it }
+                return trackMemoryEntryUnlockedWithPrevious(entry).first
+            }
+        } finally {
+            indexRwLock.readLock().unlock()
         }
     }
 
@@ -718,55 +918,201 @@ class MediaCacheManager(
     private fun untrackMemoryEntry(cacheKey: String) {
         indexRwLock.readLock().lock()
         try {
-            if (!indexLoaded) {
-                synchronized(indexLoadLock) {
-                    if (!indexLoaded) {
-                        removedBeforeIndexLoad.add(cacheKey)
-                        untrackMemoryEntryUnlocked(cacheKey)
-                        return
-                    }
+            synchronized(indexLoadLock) {
+                if (!indexLoaded) {
+                    removedBeforeIndexLoad.add(cacheKey)
                 }
+                untrackMemoryEntryUnlocked(cacheKey)
             }
-            untrackMemoryEntryUnlocked(cacheKey)
         } finally {
             indexRwLock.readLock().unlock()
+        }
+    }
+
+    private fun markPendingDelete(cacheKey: String): Long {
+        indexRwLock.readLock().lock()
+        try {
+            synchronized(indexLoadLock) {
+                val token = ++deleteTokenSeq
+                pendingDeletedKeys[cacheKey] = token
+                if (!indexLoaded) {
+                    removedBeforeIndexLoad.add(cacheKey)
+                }
+                untrackMemoryEntryUnlocked(cacheKey)
+                return token
+            }
+        } finally {
+            indexRwLock.readLock().unlock()
+        }
+    }
+
+    private fun clearPendingDelete(cacheKey: String, token: Long) {
+        synchronized(indexLoadLock) {
+            if (pendingDeletedKeys.remove(cacheKey, token) && !indexLoaded) {
+                removedBeforeIndexLoad.add(cacheKey)
+            }
+        }
+    }
+
+    private fun isPendingDeleted(cacheKey: String): Boolean = pendingDeletedKeys.containsKey(cacheKey)
+
+    private fun peekLiveMemoryEntry(cacheKey: String): MediaCacheEntry? {
+        if (cacheKey.isBlank() || pendingDeletedKeys.containsKey(cacheKey)) return null
+        return memoryIndex[cacheKey]
+    }
+
+    private fun hasOtherLiveEntryMatchingFileSize(
+        localPath: String,
+        actualSizeBytes: Long,
+        excludeCacheKey: String,
+    ): Boolean {
+        if (localPath.isBlank()) return false
+        if (localPath in inFlightTargetPaths) return true
+        val loaded: Boolean
+        val matchedInMem: Boolean
+        indexRwLock.readLock().lock()
+        try {
+            synchronized(indexLoadLock) {
+                loaded = indexLoaded
+                matchedInMem = (localPathRefCounts[localPath] ?: 0) > 0 && memoryIndex.values.any { entry ->
+                    entry.cacheKey != excludeCacheKey &&
+                        !pendingDeletedKeys.containsKey(entry.cacheKey) &&
+                        entry.localPath == localPath &&
+                        (entry.sizeBytes <= 0L || entry.sizeBytes == actualSizeBytes)
+                }
+            }
+        } finally {
+            indexRwLock.readLock().unlock()
+        }
+        if (matchedInMem) return true
+        if (!loaded) {
+            val dbEntries = store.listMediaEntriesByLocalPath(localPath)
+            return dbEntries.any { entry ->
+                entry.cacheKey != excludeCacheKey &&
+                    !isPendingDeleted(entry.cacheKey) &&
+                    (entry.sizeBytes <= 0L || entry.sizeBytes == actualSizeBytes)
+            }
+        }
+        return false
+    }
+
+    private fun verifyEntryFileOffMain(cacheKey: String, localPath: String, expectedSizeBytes: Long) {
+        val current = peekLiveMemoryEntry(cacheKey)
+        if (current == null || current.localPath != localPath || current.sizeBytes != expectedSizeBytes) {
+            return
+        }
+        val file = resolveLocalFile(localPath)
+        val actualSize = if (file.exists() && file.isFile) file.length() else -1L
+        if (actualSize > 0L && (expectedSizeBytes <= 0L || actualSize == expectedSizeBytes)) {
+            verifiedFilePaths[localPath] = VerifiedFileMeta(actualSize, System.currentTimeMillis())
+            return
+        }
+        val latest = peekLiveMemoryEntry(cacheKey)
+        if (latest == null || latest.localPath != localPath || latest.sizeBytes != expectedSizeBytes) {
+            return
+        }
+        val deleteToken = markPendingDelete(cacheKey)
+        notifyCacheKeyInvalidated(cacheKey)
+        val shouldDeleteDisk = actualSize > 0L && !hasOtherLiveEntryMatchingFileSize(
+            localPath = localPath,
+            actualSizeBytes = actualSize,
+            excludeCacheKey = cacheKey,
+        )
+        if (actualSize <= 0L || shouldDeleteDisk) {
+            verifiedFilePaths.remove(localPath)
+            if (shouldDeleteDisk) {
+                runCatching { file.delete() }
+            }
+        } else {
+            verifiedFilePaths[localPath] = VerifiedFileMeta(actualSize, System.currentTimeMillis())
+        }
+        enqueueDbWrite {
+            try {
+                store.deleteMediaEntries(listOf(cacheKey))
+            } finally {
+                clearPendingDelete(cacheKey, deleteToken)
+            }
         }
     }
 
     fun resolveLocalFile(localPath: String): File = File(mediaRootDir, localPath)
 
     fun getCachedFile(cacheKey: String, touchAccess: Boolean = true): File? {
+        if (cacheKey.isBlank()) return null
         val onMain = isOnMainThread()
-        val entry = memoryIndex[cacheKey] ?: if (!indexLoaded && !onMain) {
-            store.getMediaEntry(cacheKey)?.also { trackMemoryEntry(it) }
+        val entry = peekLiveMemoryEntry(cacheKey) ?: if (!indexLoaded && !onMain && !isPendingDeleted(cacheKey)) {
+            store.getMediaEntry(cacheKey)?.let(::trackLoadedDbEntryIfLive)
         } else {
             null
         } ?: return null
         val file = resolveLocalFile(entry.localPath)
         val now = System.currentTimeMillis()
-        val lastVerified = verifiedFilePaths[entry.localPath]
-        val verifiedFresh = lastVerified != null && now - lastVerified < FILE_VERIFY_TTL_MS
-        if (!verifiedFresh) {
-            if (onMain && entry.sizeBytes > 0L) {
+        val cachedMeta = verifiedFilePaths[entry.localPath]
+        val verifiedFresh = cachedMeta != null && now - cachedMeta.verifiedAtMs < FILE_VERIFY_TTL_MS
+        val cachedSizeMismatch = verifiedFresh && entry.sizeBytes > 0L && cachedMeta!!.sizeBytes != entry.sizeBytes
+        if (!verifiedFresh || cachedSizeMismatch) {
+            if (onMain && entry.sizeBytes > 0L && !cachedSizeMismatch) {
                 // Avoid blocking the UI thread with synchronous stat() syscalls; verify lazily off-thread
                 bgScope.launch {
-                    val existsOk = file.exists() && file.isFile && file.length() > 0L
-                    if (existsOk) {
-                        verifiedFilePaths[entry.localPath] = System.currentTimeMillis()
-                    } else {
-                        verifiedFilePaths.remove(entry.localPath)
-                        untrackMemoryEntry(cacheKey)
+                    verifyEntryFileOffMain(cacheKey, entry.localPath, entry.sizeBytes)
+                }
+            } else if (onMain && cachedSizeMismatch) {
+                val deleteToken = markPendingDelete(cacheKey)
+                notifyCacheKeyInvalidated(cacheKey)
+                enqueueDbWrite {
+                    try {
+                        val actualSize = if (file.exists() && file.isFile) file.length() else -1L
                         store.deleteMediaEntries(listOf(cacheKey))
+                        if (actualSize > 0L && !hasOtherLiveEntryMatchingFileSize(entry.localPath, actualSize, cacheKey)) {
+                            verifiedFilePaths.remove(entry.localPath)
+                            runCatching { file.delete() }
+                        } else if (actualSize <= 0L) {
+                            verifiedFilePaths.remove(entry.localPath)
+                        }
+                    } finally {
+                        clearPendingDelete(cacheKey, deleteToken)
                     }
                 }
+                return null
             } else {
-                if (!file.exists() || !file.isFile || file.length() <= 0L) {
+                val actualSize = if (file.exists() && file.isFile) file.length() else -1L
+                if (actualSize <= 0L) {
                     verifiedFilePaths.remove(entry.localPath)
-                    untrackMemoryEntry(cacheKey)
-                    bgScope.launch { store.deleteMediaEntries(listOf(cacheKey)) }
+                    val deleteToken = markPendingDelete(cacheKey)
+                    notifyCacheKeyInvalidated(cacheKey)
+                    enqueueDbWrite {
+                        try {
+                            store.deleteMediaEntries(listOf(cacheKey))
+                        } finally {
+                            clearPendingDelete(cacheKey, deleteToken)
+                        }
+                    }
                     return null
                 }
-                verifiedFilePaths[entry.localPath] = now
+                if (entry.sizeBytes > 0L && actualSize != entry.sizeBytes) {
+                    val deleteToken = markPendingDelete(cacheKey)
+                    notifyCacheKeyInvalidated(cacheKey)
+                    val shouldDeleteDiskFile = !hasOtherLiveEntryMatchingFileSize(
+                        localPath = entry.localPath,
+                        actualSizeBytes = actualSize,
+                        excludeCacheKey = cacheKey,
+                    )
+                    if (shouldDeleteDiskFile) {
+                        verifiedFilePaths.remove(entry.localPath)
+                        runCatching { file.delete() }
+                    } else {
+                        verifiedFilePaths[entry.localPath] = VerifiedFileMeta(actualSize, now)
+                    }
+                    enqueueDbWrite {
+                        try {
+                            store.deleteMediaEntries(listOf(cacheKey))
+                        } finally {
+                            clearPendingDelete(cacheKey, deleteToken)
+                        }
+                    }
+                    return null
+                }
+                verifiedFilePaths[entry.localPath] = VerifiedFileMeta(actualSize, now)
             }
         }
         if (touchAccess && now - entry.lastAccessedAt > TOUCH_THROTTLE_MS) {
@@ -780,9 +1126,9 @@ class MediaCacheManager(
     fun getCachedFileByUrl(url: String, touchAccess: Boolean = true): File? {
         if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
         val onMain = isOnMainThread()
-        val memHit = urlToCacheKey[url]?.let { memoryIndex[it] }
+        val memHit = urlToCacheKey[url]?.let(::peekLiveMemoryEntry)
         val entry = memHit ?: if (!indexLoaded && !onMain) {
-            store.getMediaEntryByUrl(url)?.also { trackMemoryEntry(it) }
+            store.getMediaEntryByUrl(url)?.let(::trackLoadedDbEntryIfLive)
         } else {
             null
         } ?: return null
@@ -792,16 +1138,18 @@ class MediaCacheManager(
     private fun isDerivedPreviewCacheKey(cacheKey: String): Boolean =
         cacheKey.endsWith(":thumb720") || cacheKey.endsWith(":vposter")
 
-    private fun getCachedOriginalFileByUrl(url: String, touchAccess: Boolean = false): File? {
+    internal fun getCachedOriginalFileByUrl(url: String, touchAccess: Boolean = false): File? {
         if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
         val onMain = isOnMainThread()
-        val memHit = urlToCacheKey[url]?.let { memoryIndex[it] }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+        val memHit = urlToCacheKey[url]?.let(::peekLiveMemoryEntry)?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
             ?: stableIdentityForUrl(url).takeIf { it.isNotEmpty() }
                 ?.let { originalIdentityToCacheKey[it] }
-                ?.let { memoryIndex[it] }
+                ?.let(::peekLiveMemoryEntry)
                 ?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
         val entry = memHit ?: if (!indexLoaded && !onMain) {
-            store.getMediaEntryByUrl(url)?.also { trackMemoryEntry(it) }?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+            store.getNonDerivedMediaEntryByUrl(url)
+                ?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
+                ?.let(::trackLoadedDbEntryIfLive)
         } else {
             null
         } ?: return null
@@ -814,7 +1162,7 @@ class MediaCacheManager(
         val orig = QqImageUrlPolicy.toOriginalUrl(url)
         val candidates = if (orig != url) listOf(orig, url) else listOf(url)
         for (candidate in candidates) {
-            val hit = urlToCacheKey[candidate]?.let { memoryIndex[it] }
+            val hit = urlToCacheKey[candidate]?.let(::peekLiveMemoryEntry)
                 ?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
                 ?.takeIf { isHashIndexedImageCategory(it.category) }
             if (hit != null && getCachedFile(hit.cacheKey, touchAccess = false) != null) {
@@ -823,7 +1171,7 @@ class MediaCacheManager(
         }
         val identity = stableIdentityForUrl(url)
         if (identity.isNotEmpty()) {
-            val idHit = originalIdentityToCacheKey[identity]?.let { memoryIndex[it] }
+            val idHit = originalIdentityToCacheKey[identity]?.let(::peekLiveMemoryEntry)
                 ?.takeUnless { isDerivedPreviewCacheKey(it.cacheKey) }
                 ?.takeIf { isHashIndexedImageCategory(it.category) }
             if (idHit != null && getCachedFile(idHit.cacheKey, touchAccess = false) != null) {
@@ -838,7 +1186,7 @@ class MediaCacheManager(
         ensureIndexLoaded()
         val thumb = QqImageUrlPolicy.toThumbnailUrl(url)
         if (thumb != url) {
-            val hit = urlToCacheKey[thumb]?.let { memoryIndex[it] }
+            val hit = urlToCacheKey[thumb]?.let(::peekLiveMemoryEntry)
                 ?.takeIf { isHashIndexedImageCategory(it.category) }
             if (hit != null && getCachedFile(hit.cacheKey, touchAccess = false) != null) {
                 return hit
@@ -846,7 +1194,7 @@ class MediaCacheManager(
         }
         val identity = stableIdentityForUrl(url)
         if (identity.isNotEmpty()) {
-            val idHit = thumbnailIdentityToCacheKey[identity]?.let { memoryIndex[it] }
+            val idHit = thumbnailIdentityToCacheKey[identity]?.let(::peekLiveMemoryEntry)
                 ?.takeIf { isHashIndexedImageCategory(it.category) }
             if (idHit != null && getCachedFile(idHit.cacheKey, touchAccess = false) != null) {
                 return idHit
@@ -893,40 +1241,37 @@ class MediaCacheManager(
 
     fun peekHasCachedOriginal(cacheKey: String?, url: String): Boolean {
         cacheKey?.takeIf { it.isNotBlank() && !isDerivedPreviewCacheKey(it) }?.let { key ->
-            val entry = memoryIndex[key]
+            val entry = peekLiveMemoryEntry(key)
             if (entry != null && entry.sizeBytes > 0L) return true
         }
         val targetUrl = QqImageUrlPolicy.toOriginalUrl(url).ifBlank { url }
         if (targetUrl.isBlank() || isInlineDataUri(targetUrl) || targetUrl.length > MAX_SOURCE_URL_LENGTH) {
             return false
         }
-        val entry = urlToCacheKey[targetUrl]?.let { memoryIndex[it] }
+        val entry = urlToCacheKey[targetUrl]?.let(::peekLiveMemoryEntry)
             ?: stableIdentityForUrl(targetUrl).takeIf { it.isNotEmpty() }
                 ?.let { originalIdentityToCacheKey[it] }
-                ?.let { memoryIndex[it] }
+                ?.let(::peekLiveMemoryEntry)
             ?: return false
         return !isDerivedPreviewCacheKey(entry.cacheKey) && entry.sizeBytes > 0L
     }
 
     fun peekCachedEntryByUrl(url: String): MediaCacheEntry? {
         if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
-        urlToCacheKey[url]?.let { memoryIndex[it] }?.let { return it }
+        urlToCacheKey[url]?.let(::peekLiveMemoryEntry)?.let { return it }
         val orig = QqImageUrlPolicy.toOriginalUrl(url)
         if (orig != url) {
-            urlToCacheKey[orig]?.let { memoryIndex[it] }?.let { return it }
+            urlToCacheKey[orig]?.let(::peekLiveMemoryEntry)?.let { return it }
         }
         val identity = stableIdentityForUrl(url)
         if (identity.isNotEmpty()) {
-            originalIdentityToCacheKey[identity]?.let { memoryIndex[it] }?.let { return it }
-            thumbnailIdentityToCacheKey[identity]?.let { memoryIndex[it] }?.let { return it }
+            originalIdentityToCacheKey[identity]?.let(::peekLiveMemoryEntry)?.let { return it }
+            thumbnailIdentityToCacheKey[identity]?.let(::peekLiveMemoryEntry)?.let { return it }
         }
         return null
     }
 
-    fun peekCachedEntry(cacheKey: String): MediaCacheEntry? {
-        if (cacheKey.isBlank()) return null
-        return memoryIndex[cacheKey]
-    }
+    fun peekCachedEntry(cacheKey: String): MediaCacheEntry? = peekLiveMemoryEntry(cacheKey)
 
     fun peekProbeInfo(url: String): RemoteImageProbeInfo? {
         val identity = stableIdentityForUrl(url)
@@ -974,7 +1319,7 @@ class MediaCacheManager(
             prev.contentLengthBytes != info.contentLengthBytes ||
             prev.exceedsAutoDownloadGifLimit != info.exceedsAutoDownloadGifLimit
         ) {
-            bgScope.launch { store.upsertMediaProbe(info) }
+            enqueueDbWrite { store.upsertMediaProbe(info) }
             probeUpdatedBus.tryEmit(identity)
         }
         return info
@@ -983,30 +1328,30 @@ class MediaCacheManager(
     fun getCachedEntryByUrl(url: String): MediaCacheEntry? {
         if (url.isBlank() || isInlineDataUri(url) || url.length > MAX_SOURCE_URL_LENGTH) return null
         ensureIndexLoaded()
-        val direct = urlToCacheKey[url]?.let { memoryIndex[it] }
+        val direct = urlToCacheKey[url]?.let(::peekLiveMemoryEntry)
         if (direct != null) return direct
         val orig = QqImageUrlPolicy.toOriginalUrl(url)
         if (orig != url) {
-            urlToCacheKey[orig]?.let { memoryIndex[it] }?.let { return it }
+            urlToCacheKey[orig]?.let(::peekLiveMemoryEntry)?.let { return it }
         }
         val identity = stableIdentityForUrl(url)
         if (identity.isNotEmpty()) {
-            originalIdentityToCacheKey[identity]?.let { memoryIndex[it] }?.let { return it }
-            thumbnailIdentityToCacheKey[identity]?.let { memoryIndex[it] }?.let { return it }
+            originalIdentityToCacheKey[identity]?.let(::peekLiveMemoryEntry)?.let { return it }
+            thumbnailIdentityToCacheKey[identity]?.let(::peekLiveMemoryEntry)?.let { return it }
         }
         return if (!indexLoaded) {
-            store.getMediaEntryByUrl(url)?.also(::trackMemoryEntry)
-                ?: orig.takeIf { it != url }?.let { store.getMediaEntryByUrl(it)?.also(::trackMemoryEntry) }
+            store.getMediaEntryByUrl(url)?.let(::trackLoadedDbEntryIfLive)
+                ?: orig.takeIf { it != url }?.let { store.getMediaEntryByUrl(it)?.let(::trackLoadedDbEntryIfLive) }
         } else {
             null
         }
     }
 
     fun getCachedEntry(cacheKey: String): MediaCacheEntry? {
-        if (cacheKey.isBlank()) return null
+        if (cacheKey.isBlank() || isPendingDeleted(cacheKey)) return null
         ensureIndexLoaded()
-        return memoryIndex[cacheKey] ?: if (!indexLoaded) {
-            store.getMediaEntry(cacheKey)?.also(::trackMemoryEntry)
+        return peekLiveMemoryEntry(cacheKey) ?: if (!indexLoaded) {
+            store.getMediaEntry(cacheKey)?.let(::trackLoadedDbEntryIfLive)
         } else {
             null
         }
@@ -1016,7 +1361,7 @@ class MediaCacheManager(
         if (roomId == 0L || messageId.isBlank()) return emptyList()
         val result = ArrayList<MediaCacheEntry>(2)
         messageToCacheKeys.forEachExact(roomId, messageId) { k ->
-            memoryIndex[k]?.let(result::add)
+            peekLiveMemoryEntry(k)?.let(result::add)
         }
         return result
     }
@@ -1025,7 +1370,7 @@ class MediaCacheManager(
         if (roomId == 0L || messageId.isBlank()) return emptyList()
         val fallback = ArrayList<MediaCacheEntry>(2)
         messageToCacheKeys.forEachDuplicateMessage(roomId, messageId) { k ->
-            memoryIndex[k]?.let(fallback::add)
+            peekLiveMemoryEntry(k)?.let(fallback::add)
         }
         return fallback
     }
@@ -1037,16 +1382,16 @@ class MediaCacheManager(
         resolvedUrl: String = file.url,
     ): MediaCacheEntry? {
         val primaryKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
-        memoryIndex[primaryKey]?.takeIf { it.sizeBytes > 0L }?.let { return it }
+        peekLiveMemoryEntry(primaryKey)?.takeIf { it.sizeBytes > 0L }?.let { return it }
         val cleanResolved = resolvedUrl.trim()
         if (cleanResolved.isNotBlank() && cleanResolved != file.url) {
             val resolvedKey = MediaCacheKey.forMessageFile(roomId, messageId, file.copy(url = cleanResolved))
-            memoryIndex[resolvedKey]?.takeIf { it.sizeBytes > 0L }?.let { return it }
+            peekLiveMemoryEntry(resolvedKey)?.takeIf { it.sizeBytes > 0L }?.let { return it }
         }
         if (cleanResolved.startsWith("http://", ignoreCase = true) ||
             cleanResolved.startsWith("https://", ignoreCase = true)
         ) {
-            urlToCacheKey[cleanResolved]?.let { memoryIndex[it] }
+            urlToCacheKey[cleanResolved]?.let(::peekLiveMemoryEntry)
                 ?.takeIf { !isDerivedPreviewCacheKey(it.cacheKey) && it.sizeBytes > 0L }
                 ?.let { return it }
         }
@@ -1153,11 +1498,11 @@ class MediaCacheManager(
     ): MediaCacheEntry? {
         val videoKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
         val posterKey = MediaCacheKey.videoPosterKeyFor(videoKey)
-        memoryIndex[posterKey]?.takeIf { it.sizeBytes > 0L }?.let { return it }
+        peekLiveMemoryEntry(posterKey)?.takeIf { it.sizeBytes > 0L }?.let { return it }
         if (roomId == 0L || messageId.isBlank() || !file.isVideo) return null
         fun findPoster(entries: List<MediaCacheEntry>): MediaCacheEntry? =
             MediaCacheKey.selectMatchingMessageMediaEntry(entries, roomId, messageId, file)
-                ?.let { matchedVideo -> memoryIndex[MediaCacheKey.videoPosterKeyFor(matchedVideo.cacheKey)] }
+                ?.let { matchedVideo -> peekLiveMemoryEntry(MediaCacheKey.videoPosterKeyFor(matchedVideo.cacheKey)) }
                 ?.takeIf { it.sizeBytes > 0L }
                 ?: MediaCacheKey.selectMatchingMessageVideoPosterEntry(entries, roomId, messageId, file)
 
@@ -1178,7 +1523,7 @@ class MediaCacheManager(
         if (!isOnMainThread()) ensureIndexLoaded()
         fun findPoster(entries: List<MediaCacheEntry>): MediaCacheEntry? =
             MediaCacheKey.selectMatchingMessageMediaEntry(entries, roomId, messageId, file)
-                ?.let { matchedVideo -> memoryIndex[MediaCacheKey.videoPosterKeyFor(matchedVideo.cacheKey)] }
+                ?.let { matchedVideo -> peekLiveMemoryEntry(MediaCacheKey.videoPosterKeyFor(matchedVideo.cacheKey)) }
                 ?: MediaCacheKey.selectMatchingMessageVideoPosterEntry(entries, roomId, messageId, file)
 
         val matchedPoster = findPoster(exactMessageEntriesFor(roomId, messageId))
@@ -1197,7 +1542,197 @@ class MediaCacheManager(
         return cached
     }
 
-    fun isCached(cacheKey: String): Boolean = memoryIndex.containsKey(cacheKey)
+    fun isCached(cacheKey: String): Boolean = peekLiveMemoryEntry(cacheKey) != null
+
+    private fun appendCollisionSuffix(baseFileName: String, suffix: String): String {
+        val dotIdx = baseFileName.lastIndexOf('.')
+        val stem = if (dotIdx > 0) baseFileName.substring(0, dotIdx) else baseFileName
+        val extPart = if (dotIdx > 0) baseFileName.substring(dotIdx) else ""
+        // Preserve MediaCacheKey.matchesOwnedLocalFileName invariants:
+        // "<hash8>_<stem>.<ext>" -> "<hash8>_<stem>_<suffix>.<ext>"
+        // "<hash20>.<ext>"       -> "<hash20>.<suffix>.<ext>"
+        val sep = if (stem.contains('_')) "_" else "."
+        return "$stem$sep$suffix$extPart"
+    }
+
+    private fun isLocalPathReferencedByOther(
+        localPath: String,
+        excludeCacheKey: String,
+        secondExcludeKey: String? = null,
+        allowStoreLookup: Boolean = true,
+    ): Boolean {
+        if (localPath.isBlank()) return false
+        val loaded: Boolean
+        val referencedInMem: Boolean
+        indexRwLock.readLock().lock()
+        try {
+            synchronized(indexLoadLock) {
+                loaded = indexLoaded
+                val refCount = localPathRefCounts[localPath] ?: 0
+                if (refCount <= 0) {
+                    referencedInMem = false
+                } else {
+                    var selfCount = 0
+                    if (memoryIndex[excludeCacheKey]?.localPath == localPath) selfCount++
+                    if (secondExcludeKey != null &&
+                        secondExcludeKey != excludeCacheKey &&
+                        memoryIndex[secondExcludeKey]?.localPath == localPath
+                    ) {
+                        selfCount++
+                    }
+                    referencedInMem = refCount > selfCount
+                }
+            }
+        } finally {
+            indexRwLock.readLock().unlock()
+        }
+        if (referencedInMem) return true
+        if (!loaded && allowStoreLookup) {
+            if (secondExcludeKey == null || secondExcludeKey == excludeCacheKey) {
+                return store.hasOtherMediaEntryForLocalPath(localPath, excludeCacheKey)
+            }
+            return store.listMediaEntriesByLocalPath(localPath).any { entry ->
+                entry.cacheKey != excludeCacheKey &&
+                    entry.cacheKey != secondExcludeKey &&
+                    !isPendingDeleted(entry.cacheKey)
+            }
+        }
+        return false
+    }
+
+    private fun isLocalPathReferencedByAny(
+        localPath: String,
+        allowStoreLookup: Boolean = true,
+    ): Boolean {
+        if (localPath.isBlank()) return false
+        if (localPath in inFlightTargetPaths) return true
+        val loaded: Boolean
+        val referencedInMem: Boolean
+        indexRwLock.readLock().lock()
+        try {
+            synchronized(indexLoadLock) {
+                loaded = indexLoaded
+                referencedInMem = (localPathRefCounts[localPath] ?: 0) > 0
+            }
+        } finally {
+            indexRwLock.readLock().unlock()
+        }
+        if (referencedInMem) return true
+        if (!loaded && allowStoreLookup) {
+            return store.listMediaEntriesByLocalPath(localPath).any { !isPendingDeleted(it.cacheKey) }
+        }
+        return false
+    }
+
+    private fun allocateCollisionSafeTarget(
+        cacheKey: String,
+        dirName: String,
+        baseFileName: String,
+        catDir: File,
+        allowStoreLookup: Boolean,
+        additionalForbiddenPath: String? = null,
+    ): AllocatedTarget = synchronized(targetPathAllocLock) {
+        fun isPathTaken(relPath: String, file: File): Boolean {
+            if (additionalForbiddenPath != null && relPath == additionalForbiddenPath) return true
+            if (relPath in inFlightTargetPaths) return true
+            if (isLocalPathReferencedByOther(
+                    localPath = relPath,
+                    excludeCacheKey = cacheKey,
+                    allowStoreLookup = allowStoreLookup,
+                )
+            ) {
+                return true
+            }
+            if (!indexLoaded && !allowStoreLookup && file.exists()) {
+                val selfOwns = peekLiveMemoryEntry(cacheKey)?.localPath == relPath
+                if (!selfOwns) return true
+            }
+            return false
+        }
+
+        val initialRel = "$dirName/$baseFileName"
+        val initialFile = File(catDir, baseFileName)
+        if (!isPathTaken(initialRel, initialFile)) {
+            inFlightTargetPaths.add(initialRel)
+            return@synchronized AllocatedTarget(baseFileName, initialRel, initialFile)
+        }
+
+        repeat(32) {
+            val suffix = UUID.randomUUID().toString().replace("-", "").take(8)
+            val candidateName = appendCollisionSuffix(baseFileName, suffix)
+            val candidateRel = "$dirName/$candidateName"
+            val candidateFile = File(catDir, candidateName)
+            if (!candidateFile.exists() && !isPathTaken(candidateRel, candidateFile)) {
+                inFlightTargetPaths.add(candidateRel)
+                return@synchronized AllocatedTarget(candidateName, candidateRel, candidateFile)
+            }
+        }
+        val fallbackSuffix = UUID.randomUUID().toString().replace("-", "")
+        val fallbackName = appendCollisionSuffix(baseFileName, fallbackSuffix)
+        val fallbackRel = "$dirName/$fallbackName"
+        inFlightTargetPaths.add(fallbackRel)
+        AllocatedTarget(fallbackName, fallbackRel, File(catDir, fallbackName))
+    }
+
+    private fun copyFileAtomically(srcFile: File, targetFile: File, catDir: File) {
+        val tmpFile = File.createTempFile("${targetFile.name}.", ".tmp", catDir)
+        try {
+            srcFile.inputStream().use { input ->
+                BufferedOutputStream(FileOutputStream(tmpFile), 64 * 1024).use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (n > 0) output.write(buf, 0, n)
+                    }
+                    output.flush()
+                }
+            }
+            if (!tmpFile.renameTo(targetFile)) {
+                tmpFile.copyTo(targetFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (t: Throwable) {
+            tmpFile.delete()
+            throw t
+        }
+    }
+
+    private fun cleanupReplacedLocalPathIfUnreferenced(
+        previousEntry: MediaCacheEntry?,
+        newRelPath: String,
+        allowStoreLookup: Boolean = !isOnMainThread(),
+    ) {
+        val oldPath = previousEntry?.localPath ?: return
+        if (oldPath.isBlank() || oldPath == newRelPath) return
+        if (!allowStoreLookup && isOnMainThread()) {
+            enqueueDbWrite {
+                if (!isLocalPathReferencedByAny(oldPath, allowStoreLookup = true)) {
+                    verifiedFilePaths.remove(oldPath)
+                    runCatching { resolveLocalFile(oldPath).delete() }
+                }
+            }
+            return
+        }
+        if (!isLocalPathReferencedByAny(oldPath, allowStoreLookup = allowStoreLookup)) {
+            verifiedFilePaths.remove(oldPath)
+            runCatching { resolveLocalFile(oldPath).delete() }
+        }
+    }
+
+    private fun invalidateDerivedThumbnailIfPresent(baseCacheKey: String) {
+        if (baseCacheKey.isBlank() || isDerivedPreviewCacheKey(baseCacheKey)) return
+        val thumbKey = MediaCacheKey.thumbnailKeyFor(baseCacheKey)
+        val hasThumbInMem = peekLiveMemoryEntry(thumbKey) != null
+        val hasThumbInStore = !hasThumbInMem &&
+            !indexLoaded &&
+            !isOnMainThread() &&
+            !isPendingDeleted(thumbKey) &&
+            store.getMediaEntry(thumbKey) != null
+        if (hasThumbInMem || hasThumbInStore) {
+            invalidateCacheEntry(thumbKey)
+        }
+    }
 
     private fun applyAliasEntry(
         existing: MediaCacheEntry,
@@ -1206,31 +1741,237 @@ class MediaCacheManager(
         roomId: Long,
         messageId: String,
         sourceUrl: String,
+        persistSynchronously: Boolean,
+        offloadedToWorker: Boolean = false,
     ): Boolean {
+        if (fromKey.isBlank() || toKey.isBlank()) return false
         val safeUrl = sanitizeSourceUrl(sourceUrl).ifBlank { sanitizeSourceUrl(existing.sourceUrl) }
-        val aliased = existing.copy(
-            cacheKey = toKey,
-            roomId = roomId,
-            messageId = messageId,
-            sourceUrl = safeUrl,
-            lastAccessedAt = System.currentTimeMillis(),
-        )
-        trackMemoryEntry(aliased)
-        MediaContentHashCache.alias(fromKey, existing.sourceUrl, toKey, safeUrl)
-        if (isHashIndexedImageCategory(existing.category) && !MediaContentHashCache.hasAnyMd5(toKey, safeUrl)) {
-            scheduleLazyContentHash(toKey, safeUrl, resolveLocalFile(aliased.localPath))
-        }
         val shouldMove = MediaCacheKey.isPendingCacheKey(fromKey) && fromKey != toKey
-        if (shouldMove) {
-            untrackMemoryEntry(fromKey)
-        }
-        bgScope.launch {
-            store.upsertMediaEntry(aliased)
-            if (shouldMove) {
-                store.deleteMediaEntries(listOf(fromKey))
+        val now = System.currentTimeMillis()
+        val onMain = !offloadedToWorker && isOnMainThread()
+
+        // Avoid blocking the Android Main thread with synchronous stat()/mkdirs()/renameTo()/copyFileAtomically().
+        // Dispatch the physical move + atomic index/DB swap onto the serialized dbWriteScope worker lane.
+        if (shouldMove && onMain) {
+            enqueueDbWrite {
+                if (isPendingDeleted(fromKey)) return@enqueueDbWrite
+                if (peekLiveMemoryEntry(toKey) != null) {
+                    invalidateCacheEntry(fromKey)
+                    return@enqueueDbWrite
+                }
+                val latest = peekLiveMemoryEntry(fromKey)
+                    ?: store.getMediaEntry(fromKey)?.let(::trackLoadedDbEntryIfLive)
+                    ?: return@enqueueDbWrite
+                applyAliasEntry(
+                    existing = latest,
+                    fromKey = fromKey,
+                    toKey = toKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    sourceUrl = sourceUrl,
+                    persistSynchronously = true,
+                    offloadedToWorker = true,
+                )
             }
+            return true
         }
-        return true
+
+        var finalLocalPath = existing.localPath
+        var finalSizeBytes = existing.sizeBytes
+        var oldLocalPathToMaybeDelete: String? = null
+        var reservedTargetPath: String? = null
+
+        try {
+            if (shouldMove) {
+                val srcFile = resolveLocalFile(existing.localPath)
+                val srcLen = if (srcFile.exists() && srcFile.isFile) srcFile.length() else -1L
+                if (srcLen <= 0L || (existing.sizeBytes > 0L && srcLen != existing.sizeBytes)) {
+                    val deleteToken = markPendingDelete(fromKey)
+                    notifyCacheKeyInvalidated(fromKey)
+                    if (srcLen <= 0L) {
+                        verifiedFilePaths.remove(existing.localPath)
+                    }
+                    val cleanupBlock = {
+                        try {
+                            store.deleteMediaEntries(listOf(fromKey))
+                        } finally {
+                            clearPendingDelete(fromKey, deleteToken)
+                        }
+                    }
+                    if (persistSynchronously && !onMain) {
+                        drainPendingDbWrites()
+                        cleanupBlock()
+                    } else {
+                        enqueueDbWrite(cleanupBlock)
+                    }
+                    return false
+                }
+                finalSizeBytes = srcLen
+
+                val dirName = existing.localPath
+                    .substringBeforeLast('/', missingDelimiterValue = existing.category.dirName)
+                    .ifBlank { existing.category.dirName }
+                val catDir = File(mediaRootDir, dirName).apply { mkdirs() }
+                val existingDiskName = existing.localPath.substringAfterLast('/').substringAfterLast('\\')
+                val existingExt = existingDiskName
+                    .substringAfterLast('.', missingDelimiterValue = "")
+                    .filter { it.isLetterOrDigit() }
+                    .lowercase()
+                    .take(10)
+                val suggestedForTarget = existing.fileName.takeIf { it.isNotBlank() && it != existingDiskName }
+                var targetBaseName = MediaCacheKey.buildLocalFileName(
+                    cacheKey = toKey,
+                    suggestedName = suggestedForTarget,
+                    mimeType = existing.mimeType,
+                    url = safeUrl,
+                )
+                if (existingExt.isNotEmpty()) {
+                    targetBaseName = MediaCacheKey.replaceFileExtension(targetBaseName, existingExt)
+                }
+
+                if (persistSynchronously && !onMain) {
+                    drainPendingDbWrites()
+                }
+                val allocation = allocateCollisionSafeTarget(
+                    cacheKey = toKey,
+                    dirName = dirName,
+                    baseFileName = targetBaseName,
+                    catDir = catDir,
+                    allowStoreLookup = !onMain,
+                    additionalForbiddenPath = existing.localPath,
+                )
+                reservedTargetPath = allocation.relPath
+                val targetFile = allocation.targetFile
+
+                val oldPathSharedByOther = isLocalPathReferencedByOther(
+                    localPath = existing.localPath,
+                    excludeCacheKey = fromKey,
+                    secondExcludeKey = toKey,
+                    allowStoreLookup = !onMain,
+                )
+                val moveSucceeded = runCatching {
+                    if (!oldPathSharedByOther) {
+                        if (renameFileForMove(srcFile, targetFile)) {
+                            true
+                        } else {
+                            copyFileAtomically(srcFile, targetFile, catDir)
+                            oldLocalPathToMaybeDelete = existing.localPath
+                            true
+                        }
+                    } else {
+                        copyFileAtomically(srcFile, targetFile, catDir)
+                        true
+                    }
+                }.getOrDefault(false)
+
+                if (!moveSucceeded || !targetFile.exists() || targetFile.length() != srcLen) {
+                    runCatching { targetFile.delete() }
+                    val deleteToken = markPendingDelete(fromKey)
+                    notifyCacheKeyInvalidated(fromKey)
+                    val cleanupBlock = {
+                        try {
+                            store.deleteMediaEntries(listOf(fromKey))
+                            if (!isLocalPathReferencedByAny(existing.localPath, allowStoreLookup = true)) {
+                                verifiedFilePaths.remove(existing.localPath)
+                                runCatching { resolveLocalFile(existing.localPath).delete() }
+                            }
+                        } finally {
+                            clearPendingDelete(fromKey, deleteToken)
+                        }
+                    }
+                    if (persistSynchronously && !onMain) {
+                        drainPendingDbWrites()
+                        cleanupBlock()
+                    } else {
+                        enqueueDbWrite(cleanupBlock)
+                    }
+                    return false
+                }
+                finalLocalPath = allocation.relPath
+            }
+
+            val aliased = existing.copy(
+                cacheKey = toKey,
+                roomId = roomId,
+                messageId = messageId,
+                localPath = finalLocalPath,
+                sourceUrl = safeUrl,
+                sizeBytes = finalSizeBytes,
+                lastAccessedAt = now,
+            )
+
+            var deleteToken = 0L
+            val tracked: MediaCacheEntry
+            val previousToEntry: MediaCacheEntry?
+            indexRwLock.readLock().lock()
+            try {
+                synchronized(indexLoadLock) {
+                    if (!indexLoaded) {
+                        removedBeforeIndexLoad.remove(toKey)
+                    }
+                    pendingDeletedKeys.remove(toKey)
+                    val pair = trackMemoryEntryUnlockedWithPrevious(aliased)
+                    tracked = pair.first
+                    previousToEntry = pair.second
+                    if (shouldMove) {
+                        deleteToken = ++deleteTokenSeq
+                        pendingDeletedKeys[fromKey] = deleteToken
+                        if (!indexLoaded) {
+                            removedBeforeIndexLoad.add(fromKey)
+                        }
+                        untrackMemoryEntryUnlocked(fromKey)
+                    }
+                }
+            } finally {
+                indexRwLock.readLock().unlock()
+            }
+
+            if (shouldMove) {
+                verifiedFilePaths[finalLocalPath] = VerifiedFileMeta(finalSizeBytes, now)
+                if (existing.localPath != finalLocalPath) {
+                    verifiedFilePaths.remove(existing.localPath)
+                }
+            }
+            cleanupReplacedLocalPathIfUnreferenced(previousToEntry, finalLocalPath, allowStoreLookup = !onMain)
+            emitPostTrackNotifications(tracked)
+            if (!isDerivedPreviewCacheKey(toKey)) {
+                invalidateDerivedThumbnailIfPresent(toKey)
+            }
+
+            MediaContentHashCache.alias(fromKey, existing.sourceUrl, toKey, safeUrl)
+            if (isHashIndexedImageCategory(existing.category) && !MediaContentHashCache.hasAnyMd5(toKey, safeUrl)) {
+                scheduleLazyContentHash(toKey, safeUrl, resolveLocalFile(aliased.localPath))
+            }
+
+            val oldPathForCleanup = oldLocalPathToMaybeDelete
+            val persistBlock = {
+                try {
+                    store.upsertMediaEntry(aliased)
+                    if (shouldMove) {
+                        store.deleteMediaEntries(listOf(fromKey))
+                    }
+                    if (oldPathForCleanup != null && oldPathForCleanup != finalLocalPath) {
+                        if (!isLocalPathReferencedByAny(oldPathForCleanup, allowStoreLookup = true)) {
+                            verifiedFilePaths.remove(oldPathForCleanup)
+                            runCatching { resolveLocalFile(oldPathForCleanup).delete() }
+                        }
+                    }
+                } finally {
+                    if (shouldMove) {
+                        clearPendingDelete(fromKey, deleteToken)
+                    }
+                }
+            }
+            if (persistSynchronously && !onMain) {
+                drainPendingDbWrites()
+                persistBlock()
+            } else {
+                enqueueDbWrite(persistBlock)
+            }
+            return true
+        } finally {
+            reservedTargetPath?.let { inFlightTargetPaths.remove(it) }
+        }
     }
 
     fun aliasCachedEntryInMemory(
@@ -1240,8 +1981,16 @@ class MediaCacheManager(
         messageId: String,
         sourceUrl: String,
     ): Boolean {
-        val existing = memoryIndex[fromKey] ?: return false
-        return applyAliasEntry(existing, fromKey, toKey, roomId, messageId, sourceUrl)
+        val existing = peekLiveMemoryEntry(fromKey) ?: return false
+        return applyAliasEntry(
+            existing = existing,
+            fromKey = fromKey,
+            toKey = toKey,
+            roomId = roomId,
+            messageId = messageId,
+            sourceUrl = sourceUrl,
+            persistSynchronously = false,
+        )
     }
 
     fun aliasCachedEntry(
@@ -1251,12 +2000,60 @@ class MediaCacheManager(
         messageId: String,
         sourceUrl: String,
     ): Boolean {
-        memoryIndex[fromKey]?.let { existing ->
-            return applyAliasEntry(existing, fromKey, toKey, roomId, messageId, sourceUrl)
+        val onMain = isOnMainThread()
+        val persistSync = !onMain
+        peekLiveMemoryEntry(fromKey)?.let { existing ->
+            return applyAliasEntry(
+                existing = existing,
+                fromKey = fromKey,
+                toKey = toKey,
+                roomId = roomId,
+                messageId = messageId,
+                sourceUrl = sourceUrl,
+                persistSynchronously = persistSync,
+            )
+        }
+        if (isPendingDeleted(fromKey)) return false
+        if (onMain) {
+            if (MediaCacheKey.isPendingCacheKey(fromKey) && fromKey != toKey) {
+                enqueueDbWrite {
+                    if (isPendingDeleted(fromKey)) return@enqueueDbWrite
+                    if (peekLiveMemoryEntry(toKey) != null) {
+                        invalidateCacheEntry(fromKey)
+                        return@enqueueDbWrite
+                    }
+                    ensureIndexLoaded()
+                    val existing = peekLiveMemoryEntry(fromKey)
+                        ?: store.getMediaEntry(fromKey)?.let(::trackLoadedDbEntryIfLive)
+                        ?: return@enqueueDbWrite
+                    applyAliasEntry(
+                        existing = existing,
+                        fromKey = fromKey,
+                        toKey = toKey,
+                        roomId = roomId,
+                        messageId = messageId,
+                        sourceUrl = sourceUrl,
+                        persistSynchronously = true,
+                        offloadedToWorker = true,
+                    )
+                }
+                return true
+            }
+            return false
         }
         ensureIndexLoaded()
-        val existing = memoryIndex[fromKey] ?: store.getMediaEntry(fromKey)?.also { trackMemoryEntry(it) } ?: return false
-        return applyAliasEntry(existing, fromKey, toKey, roomId, messageId, sourceUrl)
+        val existing = peekLiveMemoryEntry(fromKey)
+            ?: store.getMediaEntry(fromKey)?.let(::trackLoadedDbEntryIfLive)
+            ?: return false
+        return applyAliasEntry(
+            existing = existing,
+            fromKey = fromKey,
+            toKey = toKey,
+            roomId = roomId,
+            messageId = messageId,
+            sourceUrl = sourceUrl,
+            persistSynchronously = persistSync,
+        )
     }
 
     fun materializeInlineDataUri(
@@ -1365,16 +2162,30 @@ class MediaCacheManager(
     }
 
     fun invalidateCacheEntry(cacheKey: String) {
-        ensureIndexLoaded()
-        val removed = memoryIndex[cacheKey] ?: store.getMediaEntry(cacheKey)
-        untrackMemoryEntry(cacheKey)
+        if (cacheKey.isBlank()) return
+        val cached = peekLiveMemoryEntry(cacheKey)
+        val deleteToken = markPendingDelete(cacheKey)
+        notifyCacheKeyInvalidated(cacheKey)
         activeProgress.remove(cacheKey)
         progressBus.tryEmit(cacheKey to null)
-        if (removed != null && !isLocalPathStillReferenced(removed.localPath)) {
-            verifiedFilePaths.remove(removed.localPath)
-            runCatching { resolveLocalFile(removed.localPath).delete() }
+        val performCleanup = {
+            try {
+                val removed = cached ?: store.getMediaEntry(cacheKey)
+                store.deleteMediaEntries(listOf(cacheKey))
+                if (removed != null && !isLocalPathStillReferenced(removed.localPath)) {
+                    verifiedFilePaths.remove(removed.localPath)
+                    runCatching { resolveLocalFile(removed.localPath).delete() }
+                }
+            } finally {
+                clearPendingDelete(cacheKey, deleteToken)
+            }
         }
-        bgScope.launch { store.deleteMediaEntries(listOf(cacheKey)) }
+        if (isOnMainThread()) {
+            enqueueDbWrite(performCleanup)
+        } else {
+            drainPendingDbWrites()
+            performCleanup()
+        }
     }
 
     private fun lookupFreshNtUrl(url: String, roomId: Long): String {
@@ -1860,7 +2671,7 @@ class MediaCacheManager(
 
             if (originalResult.isSuccess) {
                 // If another message's flight downloaded this identity, alias our cacheKey to share the same localPath.
-                if (allowCrossMessageDedup && memoryIndex[cacheKey] == null) {
+                if (allowCrossMessageDedup && peekLiveMemoryEntry(cacheKey) == null) {
                     val canonical = findCachedOriginalEntryByUrl(url)
                     if (canonical != null && canonical.cacheKey != cacheKey) {
                         aliasCachedEntry(
@@ -2117,7 +2928,7 @@ class MediaCacheManager(
             progressBus.tryEmit(thumbKey to null)
         }
 
-        if (allowCrossMessageDedup && thumbResult.isSuccess && memoryIndex[thumbKey] == null) {
+        if (allowCrossMessageDedup && thumbResult.isSuccess && peekLiveMemoryEntry(thumbKey) == null) {
             val canonical = findCachedThumbnailEntryByUrl(url)
             if (canonical != null && canonical.cacheKey != thumbKey) {
                 aliasCachedEntry(
@@ -2230,9 +3041,9 @@ class MediaCacheManager(
             val currentFile = existingFile?.takeIf { it.exists() } ?: targetFile.takeIf { it.exists() }
             if (currentFile != null && fileMatchesBytes(currentFile, bytes)) {
                 val now = System.currentTimeMillis()
-                val currentEntry = memoryIndex[cacheKey]
+                val currentEntry = peekLiveMemoryEntry(cacheKey)
                 if (currentEntry != null) {
-                    verifiedFilePaths[currentEntry.localPath] = now
+                    verifiedFilePaths[currentEntry.localPath] = VerifiedFileMeta(bytes.size.toLong(), now)
                     if (now - currentEntry.lastAccessedAt > TOUCH_THROTTLE_MS) {
                         if (memoryIndex.replace(cacheKey, currentEntry, currentEntry.copy(lastAccessedAt = now))) {
                             enqueueTouchUpdate(cacheKey, now)
@@ -2269,7 +3080,8 @@ class MediaCacheManager(
                 createdAt = now,
                 lastAccessedAt = now,
             )
-            verifiedFilePaths[relPath] = now
+            drainPendingDbWrites()
+            verifiedFilePaths[relPath] = VerifiedFileMeta(bytes.size.toLong(), now)
             store.upsertMediaEntry(entry)
             trackMemoryEntry(entry)
             return true
@@ -2406,8 +3218,8 @@ class MediaCacheManager(
                 mimeType = effectiveMime,
                 url = url,
             )
-            val targetFile = File(catDir, fileName)
             val tmpFile = File.createTempFile("$fileName.", ".tmp", catDir)
+            var reservedRelPath: String? = null
 
             try {
                 var downloadedBytes = 0L
@@ -2488,7 +3300,6 @@ class MediaCacheManager(
                 }
 
                 var finalFileName = fileName
-                var finalTargetFile = targetFile
                 var finalMime = effectiveMime
                 if (isImageCategory && headBuf != null) {
                     if (isLikelyInvalidImageBytes(headBuf, headLen)) {
@@ -2521,10 +3332,22 @@ class MediaCacheManager(
                         val corrected = MediaCacheKey.replaceFileExtension(fileName, canonicalExt)
                         if (corrected != fileName) {
                             finalFileName = corrected
-                            finalTargetFile = File(catDir, corrected)
                         }
                     }
                 }
+
+                drainPendingDbWrites()
+                val allocation = allocateCollisionSafeTarget(
+                    cacheKey = cacheKey,
+                    dirName = category.dirName,
+                    baseFileName = finalFileName,
+                    catDir = catDir,
+                    allowStoreLookup = true,
+                )
+                reservedRelPath = allocation.relPath
+                finalFileName = allocation.fileName
+                val finalTargetFile = allocation.targetFile
+                val relPath = allocation.relPath
 
                 if (!tmpFile.renameTo(finalTargetFile)) {
                     tmpFile.copyTo(finalTargetFile, overwrite = true)
@@ -2532,7 +3355,6 @@ class MediaCacheManager(
                 }
 
                 val now = System.currentTimeMillis()
-                val relPath = "${category.dirName}/$finalFileName"
                 val entry = MediaCacheEntry(
                     cacheKey = cacheKey,
                     roomId = roomId,
@@ -2546,15 +3368,21 @@ class MediaCacheManager(
                     createdAt = now,
                     lastAccessedAt = now,
                 )
-                verifiedFilePaths[relPath] = now
+                verifiedFilePaths[relPath] = VerifiedFileMeta(downloadedBytes, now)
                 store.upsertMediaEntry(entry)
-                trackMemoryEntry(entry)
+                val previousEntry = trackMemoryEntry(entry)
+                cleanupReplacedLocalPathIfUnreferenced(previousEntry, relPath, allowStoreLookup = true)
+                if (!isDerivedPreviewCacheKey(cacheKey)) {
+                    invalidateDerivedThumbnailIfPresent(cacheKey)
+                }
                 md5Digest?.let { recordCachedContentHash(cacheKey, url, Ed25519Auth.bytesToHex(it.digest())) }
                 listeners.forEach { it(1f) }
                 finalTargetFile
             } catch (t: Throwable) {
                 tmpFile.delete()
                 throw t
+            } finally {
+                reservedRelPath?.let { inFlightTargetPaths.remove(it) }
             }
         }
     }
@@ -2572,13 +3400,23 @@ class MediaCacheManager(
         if (bytes.isEmpty()) return null
         return runCatching {
             val catDir = File(mediaRootDir, category.dirName).apply { mkdirs() }
-            val fileName = MediaCacheKey.buildLocalFileName(
+            val baseFileName = MediaCacheKey.buildLocalFileName(
                 cacheKey = cacheKey,
                 suggestedName = suggestedName,
                 mimeType = mimeType,
                 url = sourceUrl,
             )
-            val targetFile = File(catDir, fileName)
+            drainPendingDbWrites()
+            val allocation = allocateCollisionSafeTarget(
+                cacheKey = cacheKey,
+                dirName = category.dirName,
+                baseFileName = baseFileName,
+                catDir = catDir,
+                allowStoreLookup = true,
+            )
+            val fileName = allocation.fileName
+            val relPath = allocation.relPath
+            val targetFile = allocation.targetFile
             val tmpFile = File.createTempFile("$fileName.", ".tmp", catDir)
             try {
                 FileOutputStream(tmpFile).use { output ->
@@ -2588,32 +3426,38 @@ class MediaCacheManager(
                     tmpFile.copyTo(targetFile, overwrite = true)
                     tmpFile.delete()
                 }
+                val now = System.currentTimeMillis()
+                val writtenSize = bytes.size.toLong()
+                val entry = MediaCacheEntry(
+                    cacheKey = cacheKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = category,
+                    localPath = relPath,
+                    fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
+                    mimeType = mimeType.ifBlank { "application/octet-stream" },
+                    sourceUrl = sanitizeSourceUrl(sourceUrl),
+                    sizeBytes = writtenSize,
+                    createdAt = now,
+                    lastAccessedAt = now,
+                )
+                verifiedFilePaths[relPath] = VerifiedFileMeta(writtenSize, now)
+                store.upsertMediaEntry(entry)
+                val previousEntry = trackMemoryEntry(entry)
+                cleanupReplacedLocalPathIfUnreferenced(previousEntry, relPath, allowStoreLookup = true)
+                if (!isDerivedPreviewCacheKey(cacheKey)) {
+                    invalidateDerivedThumbnailIfPresent(cacheKey)
+                }
+                if (isHashIndexedImageCategory(category)) {
+                    recordCachedContentHash(cacheKey, sourceUrl, MediaContentHashCache.computeBytesMd5Hex(bytes))
+                }
+                targetFile
             } catch (t: Throwable) {
                 tmpFile.delete()
                 throw t
+            } finally {
+                inFlightTargetPaths.remove(relPath)
             }
-            val now = System.currentTimeMillis()
-            val relPath = "${category.dirName}/$fileName"
-            val entry = MediaCacheEntry(
-                cacheKey = cacheKey,
-                roomId = roomId,
-                messageId = messageId,
-                category = category,
-                localPath = relPath,
-                fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
-                mimeType = mimeType.ifBlank { "application/octet-stream" },
-                sourceUrl = sanitizeSourceUrl(sourceUrl),
-                sizeBytes = bytes.size.toLong(),
-                createdAt = now,
-                lastAccessedAt = now,
-            )
-            verifiedFilePaths[relPath] = now
-            store.upsertMediaEntry(entry)
-            trackMemoryEntry(entry)
-            if (isHashIndexedImageCategory(category)) {
-                recordCachedContentHash(cacheKey, sourceUrl, MediaContentHashCache.computeBytesMd5Hex(bytes))
-            }
-            targetFile
         }.getOrNull()
     }
 
@@ -2630,13 +3474,23 @@ class MediaCacheManager(
         if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() <= 0L) return null
         return runCatching {
             val catDir = File(mediaRootDir, category.dirName).apply { mkdirs() }
-            val fileName = MediaCacheKey.buildLocalFileName(
+            val baseFileName = MediaCacheKey.buildLocalFileName(
                 cacheKey = cacheKey,
                 suggestedName = suggestedName,
                 mimeType = mimeType,
                 url = sourceUrl,
             )
-            val targetFile = File(catDir, fileName)
+            drainPendingDbWrites()
+            val allocation = allocateCollisionSafeTarget(
+                cacheKey = cacheKey,
+                dirName = category.dirName,
+                baseFileName = baseFileName,
+                catDir = catDir,
+                allowStoreLookup = true,
+            )
+            val fileName = allocation.fileName
+            val relPath = allocation.relPath
+            val targetFile = allocation.targetFile
             val tmpFile = File.createTempFile("$fileName.", ".tmp", catDir)
             val md5Digest = if (isHashIndexedImageCategory(category)) MessageDigest.getInstance("MD5") else null
             var copiedBytes = 0L
@@ -2660,35 +3514,42 @@ class MediaCacheManager(
                     tmpFile.copyTo(targetFile, overwrite = true)
                     tmpFile.delete()
                 }
+                val now = System.currentTimeMillis()
+                val entry = MediaCacheEntry(
+                    cacheKey = cacheKey,
+                    roomId = roomId,
+                    messageId = messageId,
+                    category = category,
+                    localPath = relPath,
+                    fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
+                    mimeType = mimeType.ifBlank { "application/octet-stream" },
+                    sourceUrl = sanitizeSourceUrl(sourceUrl),
+                    sizeBytes = copiedBytes,
+                    createdAt = now,
+                    lastAccessedAt = now,
+                )
+                verifiedFilePaths[relPath] = VerifiedFileMeta(copiedBytes, now)
+                store.upsertMediaEntry(entry)
+                val previousEntry = trackMemoryEntry(entry)
+                cleanupReplacedLocalPathIfUnreferenced(previousEntry, relPath, allowStoreLookup = true)
+                if (!isDerivedPreviewCacheKey(cacheKey)) {
+                    invalidateDerivedThumbnailIfPresent(cacheKey)
+                }
+                md5Digest?.let { recordCachedContentHash(cacheKey, sourceUrl, Ed25519Auth.bytesToHex(it.digest())) }
+                targetFile
             } catch (t: Throwable) {
                 tmpFile.delete()
                 throw t
+            } finally {
+                inFlightTargetPaths.remove(relPath)
             }
-            val now = System.currentTimeMillis()
-            val relPath = "${category.dirName}/$fileName"
-            val entry = MediaCacheEntry(
-                cacheKey = cacheKey,
-                roomId = roomId,
-                messageId = messageId,
-                category = category,
-                localPath = relPath,
-                fileName = suggestedName?.takeIf { it.isNotBlank() } ?: fileName,
-                mimeType = mimeType.ifBlank { "application/octet-stream" },
-                sourceUrl = sanitizeSourceUrl(sourceUrl),
-                sizeBytes = copiedBytes,
-                createdAt = now,
-                lastAccessedAt = now,
-            )
-            verifiedFilePaths[relPath] = now
-            store.upsertMediaEntry(entry)
-            trackMemoryEntry(entry)
-            md5Digest?.let { recordCachedContentHash(cacheKey, sourceUrl, Ed25519Auth.bytesToHex(it.digest())) }
-            targetFile
         }.getOrNull()
     }
 
-    fun getFileProviderUri(file: File): Uri =
-        FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", file)
+    fun getFileProviderUri(file: File): Uri {
+        val ctx = requireNotNull(appContext) { "Context unavailable" }
+        return FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+    }
 
     fun computeStorageUsage(rooms: List<Room>): StorageUsageSummary {
         ensureIndexLoaded()
@@ -2718,7 +3579,7 @@ class MediaCacheManager(
                 continue
             }
             if (size > 0L) {
-                verifiedFilePaths[entry.localPath] = nowMs
+                verifiedFilePaths[entry.localPath] = VerifiedFileMeta(size, nowMs)
             }
             if (countedPaths.add(entry.localPath)) {
                 categoryBytes[entry.category] = (categoryBytes[entry.category] ?: 0L) + size
@@ -2738,11 +3599,12 @@ class MediaCacheManager(
 
         if (staleKeys.isNotEmpty()) {
             staleKeys.forEach { untrackMemoryEntry(it) }
+            notifyCacheKeysInvalidated(staleKeys.toSet())
             store.deleteMediaEntries(staleKeys)
         }
 
-        val (coilBytes, coilFiles) = measureDirectory(File(appContext.cacheDir, "image_cache"))
-        val (cameraBytes, cameraFiles) = measureDirectory(File(appContext.cacheDir, "camera"))
+        val (coilBytes, coilFiles) = baseCacheDir?.let { measureDirectory(File(it, "image_cache")) } ?: (0L to 0)
+        val (cameraBytes, cameraFiles) = baseCacheDir?.let { measureDirectory(File(it, "camera")) } ?: (0L to 0)
         val otherExtraBytes = coilBytes + cameraBytes
         val otherExtraFiles = coilFiles + cameraFiles
         if (otherExtraBytes > 0L || otherExtraFiles > 0) {
@@ -2794,15 +3656,8 @@ class MediaCacheManager(
         )
     }
 
-    private fun isLocalPathStillReferenced(localPath: String): Boolean {
-        indexRwLock.readLock().lock()
-        try {
-            ensureIndexLoadedHoldingReadLock()
-            return (localPathRefCounts[localPath] ?: 0) > 0
-        } finally {
-            indexRwLock.readLock().unlock()
-        }
-    }
+    private fun isLocalPathStillReferenced(localPath: String): Boolean =
+        isLocalPathReferencedByAny(localPath, allowStoreLookup = true)
 
     private fun deleteUnreferencedLocalFiles(entries: List<MediaCacheEntry>) {
         if (entries.isEmpty()) return
@@ -2813,7 +3668,7 @@ class MediaCacheManager(
             val seen = HashSet<String>(entries.size)
             for (entry in entries) {
                 val path = entry.localPath
-                if ((localPathRefCounts[path] ?: 0) <= 0 && seen.add(path)) {
+                if ((localPathRefCounts[path] ?: 0) <= 0 && path !in inFlightTargetPaths && seen.add(path)) {
                     verifiedFilePaths.remove(path)
                     pathsToDelete.add(path)
                 }
@@ -2839,8 +3694,8 @@ class MediaCacheManager(
         val validEntries = ArrayList<MediaCacheEntry>(entries.size)
         for (entry in entries) {
             val size = diskFileSizes[entry.localPath]
-            if (size != null && size > 0L) {
-                verifiedFilePaths[entry.localPath] = nowMs
+            if (size != null && size > 0L && (entry.sizeBytes <= 0L || size == entry.sizeBytes)) {
+                verifiedFilePaths[entry.localPath] = VerifiedFileMeta(size, nowMs)
                 validEntries.add(entry)
             } else {
                 verifiedFilePaths.remove(entry.localPath)
@@ -2849,10 +3704,11 @@ class MediaCacheManager(
         }
         if (staleKeys.isNotEmpty()) {
             staleKeys.forEach { untrackMemoryEntry(it) }
+            notifyCacheKeysInvalidated(staleKeys.toSet())
             store.deleteMediaEntries(staleKeys)
         }
 
-        val (coilBytes, _) = measureDirectory(File(appContext.cacheDir, "image_cache"))
+        val (coilBytes, _) = baseCacheDir?.let { measureDirectory(File(it, "image_cache")) } ?: (0L to 0)
         val toEvict = CacheRetentionPolicy.selectEntriesToEvict(
             entries = validEntries,
             keepMedia = keepMedia,
@@ -2866,6 +3722,7 @@ class MediaCacheManager(
             for (entry in toEvict) {
                 untrackMemoryEntry(entry.cacheKey)
             }
+            notifyCacheKeysInvalidated(keys.toSet())
             deleteUnreferencedLocalFiles(toEvict)
             store.deleteMediaEntries(keys)
         }
@@ -2874,10 +3731,11 @@ class MediaCacheManager(
         if (maxBytes != null) {
             val remainingMediaBytes = validEntries.sumOf { it.sizeBytes } - toEvict.sumOf { it.sizeBytes }
             if (remainingMediaBytes + coilBytes > maxBytes) {
-                if ((appContext as? HikariaApplication)?.isImageLoaderCreated != false) {
-                    runCatching { appContext.imageLoader.diskCache?.clear() }
+                val ctx = appContext
+                if (ctx != null && (ctx as? HikariaApplication)?.isImageLoaderCreated != false) {
+                    runCatching { ctx.imageLoader.diskCache?.clear() }
                 } else {
-                    deleteDirectoryContents(File(appContext.cacheDir, "image_cache"))
+                    baseCacheDir?.let { deleteDirectoryContents(File(it, "image_cache")) }
                 }
             }
         }
@@ -2888,6 +3746,7 @@ class MediaCacheManager(
     @OptIn(ExperimentalCoilApi::class)
     fun clearCategories(categories: Set<MediaCacheCategory>) {
         if (categories.isEmpty()) return
+        drainPendingDbWrites()
         ensureIndexLoaded()
         val entries = store.listMediaEntriesByCategories(categories)
         for (entry in entries) {
@@ -2896,28 +3755,30 @@ class MediaCacheManager(
         deleteUnreferencedLocalFiles(entries)
         store.deleteMediaEntries(entries.map { it.cacheKey })
 
-        val coilLoaded = (appContext as? HikariaApplication)?.isImageLoaderCreated != false
+        val ctx = appContext
+        val coilLoaded = ctx != null && (ctx as? HikariaApplication)?.isImageLoaderCreated != false
         if (coilLoaded &&
             (MediaCacheCategory.PHOTOS in categories ||
                 MediaCacheCategory.STICKERS in categories ||
                 MediaCacheCategory.AVATARS in categories ||
                 MediaCacheCategory.OTHER in categories)
         ) {
-            runCatching { appContext.imageLoader.memoryCache?.clear() }
+            runCatching { ctx!!.imageLoader.memoryCache?.clear() }
         }
         if (MediaCacheCategory.OTHER in categories) {
             if (coilLoaded) {
-                runCatching { appContext.imageLoader.diskCache?.clear() }
+                runCatching { ctx!!.imageLoader.diskCache?.clear() }
             } else {
-                deleteDirectoryContents(File(appContext.cacheDir, "image_cache"))
+                baseCacheDir?.let { deleteDirectoryContents(File(it, "image_cache")) }
             }
-            deleteDirectoryContents(File(appContext.cacheDir, "camera"))
+            baseCacheDir?.let { deleteDirectoryContents(File(it, "camera")) }
             val otherDir = File(mediaRootDir, MediaCacheCategory.OTHER.dirName)
             deleteDirectoryContents(otherDir)
         }
     }
 
     fun clearRoomCache(roomId: Long, categories: Set<MediaCacheCategory>? = null) {
+        drainPendingDbWrites()
         ensureIndexLoaded()
         val entries = store.listMediaEntriesByRoom(roomId, categories)
         for (entry in entries) {
@@ -2925,13 +3786,15 @@ class MediaCacheManager(
         }
         deleteUnreferencedLocalFiles(entries)
         store.deleteMediaEntries(entries.map { it.cacheKey })
-        if ((appContext as? HikariaApplication)?.isImageLoaderCreated != false) {
-            runCatching { appContext.imageLoader.memoryCache?.clear() }
+        val ctx = appContext
+        if (ctx != null && (ctx as? HikariaApplication)?.isImageLoaderCreated != false) {
+            runCatching { ctx.imageLoader.memoryCache?.clear() }
         }
     }
 
     @OptIn(ExperimentalCoilApi::class)
     fun clearAllMediaCache() {
+        drainPendingDbWrites()
         indexRwLock.writeLock().lock()
         try {
             synchronized(indexLoadLock) {
@@ -2945,6 +3808,7 @@ class MediaCacheManager(
                 verifiedFilePaths.clear()
                 pendingTouchUpdates.clear()
                 removedBeforeIndexLoad.clear()
+                pendingDeletedKeys.clear()
                 store.clearAllMediaEntries()
                 indexLoaded = true
             }
@@ -2952,14 +3816,15 @@ class MediaCacheManager(
             indexRwLock.writeLock().unlock()
         }
         deleteDirectoryContents(mediaRootDir)
-        deleteDirectoryContents(File(appContext.cacheDir, "camera"))
-        if ((appContext as? HikariaApplication)?.isImageLoaderCreated != false) {
+        baseCacheDir?.let { deleteDirectoryContents(File(it, "camera")) }
+        val ctx = appContext
+        if (ctx != null && (ctx as? HikariaApplication)?.isImageLoaderCreated != false) {
             runCatching {
-                appContext.imageLoader.memoryCache?.clear()
-                appContext.imageLoader.diskCache?.clear()
+                ctx.imageLoader.memoryCache?.clear()
+                ctx.imageLoader.diskCache?.clear()
             }
         } else {
-            deleteDirectoryContents(File(appContext.cacheDir, "image_cache"))
+            baseCacheDir?.let { deleteDirectoryContents(File(it, "image_cache")) }
         }
     }
 
@@ -3005,8 +3870,8 @@ class MediaCacheManager(
                 }
             }
         }
-        val cameraDir = File(appContext.cacheDir, "camera")
-        if (cameraDir.exists()) {
+        val cameraDir = baseCacheDir?.let { File(it, "camera") }
+        if (cameraDir != null && cameraDir.exists()) {
             cameraDir.listFiles()?.forEach { file ->
                 if (file.isFile && nowMs - file.lastModified() > TEMP_FILE_TTL_MS) {
                     file.delete()
@@ -3043,6 +3908,7 @@ class MediaCacheManager(
     companion object {
         private const val TOUCH_THROTTLE_MS = 60_000L
         private const val TOUCH_FLUSH_DEBOUNCE_MS = 3_000L
+        private const val DB_DRAIN_TIMEOUT_MS = 3_000L
         private const val FILE_VERIFY_TTL_MS = 30_000L
         private const val IMAGE_INSPECT_PREFIX_BYTES = 64 * 1024
         private const val TEMP_FILE_TTL_MS = 3600_000L

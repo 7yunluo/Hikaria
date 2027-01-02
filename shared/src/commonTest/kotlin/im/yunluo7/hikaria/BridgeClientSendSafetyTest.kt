@@ -19,6 +19,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.BufferedInputStream
@@ -33,7 +34,7 @@ import kotlin.concurrent.thread
 
 class BridgeClientSendSafetyTest {
 
-    private fun noopCallbacks(): BridgeCallbacks = object : BridgeCallbacks {
+    private open class BaseNoopBridgeCallbacks : BridgeCallbacks {
         override fun onConnecting() = Unit
         override fun onAuthenticating(protocolVersion: String) = Unit
         override fun onNeedSetup(savedForm: BridgeLoginForm) = Unit
@@ -64,6 +65,8 @@ class BridgeClientSendSafetyTest {
         override fun onConnectionError(reason: String) = Unit
         override fun onDisconnected() = Unit
     }
+
+    private fun noopCallbacks(): BridgeCallbacks = BaseNoopBridgeCallbacks()
 
     @Test
     fun uploadHttpClientsDisableRetryOnConnectionFailure() {
@@ -400,5 +403,95 @@ class BridgeClientSendSafetyTest {
         )
         assertEquals(BridgeSendStatus.FAILED, statusFailed.status)
         assertEquals("qsign timeout", statusFailed.error)
+    }
+
+    @Test
+    fun parseAndDispatchSendMessageConfirmedHandlesStringNumericAndInvalidPayloads() {
+        val parsedStandard = BridgeClient.parseSendMessageConfirmed(
+            JSONObject()
+                .put("clientMsgId", "  pending-sess-101  ")
+                .put("roomId", -734220204L)
+                .put("messageId", "  b64-srv-msg-1  "),
+        )
+        assertNotNull(parsedStandard)
+        assertEquals("pending-sess-101", parsedStandard!!.clientMsgId)
+        assertEquals(-734220204L, parsedStandard.roomId)
+        assertEquals("b64-srv-msg-1", parsedStandard.messageId)
+
+        val parsedNumericAndStringRoom = BridgeClient.parseSendMessageConfirmed(
+            JSONObject()
+                .put("clientMsgId", "pending-sess-102")
+                .put("roomId", "296112343")
+                .put("messageId", 987654321L),
+        )
+        assertNotNull(parsedNumericAndStringRoom)
+        assertEquals("pending-sess-102", parsedNumericAndStringRoom!!.clientMsgId)
+        assertEquals(296112343L, parsedNumericAndStringRoom.roomId)
+        assertEquals("987654321", parsedNumericAndStringRoom.messageId)
+
+        assertNull(BridgeClient.parseSendMessageConfirmed(null))
+        assertNull(
+            BridgeClient.parseSendMessageConfirmed(
+                JSONObject().put("clientMsgId", "  ").put("roomId", -100L).put("messageId", "m1"),
+            ),
+        )
+        assertNull(
+            BridgeClient.parseSendMessageConfirmed(
+                JSONObject().put("clientMsgId", "p1").put("roomId", 0L).put("messageId", "m1"),
+            ),
+        )
+        assertNull(
+            BridgeClient.parseSendMessageConfirmed(
+                JSONObject().put("clientMsgId", "p1").put("roomId", -100L).put("messageId", JSONObject.NULL),
+            ),
+        )
+        assertNull(
+            BridgeClient.parseSendMessageConfirmed(
+                JSONObject().put("clientMsgId", "p1").put("roomId", -100L).put("messageId", "null"),
+            ),
+        )
+
+        val received = CopyOnWriteArrayList<Triple<String, Long, String>>()
+        val latch = CountDownLatch(2)
+        val callbacks = object : BaseNoopBridgeCallbacks() {
+            override fun onSendMessageConfirmed(clientMsgId: String, roomId: Long, messageId: String) {
+                received.add(Triple(clientMsgId, roomId, messageId))
+                latch.countDown()
+            }
+        }
+        val client = BridgeClient(callbacks)
+        val socket = IO.socket("http://127.0.0.1:1")
+        try {
+            client.registerSocketListenersForTest(socket)
+            val listeners = socket.listeners("sendMessageConfirmed")
+            assertEquals(1, listeners.size)
+            val listener = listeners.single()
+
+            // Invalid payload must be ignored
+            listener.call(JSONObject().put("clientMsgId", "p-invalid").put("roomId", 0L).put("messageId", "srv-0"))
+            // Valid string and numeric payloads must both fire onSendMessageConfirmed in order
+            listener.call(
+                JSONObject()
+                    .put("clientMsgId", "pending-sess-201")
+                    .put("roomId", -734220204L)
+                    .put("messageId", "srv-201"),
+            )
+            listener.call(
+                JSONObject()
+                    .put("clientMsgId", "pending-sess-202")
+                    .put("roomId", "123456")
+                    .put("messageId", 424242),
+            )
+            assertTrue("Expected sendMessageConfirmed callbacks to arrive", latch.await(3, TimeUnit.SECONDS))
+            assertEquals(
+                listOf(
+                    Triple("pending-sess-201", -734220204L, "srv-201"),
+                    Triple("pending-sess-202", 123456L, "424242"),
+                ),
+                received.toList(),
+            )
+        } finally {
+            client.disconnect()
+        }
     }
 }

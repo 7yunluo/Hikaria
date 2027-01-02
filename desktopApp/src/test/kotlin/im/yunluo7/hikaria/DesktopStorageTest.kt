@@ -376,7 +376,15 @@ class DesktopStorageTest {
             assertNotNull(file1)
             assertTrue(manager.aliasCachedEntry(pendingImgKey1, realImgKey1, -10001L, "srv-1", "https://example.com/1.jpg"))
             assertNull(manager.getCachedFile(pendingImgKey1, touchAccess = false))
-            assertEquals(file1!!.absolutePath, manager.getCachedFile(realImgKey1, touchAccess = false)?.absolutePath)
+            val movedFile1 = manager.getCachedFile(realImgKey1, touchAccess = false)
+            assertNotNull(movedFile1)
+            assertNotEquals(file1!!.absolutePath, movedFile1!!.absolutePath)
+            assertTrue(
+                MediaCacheKey.matchesOwnedLocalFileName(
+                    realImgKey1,
+                    store.getMediaEntry(realImgKey1)!!.localPath,
+                ),
+            )
 
             val file2 = manager.putBytes(
                 cacheKey = pendingImgKey2,
@@ -388,8 +396,8 @@ class DesktopStorageTest {
                 mimeType = "image/jpeg",
             )
             assertNotNull(file2)
-            assertNotEquals(file1.absolutePath, file2!!.absolutePath)
-            assertTrue(file1.readBytes().contentEquals(img1Bytes))
+            assertNotEquals(movedFile1.absolutePath, file2!!.absolutePath)
+            assertTrue(movedFile1.readBytes().contentEquals(img1Bytes))
             assertTrue(file2.readBytes().contentEquals(img2Bytes))
 
             val pendingVoiceKey = "pending_voice:pending-sessionA-1001"
@@ -944,7 +952,9 @@ class DesktopStorageTest {
                 assertNotNull(file)
                 assertTrue(manager.aliasCachedEntry(pendingKey, realKey, -10001L, "srv-race-$i", "https://example.com/race-$i.jpg"))
                 assertNull("Iteration $i resurrected pending key", manager.getCachedFile(pendingKey, touchAccess = false))
-                assertEquals(file!!.absolutePath, manager.getCachedFile(realKey, touchAccess = false)?.absolutePath)
+                val moved = manager.getCachedFile(realKey, touchAccess = false)
+                assertNotNull("Iteration $i lost moved real key", moved)
+                assertTrue("Iteration $i bytes mismatch", moved!!.readBytes().contentEquals(payload))
             } finally {
                 manager.close()
                 store.close()

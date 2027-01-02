@@ -188,6 +188,12 @@ data class BridgeSendStatusResult(
     val error: String? = null,
 )
 
+internal data class ParsedSendMessageConfirmed(
+    val clientMsgId: String,
+    val roomId: Long,
+    val messageId: String,
+)
+
 interface BridgeCallbacks {
     fun onConnecting()
     fun onSocketConnected() = Unit
@@ -223,6 +229,7 @@ interface BridgeCallbacks {
     fun onOnlineStateChanged(online: Boolean, offlineReason: String?)
     fun onServerNotice(text: String, isError: Boolean)
     fun onSendMessageFailed(roomId: Long, fileHash: String?, error: String, clientMsgId: String? = null) = Unit
+    fun onSendMessageConfirmed(clientMsgId: String, roomId: Long, messageId: String) = Unit
     fun onSendMessageDedupCapabilityChanged(supported: Boolean) = Unit
     fun onSystemRequestReceived(request: SystemRequest) = Unit
     fun onNotifyEvent(event: BridgeNotifyEvent) = Unit
@@ -528,6 +535,12 @@ class BridgeClient(
 
     internal fun setServerUpdateCapabilityForTest(supported: Boolean) {
         serverUpdate = supported
+    }
+
+    internal fun registerSocketListenersForTest(targetSocket: Socket) {
+        val gen = sessionGeneration.incrementAndGet()
+        socket = targetSocket
+        registerSocketListeners(targetSocket, "0".repeat(64), gen)
     }
 
     /**
@@ -1117,6 +1130,15 @@ class BridgeClient(
                 val clientMsgId = obj.optString("clientMsgId", "").takeIf { it.isNotBlank() && it != "null" }
                 val error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
                 callbacks.onSendMessageFailed(roomId, fileHash, error, clientMsgId)
+            }
+        }
+
+        s.on("sendMessageConfirmed") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                val parsed = parseSendMessageConfirmed(obj) ?: return@dispatchInbound
+                callbacks.onSendMessageConfirmed(parsed.clientMsgId, parsed.roomId, parsed.messageId)
             }
         }
 
@@ -6156,6 +6178,35 @@ class BridgeClient(
                 val handler = handlerRef.getAndSet(null) ?: return@Ack
                 handler(ackArgs)
             }
+        }
+
+        internal fun parseSendMessageConfirmed(obj: JSONObject?): ParsedSendMessageConfirmed? {
+            if (obj == null) return null
+            val clientMsgId = obj.optCleanIdString("clientMsgId")
+                .ifEmpty { obj.optCleanIdString("client_msg_id") }
+            if (clientMsgId.isEmpty()) return null
+            val rawRoomId = obj.opt("roomId")
+            val roomId = when (rawRoomId) {
+                is Number -> rawRoomId.toLong()
+                is String -> rawRoomId.trim().toLongOrNull() ?: 0L
+                else -> 0L
+            }
+            if (roomId == 0L) return null
+            val messageId = obj.optCleanIdString("messageId")
+            if (messageId.isEmpty()) return null
+            return ParsedSendMessageConfirmed(
+                clientMsgId = clientMsgId,
+                roomId = roomId,
+                messageId = messageId,
+            )
+        }
+
+        private fun JSONObject.optCleanIdString(key: String): String {
+            if (!has(key) || isNull(key)) return ""
+            val raw = opt(key) ?: return ""
+            if (raw == JSONObject.NULL) return ""
+            val str = raw.toString().trim()
+            return if (str.isEmpty() || str.equals("null", ignoreCase = true)) "" else str
         }
 
         fun parseBridgeSendAck(obj: JSONObject?): BridgeSendAck? {

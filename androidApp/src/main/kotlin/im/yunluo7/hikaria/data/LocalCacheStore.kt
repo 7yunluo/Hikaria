@@ -647,6 +647,7 @@ object LocalCacheCodec {
 class LocalCacheStore(
     context: Context,
     private val dbFileName: String = DB_NAME,
+    private val mediaRootDirOverride: File? = null,
 ) : SQLiteOpenHelper(
     context.applicationContext,
     dbFileName,
@@ -796,6 +797,50 @@ class LocalCacheStore(
         if (oldVersion < 8) {
             runCatching { repairPoisonedMediaAliases(db) }
         }
+        if (oldVersion < 9) {
+            runCatching { repairMediaCacheV9(db) }
+        }
+    }
+
+    private fun resolveMediaRootDir(): File? {
+        if (mediaRootDirOverride != null) return mediaRootDirOverride
+        return runCatching {
+            if (dbFileName == DB_NAME) {
+                File(appContext.cacheDir, "media_cache")
+            } else if (dbFileName.startsWith("hikaria_cache_") && dbFileName.endsWith(".db")) {
+                val accountId = dbFileName.removePrefix("hikaria_cache_").removeSuffix(".db")
+                if (isValidAccountId(accountId)) {
+                    AndroidAccountPaths(appContext, accountId).mediaCacheDir
+                } else {
+                    File(appContext.cacheDir, "media_cache")
+                }
+            } else {
+                File(appContext.cacheDir, "media_cache")
+            }
+        }.getOrNull()
+    }
+
+    private fun repairMediaCacheV9(db: SQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_local_path ON media_cache_index(local_path)")
+        val entries = ArrayList<MediaCacheEntry>()
+        db.rawQuery(
+            "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at FROM media_cache_index",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                entries.add(readMediaEntry(cursor))
+            }
+        }
+        if (entries.isEmpty()) return
+        val mediaRootDir = resolveMediaRootDir()
+        val plan = planMediaCacheV9Repair(entries, mediaRootDir)
+        if (plan.keysToDelete.isNotEmpty()) {
+            for (chunk in plan.keysToDelete.chunked(200)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                db.delete("media_cache_index", "cache_key IN ($placeholders)", chunk.toTypedArray())
+            }
+        }
+        deleteUnreferencedRepairFiles(mediaRootDir, plan.unreferencedPathsToDelete)
     }
 
     private fun repairPoisonedMediaAliases(db: SQLiteDatabase) {
@@ -893,6 +938,7 @@ class LocalCacheStore(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_category ON media_cache_index(category)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_lru ON media_cache_index(last_accessed_at ASC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_url_lru ON media_cache_index(source_url, last_accessed_at DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_local_path ON media_cache_index(local_path)")
         createMediaProbeTable(db)
     }
 
@@ -1907,6 +1953,52 @@ class LocalCacheStore(
         }.getOrNull()
     }
 
+    fun getNonDerivedMediaEntryByUrl(url: String): MediaCacheEntry? {
+        if (url.isBlank() || MediaCacheManager.isInlineDataUri(url) || url.length > MediaCacheManager.MAX_SOURCE_URL_LENGTH) return null
+        return runCatching {
+            readableDatabase.rawQuery(
+                SQL_GET_NON_DERIVED_MEDIA_BY_URL,
+                arrayOf(url),
+            ).use { cursor ->
+                if (cursor.moveToFirst()) readMediaEntry(cursor) else null
+            }
+        }.getOrNull()
+    }
+
+    fun hasOtherMediaEntryForLocalPath(localPath: String, excludeCacheKey: String? = null): Boolean {
+        if (localPath.isBlank()) return false
+        return runCatching {
+            val cursor = if (excludeCacheKey.isNullOrBlank()) {
+                readableDatabase.rawQuery(
+                    SQL_HAS_MEDIA_FOR_LOCAL_PATH,
+                    arrayOf(localPath),
+                )
+            } else {
+                readableDatabase.rawQuery(
+                    SQL_HAS_OTHER_MEDIA_FOR_LOCAL_PATH,
+                    arrayOf(localPath, excludeCacheKey),
+                )
+            }
+            cursor.use { it.moveToFirst() }
+        }.getOrDefault(false)
+    }
+
+    fun listMediaEntriesByLocalPath(localPath: String): List<MediaCacheEntry> {
+        if (localPath.isBlank()) return emptyList()
+        return runCatching {
+            val list = ArrayList<MediaCacheEntry>(2)
+            readableDatabase.rawQuery(
+                SQL_LIST_MEDIA_BY_LOCAL_PATH,
+                arrayOf(localPath),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    list.add(readMediaEntry(cursor))
+                }
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
     fun touchMediaEntry(cacheKey: String, nowMs: Long) {
         runCatching {
             val values = ContentValues(1).apply {
@@ -2201,7 +2293,7 @@ class LocalCacheStore(
 
     companion object {
         const val DB_NAME = "hikaria_cache.db"
-        private const val DB_VERSION = 8
+        internal const val DB_VERSION = 9
         private const val DEFAULT_MMAP_SIZE_BYTES = 8L * 1024L * 1024L
         internal const val MAX_RANGE_MESSAGES = 5_000
         private const val MAX_MEDIA_PROBE_ROWS = 4096
@@ -2215,5 +2307,136 @@ class LocalCacheStore(
         private const val KEY_AI_ASSISTANT_SNAPSHOT = "ai_assistant_snapshot"
         private const val INITIAL_HYDRATE_ROOMS = 8
         private const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 30
+        internal const val SQL_GET_NON_DERIVED_MEDIA_BY_URL =
+            "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at " +
+                "FROM media_cache_index " +
+                "WHERE source_url = ? AND cache_key NOT LIKE '%:thumb720' AND cache_key NOT LIKE '%:vposter' " +
+                "ORDER BY last_accessed_at DESC LIMIT 1"
+        internal const val SQL_HAS_MEDIA_FOR_LOCAL_PATH =
+            "SELECT 1 FROM media_cache_index WHERE local_path = ? LIMIT 1"
+        internal const val SQL_HAS_OTHER_MEDIA_FOR_LOCAL_PATH =
+            "SELECT 1 FROM media_cache_index WHERE local_path = ? AND cache_key != ? LIMIT 1"
+        internal const val SQL_LIST_MEDIA_BY_LOCAL_PATH =
+            "SELECT cache_key, room_id, message_id, category, local_path, file_name, mime_type, source_url, size_bytes, created_at, last_accessed_at " +
+                "FROM media_cache_index WHERE local_path = ?"
+
+        internal fun planMediaCacheV9Repair(
+            entries: List<MediaCacheEntry>,
+            mediaRootDir: File?,
+        ): MediaCacheRepairPlan {
+            if (entries.isEmpty()) {
+                return MediaCacheRepairPlan(emptySet(), emptySet())
+            }
+            val keysToDelete = LinkedHashSet<String>()
+
+            // (a) Delete all orphaned pending_* rows.
+            for (entry in entries) {
+                if (MediaCacheKey.isPendingCacheKey(entry.cacheKey)) {
+                    keysToDelete.add(entry.cacheKey)
+                }
+            }
+
+            // (b) Delete any row whose disk file is missing/empty or has a sizeBytes mismatch.
+            val diskSizeCache = HashMap<String, Long>()
+            for (entry in entries) {
+                if (entry.cacheKey in keysToDelete) continue
+                if (entry.localPath.isBlank()) {
+                    keysToDelete.add(entry.cacheKey)
+                    continue
+                }
+                if (mediaRootDir != null) {
+                    val actualSize = diskSizeCache.getOrPut(entry.localPath) {
+                        val file = File(mediaRootDir, entry.localPath)
+                        if (file.exists() && file.isFile) file.length() else -1L
+                    }
+                    if (actualSize <= 0L || (entry.sizeBytes > 0L && actualSize != entry.sizeBytes)) {
+                        keysToDelete.add(entry.cacheKey)
+                    }
+                }
+            }
+
+            val remainingAfterB = entries.filter { it.cacheKey !in keysToDelete }
+
+            // (c) Run shared poisoned alias detector on remaining rows.
+            if (remainingAfterB.isNotEmpty()) {
+                keysToDelete.addAll(MediaCacheKey.selectPoisonedAliasKeys(remainingAfterB))
+            }
+
+            val remainingAfterC = remainingAfterB.filter { it.cacheKey !in keysToDelete }
+            val remainingByKey = remainingAfterC.associateBy { it.cacheKey }
+
+            // (d) Self-heal already-poisoned HTTP-backed msg:* rows whose localPath is unowned
+            // by ANY remaining row in the table (catches both same-size overwrites and single-row
+            // mis-aliases without touching legitimate owned rows or local-only entries).
+            val byLocalPath = LinkedHashMap<String, MutableList<MediaCacheEntry>>()
+            for (entry in remainingAfterC) {
+                byLocalPath.getOrPut(entry.localPath) { ArrayList(2) }.add(entry)
+            }
+            for ((localPath, group) in byLocalPath) {
+                if (group.none { MediaCacheKey.matchesOwnedLocalFileName(it.cacheKey, localPath) }) {
+                    for (entry in group) {
+                        if (isHttpBackedMessageCacheEntry(entry)) {
+                            keysToDelete.add(entry.cacheKey)
+                            if (!entry.cacheKey.endsWith(":vposter")) {
+                                val posterKey = MediaCacheKey.videoPosterKeyFor(entry.cacheKey)
+                                val posterEntry = remainingByKey[posterKey]
+                                if (posterEntry != null &&
+                                    !MediaCacheKey.matchesOwnedLocalFileName(posterEntry.cacheKey, posterEntry.localPath)
+                                ) {
+                                    keysToDelete.add(posterKey)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val survivingPaths = HashSet<String>()
+            for (entry in entries) {
+                if (entry.cacheKey !in keysToDelete && entry.localPath.isNotBlank()) {
+                    survivingPaths.add(entry.localPath)
+                }
+            }
+            val unreferencedPaths = LinkedHashSet<String>()
+            for (entry in entries) {
+                if (entry.cacheKey in keysToDelete &&
+                    entry.localPath.isNotBlank() &&
+                    entry.localPath !in survivingPaths
+                ) {
+                    unreferencedPaths.add(entry.localPath)
+                }
+            }
+            return MediaCacheRepairPlan(
+                keysToDelete = keysToDelete,
+                unreferencedPathsToDelete = unreferencedPaths,
+            )
+        }
+
+        internal fun deleteUnreferencedRepairFiles(
+            mediaRootDir: File?,
+            unreferencedPaths: Collection<String>,
+        ): Int {
+            if (mediaRootDir == null || unreferencedPaths.isEmpty()) return 0
+            var deleted = 0
+            for (relPath in unreferencedPaths) {
+                if (relPath.isBlank()) continue
+                val file = File(mediaRootDir, relPath)
+                if (file.exists() && file.isFile && runCatching { file.delete() }.getOrDefault(false)) {
+                    deleted++
+                }
+            }
+            return deleted
+        }
+
+        private fun isHttpBackedMessageCacheEntry(entry: MediaCacheEntry): Boolean {
+            if (!entry.cacheKey.startsWith("msg:")) return false
+            val url = entry.sourceUrl.trim()
+            return url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+        }
     }
 }
+
+internal data class MediaCacheRepairPlan(
+    val keysToDelete: Set<String>,
+    val unreferencedPathsToDelete: Set<String>,
+)

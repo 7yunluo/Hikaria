@@ -522,6 +522,9 @@ class AppStoreTest {
         )
         assertEquals(listOf("srv-text-1", "pending-img-1", "pending-img-2"), afterText.map { it.id })
 
+        val pendingStickerWithDims = pendingSticker.copy(
+            files = listOf(MessageFile(type = "image/png", url = "https://example.com/sticker.png", width = 320, height = 240, isFace = true)),
+        )
         val incomingStickerEcho = Message(
             id = "srv-sticker-1",
             roomId = roomId,
@@ -532,9 +535,7 @@ class AppStoreTest {
             time = 1700000013000L,
             isSelf = true,
             files = listOf(MessageFile(type = "image/jpeg", url = "https://gchat.qpic.cn/sticker.png", isFace = false, width = null, height = null)),
-        )
-        val pendingStickerWithDims = pendingSticker.copy(
-            files = listOf(MessageFile(type = "image/png", url = "https://example.com/sticker.png", width = 320, height = 240, isFace = true)),
+            clientMsgId = pendingStickerWithDims.id,
         )
         val afterSticker = store.reconcileIncomingMessage(roomId, listOf(pendingStickerWithDims, pendingCaptionedPhoto), incomingStickerEcho)
         assertEquals(listOf("srv-sticker-1", "pending-img-2"), afterSticker.map { it.id })
@@ -556,6 +557,7 @@ class AppStoreTest {
             time = 1700000014000L,
             isSelf = true,
             files = listOf(MessageFile(type = "image/jpeg", url = "https://gchat.qpic.cn/photo.jpg")),
+            clientMsgId = pendingCaptionedWithDims.id,
         )
         val merged = store.mergeFetchedInitialMessages(
             roomId = roomId,
@@ -1621,8 +1623,18 @@ class AppStoreTest {
         )
         assertEquals(listOf("pending-old-failed", "srv-img-new"), afterMatch.map { it.id })
         val matched = afterMatch.last()
-        assertEquals(300, matched.files.first().width)
-        assertEquals(400, matched.files.first().height)
+        assertNull("Unconfirmed heuristic echo must NOT copy pending width", matched.files.first().width)
+        assertNull("Unconfirmed heuristic echo must NOT copy pending height", matched.files.first().height)
+
+        val afterAuthoritativeMatch = store.reconcileIncomingMessage(
+            roomId = roomId,
+            existing = listOf(failedPending, activePending),
+            message = incomingEcho.copy(clientMsgId = activePending.id),
+        )
+        assertEquals(listOf("pending-old-failed", "srv-img-new"), afterAuthoritativeMatch.map { it.id })
+        val authoritativeMatched = afterAuthoritativeMatch.last()
+        assertEquals(300, authoritativeMatched.files.first().width)
+        assertEquals(400, authoritativeMatched.files.first().height)
 
         val afterNoSending = store.reconcileIncomingMessage(
             roomId = roomId,
@@ -3775,10 +3787,11 @@ class AppStoreTest {
                 val uploadTriggered = CompletableDeferred<Unit>()
                 store1.videoChunkSender = { targetRoom, _, _, _, _ ->
                     // Simulate immediate server echo arriving right as upload completes (even before UI loop catches up)
+                    val pendingId = store1.messagesFor(targetRoom).last { it.id.startsWith("pending-") }.id
                     val reconciled = store1.reconcileIncomingMessage(
                         roomId = targetRoom,
                         existing = store1.messagesFor(targetRoom),
-                        message = echoedMessage,
+                        message = echoedMessage.copy(clientMsgId = pendingId),
                     )
                     store1.seedStateForTest(
                         rooms = store1.rooms,
@@ -3909,7 +3922,12 @@ class AppStoreTest {
 
             val uploaded = CompletableDeferred<Unit>()
             store.videoChunkSender = { targetRoom, _, _, _, _ ->
-                store.reconcileIncomingMessage(targetRoom, store.messagesFor(targetRoom), echoedMessage)
+                val pendingId = store.messagesFor(targetRoom).last { it.id.startsWith("pending-") }.id
+                store.reconcileIncomingMessage(
+                    targetRoom,
+                    store.messagesFor(targetRoom),
+                    echoedMessage.copy(clientMsgId = pendingId),
+                )
                 uploaded.complete(Unit)
                 Result.success(Unit)
             }

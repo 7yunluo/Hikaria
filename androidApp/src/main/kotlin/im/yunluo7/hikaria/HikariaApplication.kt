@@ -92,6 +92,23 @@ internal fun resolveMemoryTrimTier(level: Int): MemoryTrimTier = when {
     else -> MemoryTrimTier.NONE
 }
 
+internal fun shouldEvictCoilMemoryCacheKey(
+    memoryCacheKey: String,
+    invalidatedKeys: Set<String>,
+): Boolean {
+    if (memoryCacheKey.isBlank() || invalidatedKeys.isEmpty()) return false
+    for (invalidated in invalidatedKeys) {
+        if (invalidated.isBlank()) continue
+        if (memoryCacheKey == invalidated ||
+            memoryCacheKey.startsWith("$invalidated:") ||
+            memoryCacheKey.startsWith("$invalidated@")
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
 class AccountContext(
     val accountId: String,
     val paths: AndroidAccountPaths,
@@ -175,6 +192,7 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
             store = cacheStore,
             mediaRootDir = paths.mediaCacheDir,
             eagerLoadIndex = false,
+            onCacheKeysInvalidated = ::evictCoilMemoryCacheKeys,
         )
         val store = AppStore(
             prefs = prefs,
@@ -348,6 +366,19 @@ class HikariaApplication : Application(), SingletonImageLoader.Factory {
             runCatching { BridgeNotificationManager.ensureChannels(appCtx) }
             if (shouldScheduleKeepAlive) {
                 runCatching { BridgeKeepAliveWorker.enqueuePeriodic(appCtx) }
+            }
+        }
+    }
+
+    private fun evictCoilMemoryCacheKeys(invalidatedKeys: Set<String>) {
+        if (!imageLoaderCreated || invalidatedKeys.isEmpty()) return
+        runCatching {
+            val memCache = SingletonImageLoader.get(applicationContext).memoryCache ?: return
+            val keysToRemove = memCache.keys.filter { memKey ->
+                shouldEvictCoilMemoryCacheKey(memKey.key, invalidatedKeys)
+            }
+            for (key in keysToRemove) {
+                memCache.remove(key)
             }
         }
     }

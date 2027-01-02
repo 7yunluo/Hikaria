@@ -18,6 +18,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -658,5 +659,76 @@ class BridgeJsonMapperPayloadTest {
         )
         assertEquals(0L, fromLegacyMilky.senderId)
         assertEquals("https://thirdqq.qlogo.cn/ek_qqapp/legacy/100", fromLegacyMilky.senderAvatarUrl)
+    }
+
+    @Test
+    fun parseMessageParsesClientMsgIdWithSnakeCaseFallbackAndBlankNormalization() {
+        val basePayload = """
+            {
+              "_id": "srv-cmsg-1",
+              "senderId": 10001,
+              "username": "我",
+              "content": "hello",
+              "timestamp": "12:00:00",
+              "time": 1700000000000
+            }
+        """.trimIndent()
+
+        // 1. camelCase clientMsgId (trimmed) takes priority
+        val camelObj = JSONObject(basePayload)
+            .put("clientMsgId", "  pending-sess-1001  ")
+            .put("client_msg_id", "pending-snake-ignored")
+        val camelMsg = BridgeJsonMapper.parseMessage(camelObj, -1001L, 10001L, "http://127.0.0.1:6789")
+        assertEquals("pending-sess-1001", camelMsg.clientMsgId)
+
+        // 2. snake_case fallback when camelCase is missing, blank, or JSONObject.NULL
+        val snakeOnly = BridgeJsonMapper.parseMessage(
+            JSONObject(basePayload).put("client_msg_id", "  pending-snake-2002 "),
+            -1001L,
+            10001L,
+            "http://127.0.0.1:6789",
+        )
+        assertEquals("pending-snake-2002", snakeOnly.clientMsgId)
+
+        val blankCamelFallback = BridgeJsonMapper.parseMessage(
+            JSONObject(basePayload).put("clientMsgId", "   ").put("client_msg_id", "pending-snake-3003"),
+            -1001L,
+            10001L,
+            "http://127.0.0.1:6789",
+        )
+        assertEquals("pending-snake-3003", blankCamelFallback.clientMsgId)
+
+        val nullCamelFallback = BridgeJsonMapper.parseMessage(
+            JSONObject(basePayload).put("clientMsgId", JSONObject.NULL).put("client_msg_id", "pending-snake-4004"),
+            -1001L,
+            10001L,
+            "http://127.0.0.1:6789",
+        )
+        assertEquals("pending-snake-4004", nullCamelFallback.clientMsgId)
+
+        // 3. Missing, blank, JSONObject.NULL, or literal "null" normalizes to null
+        val missingMsg = BridgeJsonMapper.parseMessage(
+            JSONObject(basePayload),
+            -1001L,
+            10001L,
+            "http://127.0.0.1:6789",
+        )
+        assertNull(missingMsg.clientMsgId)
+
+        val blankBothMsg = BridgeJsonMapper.parseMessage(
+            JSONObject(basePayload).put("clientMsgId", "   ").put("client_msg_id", ""),
+            -1001L,
+            10001L,
+            "http://127.0.0.1:6789",
+        )
+        assertNull(blankBothMsg.clientMsgId)
+
+        val nullBothMsg = BridgeJsonMapper.parseMessage(
+            JSONObject(basePayload).put("clientMsgId", JSONObject.NULL).put("client_msg_id", "null"),
+            -1001L,
+            10001L,
+            "http://127.0.0.1:6789",
+        )
+        assertNull(nullBothMsg.clientMsgId)
     }
 }
