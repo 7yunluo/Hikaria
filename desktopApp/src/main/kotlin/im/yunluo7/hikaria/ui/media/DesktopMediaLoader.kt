@@ -226,9 +226,28 @@ private fun packQqFaceCacheKey(faceId: Int, targetSizePx: Int): Long =
 
 internal object DesktopMediaDecodeClock {
     private val counter = AtomicLong(0L)
-    val version: Long get() = counter.get()
+    private val writeLock = Any()
+    private val versionState: MutableLongState = mutableLongStateOf(0L)
+
+    val version: Long
+        get() = versionState.longValue
+
     fun bump() {
         counter.incrementAndGet()
+        synchronized(writeLock) {
+            val latest = counter.get()
+            if (latest <= versionState.longValue) return
+            val applied = runCatching {
+                Snapshot.withMutableSnapshot {
+                    if (latest > versionState.longValue) {
+                        versionState.longValue = latest
+                    }
+                }
+            }.isSuccess
+            if (!applied && latest > versionState.longValue) {
+                runCatching { versionState.longValue = latest }
+            }
+        }
     }
 }
 

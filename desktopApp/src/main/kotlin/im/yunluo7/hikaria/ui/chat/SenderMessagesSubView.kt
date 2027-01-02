@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -56,6 +57,8 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -84,16 +87,21 @@ import im.yunluo7.hikaria.ui.components.HikariaWindowDragArea
 import im.yunluo7.hikaria.ui.dialogs.ForwardTargetRequest
 import im.yunluo7.hikaria.ui.dialogs.buildForwardGalleryUrls
 import im.yunluo7.hikaria.ui.liquid.CombinedBackdrop
+import im.yunluo7.hikaria.ui.liquid.GlassBackdropRegionSources
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
 import im.yunluo7.hikaria.ui.liquid.LocalBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalGlassBackdropRegionSources
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
 import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.SinglePassLayerBackdrop
+import im.yunluo7.hikaria.ui.liquid.WithCachedRegionBackdrop
 import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeFadeAndBackdrop
 import im.yunluo7.hikaria.ui.liquid.liquidChatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.liquid.rememberSinglePassLayerBackdrop
+import im.yunluo7.hikaria.ui.media.DesktopMediaDecodeClock
 import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -109,6 +117,29 @@ import top.yukonga.miuix.kmp.icon.extended.Sidebar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private val SenderSubViewRevealEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+private data class SenderBackdropRegionSnapshotKey(
+    val roomId: Long,
+    val senderId: Long,
+    val rootVersion: Long,
+    val chatWidth: Int,
+    val chatHeight: Int,
+    val firstVisibleIndex: Int,
+    val firstVisibleOffset: Int,
+    val visibleItemCount: Int,
+    val bottomVisibleIndex: Int,
+    val bottomVisibleOffset: Int,
+    val bottomVisibleSize: Int,
+    val topVisibleIndex: Int,
+    val topVisibleOffset: Int,
+    val topVisibleSize: Int,
+    val visibleMessagesHash: Int,
+    val messageCount: Int,
+    val mediaDecodeVersion: Long,
+    val topOverlayHeightDp: Int,
+    val isLoading: Boolean,
+    val contentRevealSettled: Boolean,
+)
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -245,10 +276,75 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
 
     val rootBackdrop = LocalRootBackdrop.current
     val liquidRootBackdrop = LocalLiquidRootBackdrop.current
+    val rootSinglePassBackdrop = (rootBackdrop as? SinglePassLayerBackdrop)
+        ?: (liquidRootBackdrop as? SinglePassLayerBackdrop)
     val isLiquidMaterial = liuli.materialStyle == GlassMaterialStyle.LIQUID
     val useFrostedGlass = LocalLiquidGlass.current && !isLiquidMaterial && rootBackdrop != null
     val useLiquidGlass = LocalLiquidGlass.current && isLiquidMaterial && liquidRootBackdrop != null
     val chatContentBackdrop = if (useFrostedGlass || useLiquidGlass) rememberSinglePassLayerBackdrop() else null
+    val messagesState = rememberUpdatedState(messages)
+    val isLoadingState = rememberUpdatedState(isLoading)
+    val topOverlayHeightDpState = rememberUpdatedState(topOverlayHeightDp)
+    val senderBackdropRegionSources = remember(
+        room.roomId,
+        senderId,
+        rootSinglePassBackdrop,
+        chatContentBackdrop,
+        listState,
+        contentReveal,
+    ) {
+        if (rootSinglePassBackdrop != null || chatContentBackdrop != null) {
+            GlassBackdropRegionSources(
+                first = rootSinglePassBackdrop,
+                second = chatContentBackdrop,
+                contentKeyProvider = {
+                    val list = messagesState.value
+                    val visibleItems = listState.layoutInfo.visibleItemsInfo
+                    val bottomItem = visibleItems.firstOrNull()
+                    val topItem = visibleItems.lastOrNull()
+                    var visibleHash = 1
+                    for (i in visibleItems.indices) {
+                        val revIdx = visibleItems[i].index - 1
+                        if (revIdx in 0..list.lastIndex) {
+                            val msg = list[list.lastIndex - revIdx]
+                            visibleHash = 31 * visibleHash + msg.id.hashCode()
+                            visibleHash = 31 * visibleHash + msg.content.hashCode()
+                            visibleHash = 31 * visibleHash + msg.reactions.hashCode()
+                            visibleHash = 31 * visibleHash + if (msg.deleted) 1 else 0
+                        }
+                    }
+                    val chatRecordedSize = chatContentBackdrop?.recordedSize
+                    SenderBackdropRegionSnapshotKey(
+                        roomId = room.roomId,
+                        senderId = senderId,
+                        rootVersion = rootSinglePassBackdrop?.staticRecordVersion ?: 0L,
+                        chatWidth = chatRecordedSize?.width ?: 0,
+                        chatHeight = chatRecordedSize?.height ?: 0,
+                        firstVisibleIndex = listState.firstVisibleItemIndex,
+                        firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+                        visibleItemCount = visibleItems.size,
+                        bottomVisibleIndex = bottomItem?.index ?: -1,
+                        bottomVisibleOffset = bottomItem?.offset ?: 0,
+                        bottomVisibleSize = bottomItem?.size ?: 0,
+                        topVisibleIndex = topItem?.index ?: -1,
+                        topVisibleOffset = topItem?.offset ?: 0,
+                        topVisibleSize = topItem?.size ?: 0,
+                        visibleMessagesHash = visibleHash,
+                        messageCount = list.size,
+                        mediaDecodeVersion = DesktopMediaDecodeClock.version,
+                        topOverlayHeightDp = topOverlayHeightDpState.value.value.toInt(),
+                        isLoading = isLoadingState.value,
+                        contentRevealSettled = contentReveal.value >= 0.999f,
+                    )
+                },
+                bypassCacheProvider = {
+                    listState.isScrollInProgress || contentReveal.value < 0.999f
+                },
+            )
+        } else {
+            null
+        }
+    }
     val chatOverlayBackdrop: Backdrop? = remember(rootBackdrop, chatContentBackdrop, useFrostedGlass) {
         if (useFrostedGlass && chatContentBackdrop != null) {
             CombinedBackdrop(rootBackdrop, chatContentBackdrop)
@@ -560,6 +656,8 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
                     .chatMessageEdgeBlurOverlay(
                         contentBackdrop = chatContentBackdrop,
                         fromTop = true,
+                        contentKeyProvider = senderBackdropRegionSources?.contentKeyProvider,
+                        bypassCacheProvider = senderBackdropRegionSources?.bypassCacheProvider,
                     ),
             )
             Box(
@@ -570,6 +668,8 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
                     .chatMessageEdgeBlurOverlay(
                         contentBackdrop = chatContentBackdrop,
                         fromTop = false,
+                        contentKeyProvider = senderBackdropRegionSources?.contentKeyProvider,
+                        bypassCacheProvider = senderBackdropRegionSources?.bypassCacheProvider,
                     ),
             )
         } else if (useLiquidGlass && chatContentBackdrop != null) {
@@ -581,6 +681,8 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
                     .liquidChatMessageEdgeBlurOverlay(
                         contentBackdrop = chatContentBackdrop,
                         fromTop = true,
+                        contentKeyProvider = senderBackdropRegionSources?.contentKeyProvider,
+                        bypassCacheProvider = senderBackdropRegionSources?.bypassCacheProvider,
                     ),
             )
             Box(
@@ -591,6 +693,8 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
                     .liquidChatMessageEdgeBlurOverlay(
                         contentBackdrop = chatContentBackdrop,
                         fromTop = false,
+                        contentKeyProvider = senderBackdropRegionSources?.contentKeyProvider,
+                        bypassCacheProvider = senderBackdropRegionSources?.bypassCacheProvider,
                     ),
             )
         }
@@ -599,6 +703,7 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
         CompositionLocalProvider(
             LocalBackdrop provides chatOverlayBackdrop,
             LocalLiquidBackdrop provides liquidChatOverlayBackdrop,
+            LocalGlassBackdropRegionSources provides senderBackdropRegionSources,
         ) {
             Box(
                 modifier = Modifier
@@ -611,77 +716,101 @@ internal fun WindowScope.DesktopSenderMessagesSubView(
                 )
             }
 
+            val jumpCoordsRef = remember(room.roomId, senderId) { arrayOf<LayoutCoordinates?>(null) }
+            val jumpCoordsProvider = remember(jumpCoordsRef) { { jumpCoordsRef[0] } }
             AnimatedVisibility(
                 visible = showScrollToBottom && messages.isNotEmpty(),
                 enter = fadeIn() + scaleIn(initialScale = 0.88f),
                 exit = fadeOut() + scaleOut(targetScale = 0.88f),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = bottomSafeInsetDp + 14.dp),
+                    .padding(end = 16.dp, bottom = bottomSafeInsetDp + 14.dp)
+                    .onPlaced { coords ->
+                        if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                            jumpCoordsRef[0] = coords
+                        }
+                    },
             ) {
-                GlassPanel(
-                    role = GlassPanelRole.CAPSULE,
-                    elevated = true,
-                    shape = ChatJumpButtonShape,
-                    modifier = Modifier
-                        .clickable { scope.launch { listState.animateScrollToItem(0) } }
-                        .pointerHoverIcon(PointerIcon.Hand),
+                WithCachedRegionBackdrop(
+                    resetKey = room.roomId to senderId,
+                    anchorRegionCoordsProvider = jumpCoordsProvider,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    GlassPanel(
+                        role = GlassPanelRole.CAPSULE,
+                        elevated = true,
+                        shape = ChatJumpButtonShape,
+                        modifier = Modifier
+                            .clickable { scope.launch { listState.animateScrollToItem(0) } }
+                            .pointerHoverIcon(PointerIcon.Hand),
                     ) {
-                        Text(
-                            text = "↓ 回到底部",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = liuli.onGlass,
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "↓ 回到底部",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = liuli.onGlass,
+                            )
+                        }
                     }
                 }
             }
 
+            val headerCoordsRef = remember(room.roomId, senderId) { arrayOf<LayoutCoordinates?>(null) }
+            val headerCoordsProvider = remember(headerCoordsRef) { { headerCoordsRef[0] } }
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .onPlaced { coords ->
+                        if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                            headerCoordsRef[0] = coords
+                        }
+                    }
                     .onSizeChanged { size ->
                         val h = with(density) { size.height.toDp() }
                         if (h > 0.dp && h != topOverlayHeightDp) topOverlayHeightDp = h
                     }
                     .padding(top = topSafeInsetDp),
             ) {
-                SenderMessagesHeaderBar(
-                    senderId = senderId,
-                    senderName = resolvedSenderName,
-                    subtitle = subtitleText,
-                    isLoading = isLoading,
-                    titleBarMode = titleBarMode,
-                    isRightPanelExpanded = isRightPanelExpanded,
-                    onBack = onBack,
-                    onOpenSenderProfile = {
-                        onOpenUserProfile(
-                            UserProfileTarget(
-                                userId = senderId,
-                                nameHint = resolvedSenderName,
-                                sourceGroupId = if (room.isGroup) -room.roomId else null,
-                                roleHint = targetMember?.role,
-                                titleHint = targetMember?.title,
-                            ),
-                        )
-                    },
-                    onRefresh = {
-                        if (!isLoading) {
-                            scope.launch {
-                                loadPage(reset = true)
-                                listState.scrollToItem(0)
+                WithCachedRegionBackdrop(
+                    resetKey = room.roomId to senderId,
+                    anchorRegionCoordsProvider = headerCoordsProvider,
+                ) {
+                    SenderMessagesHeaderBar(
+                        senderId = senderId,
+                        senderName = resolvedSenderName,
+                        subtitle = subtitleText,
+                        isLoading = isLoading,
+                        titleBarMode = titleBarMode,
+                        isRightPanelExpanded = isRightPanelExpanded,
+                        onBack = onBack,
+                        onOpenSenderProfile = {
+                            onOpenUserProfile(
+                                UserProfileTarget(
+                                    userId = senderId,
+                                    nameHint = resolvedSenderName,
+                                    sourceGroupId = if (room.isGroup) -room.roomId else null,
+                                    roleHint = targetMember?.role,
+                                    titleHint = targetMember?.title,
+                                ),
+                            )
+                        },
+                        onRefresh = {
+                            if (!isLoading) {
+                                scope.launch {
+                                    loadPage(reset = true)
+                                    listState.scrollToItem(0)
+                                }
                             }
-                        }
-                    },
-                    onToggleRightPanel = onToggleRightPanel,
-                    onToggleMaximize = onToggleWindowMaximize,
-                    onRestoreBeforeDrag = onRestoreBeforeDrag,
-                )
+                        },
+                        onToggleRightPanel = onToggleRightPanel,
+                        onToggleMaximize = onToggleWindowMaximize,
+                        onRestoreBeforeDrag = onRestoreBeforeDrag,
+                    )
+                }
             }
         }
     }

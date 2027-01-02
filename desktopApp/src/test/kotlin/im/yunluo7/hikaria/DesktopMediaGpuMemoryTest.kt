@@ -541,6 +541,81 @@ class DesktopMediaGpuMemoryTest {
     }
 
     @Test
+    fun singlePassLayerBackdropClearsRecordedContentOnDisableAndHibernation() {
+        var backdropEnabled by mutableStateOf(true)
+        var hibernating by mutableStateOf(false)
+        var capturedBackdrop: SinglePassLayerBackdrop? = null
+
+        val scene = ImageComposeScene(
+            width = 320,
+            height = 200,
+            density = Density(1f),
+        ) {
+            CompositionLocalProvider(LocalWindowHibernating provides hibernating) {
+                HikariaDesktopTheme(
+                    themeMode = ThemeMode.DARK,
+                    liquidGlassEnabled = true,
+                    wallpaper = ChatWallpaper(type = ChatWallpaperType.SOLID, primaryColor = 0xFF1A2B3C.toInt()),
+                    glassSettings = LiuliGlassSettings(materialStyle = GlassMaterialStyle.FROSTED),
+                ) {
+                    val backdrop = rememberSinglePassLayerBackdrop()
+                    capturedBackdrop = backdrop
+                    CompositionLocalProvider(LocalRootBackdrop provides backdrop) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .singlePassLayerBackdrop(
+                                        backdrop = backdrop,
+                                        enabledProvider = { backdropEnabled },
+                                    )
+                                    .background(Color(0xFF1F2D3D)),
+                            )
+                            GlassPanel(
+                                role = GlassPanelRole.CAPSULE,
+                                modifier = Modifier.size(120.dp, 40.dp),
+                            ) {}
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            scene.render(0L)
+            val bd = capturedBackdrop!!
+            assertTrue("Expected backdrop to record when enabled", bd.hasRecordedOnce)
+            val clearsBeforeDisable = bd.clearRecordCount
+
+            // Simulates closing a right-click popup (enabled: true -> false)
+            backdropEnabled = false
+            scene.render(16_000_000L)
+            assertFalse("Expected backdrop RenderNode to clear when disabled", bd.hasRecordedOnce)
+            assertTrue("Expected clearRecordCount to increment on disable", bd.clearRecordCount > clearsBeforeDisable)
+
+            // Re-enable cleanly
+            backdropEnabled = true
+            scene.render(32_000_000L)
+            assertTrue("Expected backdrop to re-record cleanly after re-enable", bd.hasRecordedOnce)
+            val clearsBeforeHibernate = bd.clearRecordCount
+
+            // Hibernate window (minimize / tray)
+            hibernating = true
+            scene.render(48_000_000L)
+            assertFalse("Expected backdrop RenderNode to clear on hibernation", bd.hasRecordedOnce)
+            assertTrue("Expected clearRecordCount to increment on hibernation", bd.clearRecordCount > clearsBeforeHibernate)
+
+            // Wake window and verify seamless rendering
+            hibernating = false
+            val wokenImg = scene.render(64_000_000L)
+            assertTrue("Expected backdrop to re-record cleanly on wake", bd.hasRecordedOnce)
+            val png = wokenImg.encodeToData(EncodedImageFormat.PNG)?.bytes
+            assertTrue("Expected valid non-empty PNG after wake", (png?.size ?: 0) > 200)
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
     fun skottiePoolLeasesReleaseCompletelyOnWindowHibernation(): Unit = runBlocking {
         SkottieAnimationPool.clear()
         // Pre-populate the pool so remember() synchronously hits cached animations in headless composition.
@@ -990,4 +1065,727 @@ class DesktopMediaGpuMemoryTest {
         assertTrue("Fit preview needs larger bitmap-space sigma to match on-screen blur after downscale", fitSigma > cropSigma * 2f)
     }
 
+    @Test
+    fun cachedRegionBackdropRefreshesAfterScrollBypassSettleInsideOwnedLayerWithoutStaleLockIn() {
+        var bgColor by mutableStateOf(Color(0xFFFF1744)) // Pre-scroll red sticker
+        var scrollOffset by mutableIntStateOf(0)
+        var scrolling by mutableStateOf(false)
+        var hoverTick by mutableIntStateOf(0)
+        var cachedBackdropRef: CachedCombinedRegionBackdrop? = null
+        val wallpaper = ChatWallpaper(
+            type = ChatWallpaperType.SOLID,
+            primaryColor = 0xFF101010.toInt(),
+            secondaryColor = 0xFF101010.toInt(),
+        )
+        val scene = ImageComposeScene(
+            width = 360,
+            height = 280,
+            density = Density(1f),
+        ) {
+            HikariaDesktopTheme(
+                themeMode = ThemeMode.DARK,
+                liquidGlassEnabled = true,
+                wallpaper = wallpaper,
+                glassSettings = LiuliGlassSettings(materialStyle = GlassMaterialStyle.LIQUID, bubbleClear = true),
+            ) {
+                val rootLayer = rememberSinglePassLayerBackdrop()
+                val chatLayer = rememberSinglePassLayerBackdrop()
+                val panelCoordsRef = remember { arrayOf<LayoutCoordinates?>(null) }
+                val cachedBackdrop = remember(rootLayer, chatLayer) {
+                    CachedCombinedRegionBackdrop(
+                        first = rootLayer,
+                        second = chatLayer,
+                        contentKeyProvider = { scrollOffset },
+                        bypassCacheProvider = { scrolling },
+                        snapshotPaddingPx = 48,
+                        anchorRegionCoordsProvider = { panelCoordsRef[0] },
+                    )
+                }
+                cachedBackdropRef = cachedBackdrop
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(rootLayer, staticContentKey = "solid-root")
+                            .background(Color(0xFF101010)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(chatLayer)
+                            .background(bgColor),
+                    )
+                    CompositionLocalProvider(
+                        LocalLiquidBackdrop provides cachedBackdrop,
+                        LocalLiquidRootBackdrop provides rootLayer,
+                    ) {
+                        // Child OwnedLayer (.graphicsLayer) mirrors ChatStickerPanelHost / DropletGlassMorphContainer
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .graphicsLayer { translationY = 0f },
+                        ) {
+                            GlassPanel(
+                                role = GlassPanelRole.POPOVER,
+                                elevated = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .size(width = 200.dp, height = 120.dp)
+                                    .onPlaced { if (it.isAttached) panelCoordsRef[0] = it }
+                                    .drawBehind {
+                                        @Suppress("UNUSED_EXPRESSION")
+                                        hoverTick
+                                    },
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            var nowNs = 0L
+            val stepNs = 16_000_000L
+            scene.render(nowNs)
+            nowNs += stepNs
+            var img = scene.render(nowNs)
+            val bd = cachedBackdropRef!!
+            assertEquals("Initial settled state should capture once", 1, bd.snapshotCaptureCount)
+            val r0 = (readSkiaImagePixel(img, 180, 140) ushr 16) and 0xFF
+            val g0 = (readSkiaImagePixel(img, 180, 140) ushr 8) and 0xFF
+            assertTrue("Initial glass must show blurred red backdrop (r=$r0, g=$g0)", r0 > g0 + 20)
+
+            // Active scrolling inside child OwnedLayer across multiple frames must track live updates
+            scrolling = true
+            scrollOffset = 50
+            bgColor = Color(0xFF00E676)
+            nowNs += stepNs
+            scene.render(nowNs)
+
+            scrollOffset = 120
+            bgColor = Color(0xFF2979FF)
+            nowNs += stepNs
+            img = scene.render(nowNs)
+            val bLive = readSkiaImagePixel(img, 180, 140) and 0xFF
+            val rLive = (readSkiaImagePixel(img, 180, 140) ushr 16) and 0xFF
+            assertTrue("Mid-scroll glass inside OwnedLayer must NOT freeze on scroll Frame 1 (r=$rLive, b=$bLive)", bLive > rLive + 20)
+
+            // Stop scrolling AND settle onto final GREEN background on the exact same transition frame:
+            // OwnedLayer updates BEFORE chatLayer records green — must NEVER lock pre-settle BLUE!
+            scrolling = false
+            scrollOffset = 200
+            bgColor = Color(0xFF00E676)
+            nowNs += stepNs
+            scene.render(nowNs)
+            nowNs += stepNs
+            img = scene.render(nowNs)
+
+            val settledArgb = readSkiaImagePixel(img, 180, 140)
+            val settledR = (settledArgb ushr 16) and 0xFF
+            val settledG = (settledArgb ushr 8) and 0xFF
+            val settledB = settledArgb and 0xFF
+            assertTrue(
+                "Post-scroll settled glass MUST display fresh green pixels, never frozen red/blue (r=$settledR, g=$settledG, b=$settledB)",
+                settledG > settledR + 20 && settledG > settledB + 20,
+            )
+            val capturesAfterSettle = bd.snapshotCaptureCount
+            assertTrue("Settled glass should capture fresh post-scroll snapshot (caps=$capturesAfterSettle)", capturesAfterSettle >= 2)
+
+            // Subsequent hover redraws must reuse the settled green snapshot with zero extra captures
+            for (i in 1..5) {
+                hoverTick += 1
+                nowNs += stepNs
+                img = scene.render(nowNs)
+            }
+            assertEquals("Idle/hover redraws after settle must NOT re-capture", capturesAfterSettle, bd.snapshotCaptureCount)
+            val steadyArgb = readSkiaImagePixel(img, 180, 140)
+            val steadyG = (steadyArgb ushr 8) and 0xFF
+            val steadyB = steadyArgb and 0xFF
+            assertTrue("Steady-state glass must remain green (g=$steadyG, b=$steadyB)", steadyG > steadyB + 20)
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun cachedRegionBackdropMultiSiblingPanelsAndCursorBlinkNeverLockStalePixels() {
+        var bgColor by mutableStateOf(Color(0xFFFF1744))
+        var contentVersion by mutableIntStateOf(1)
+        var chatBlinkTick by mutableIntStateOf(0)
+        var siblingHoverTick by mutableIntStateOf(0)
+        var cachedBackdropRef: CachedCombinedRegionBackdrop? = null
+        var chatLayerRef: SinglePassLayerBackdrop? = null
+        val wallpaper = ChatWallpaper(
+            type = ChatWallpaperType.SOLID,
+            primaryColor = 0xFF101010.toInt(),
+            secondaryColor = 0xFF101010.toInt(),
+        )
+        val scene = ImageComposeScene(
+            width = 360,
+            height = 240,
+            density = Density(1f),
+        ) {
+            HikariaDesktopTheme(
+                themeMode = ThemeMode.DARK,
+                liquidGlassEnabled = true,
+                wallpaper = wallpaper,
+                glassSettings = LiuliGlassSettings(materialStyle = GlassMaterialStyle.LIQUID, bubbleClear = true),
+            ) {
+                val rootLayer = rememberSinglePassLayerBackdrop()
+                val chatLayer = rememberSinglePassLayerBackdrop()
+                chatLayerRef = chatLayer
+                val containerCoordsRef = remember { arrayOf<LayoutCoordinates?>(null) }
+                val cachedBackdrop = remember(rootLayer, chatLayer) {
+                    CachedCombinedRegionBackdrop(
+                        first = rootLayer,
+                        second = chatLayer,
+                        contentKeyProvider = { contentVersion },
+                        bypassCacheProvider = { false },
+                        snapshotPaddingPx = 48,
+                        anchorRegionCoordsProvider = { containerCoordsRef[0] },
+                    )
+                }
+                cachedBackdropRef = cachedBackdrop
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(rootLayer, staticContentKey = "solid-root")
+                            .background(Color(0xFF101010)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(chatLayer)
+                            .drawBehind {
+                                @Suppress("UNUSED_EXPRESSION")
+                                chatBlinkTick
+                                drawRect(bgColor)
+                            },
+                    )
+                    CompositionLocalProvider(
+                        LocalLiquidBackdrop provides cachedBackdrop,
+                        LocalLiquidRootBackdrop provides rootLayer,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .graphicsLayer { translationY = 0f }
+                                .onPlaced { if (it.isAttached) containerCoordsRef[0] = it }
+                                .drawBehind {
+                                    @Suppress("UNUSED_EXPRESSION")
+                                    siblingHoverTick
+                                },
+                        ) {
+                            // Sibling #1 (CAPSULE) and Sibling #2 (POPOVER) share one CachedCombinedRegionBackdrop
+                            GlassPanel(
+                                role = GlassPanelRole.CAPSULE,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.size(width = 160.dp, height = 100.dp),
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
+                            GlassPanel(
+                                role = GlassPanelRole.POPOVER,
+                                elevated = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.size(width = 160.dp, height = 100.dp),
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            var nowNs = 0L
+            val stepNs = 16_000_000L
+            scene.render(nowNs)
+            nowNs += stepNs
+            scene.render(nowNs)
+            val bd = cachedBackdropRef!!
+            val chatBd = chatLayerRef!!
+            val capsAfterInit = bd.snapshotCaptureCount
+            assertTrue("Both blur buckets should capture initially (caps=$capsAfterInit)", capsAfterInit in 1..2)
+
+            // Simulate 10 idle cursor-blink redraws of chatLayer (advancing recordVersion while contentKey is unchanged)
+            val verBeforeBlinks = chatBd.recordVersion
+            for (i in 1..10) {
+                chatBlinkTick += 1
+                nowNs += stepNs
+                scene.render(nowNs)
+            }
+            assertTrue("Cursor blinks should advance chatLayer.recordVersion", chatBd.recordVersion >= verBeforeBlinks + 10)
+            assertEquals("Idle cursor blinks must NOT re-capture snapshots", capsAfterInit, bd.snapshotCaptureCount)
+
+            // Now change content from RED to BLUE: neither Sibling #1 nor Sibling #2 may lock stale RED!
+            bgColor = Color(0xFF2979FF)
+            contentVersion = 2
+            nowNs += stepNs
+            scene.render(nowNs)
+            nowNs += stepNs
+            var img = scene.render(nowNs)
+
+            val sib1Argb = readSkiaImagePixel(img, 100, 120)
+            val sib2Argb = readSkiaImagePixel(img, 260, 120)
+            assertTrue(
+                "Sibling #1 must refresh to blue (r=${(sib1Argb ushr 16) and 0xFF}, b=${sib1Argb and 0xFF})",
+                (sib1Argb and 0xFF) > ((sib1Argb ushr 16) and 0xFF) + 20,
+            )
+            assertTrue(
+                "Sibling #2 must refresh to blue without locking stale red (r=${(sib2Argb ushr 16) and 0xFF}, b=${sib2Argb and 0xFF})",
+                (sib2Argb and 0xFF) > ((sib2Argb ushr 16) and 0xFF) + 20,
+            )
+
+            val capsAfterRefresh = bd.snapshotCaptureCount
+            for (i in 1..5) {
+                siblingHoverTick += 1
+                nowNs += stepNs
+                img = scene.render(nowNs)
+            }
+            assertEquals("Post-refresh sibling hovers must hit fresh cache", capsAfterRefresh, bd.snapshotCaptureCount)
+            val sib2Steady = readSkiaImagePixel(img, 260, 120)
+            assertTrue(
+                "Sibling #2 must remain blue on subsequent cache hits",
+                (sib2Steady and 0xFF) > ((sib2Steady ushr 16) and 0xFF) + 20,
+            )
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun desktopMediaDecodeClockBumpIsSnapshotObservableAndRefreshesGlassWithoutManualRedraw(): Unit = runBlocking {
+        val backingColor = AtomicReference(Color(0xFFFF1744))
+        val wallpaper = ChatWallpaper(
+            type = ChatWallpaperType.SOLID,
+            primaryColor = 0xFF101010.toInt(),
+            secondaryColor = 0xFF101010.toInt(),
+        )
+        val scene = ImageComposeScene(
+            width = 320,
+            height = 240,
+            density = Density(1f),
+        ) {
+            HikariaDesktopTheme(
+                themeMode = ThemeMode.DARK,
+                liquidGlassEnabled = true,
+                wallpaper = wallpaper,
+                glassSettings = LiuliGlassSettings(materialStyle = GlassMaterialStyle.LIQUID, bubbleClear = true),
+            ) {
+                val rootLayer = rememberSinglePassLayerBackdrop()
+                val chatLayer = rememberSinglePassLayerBackdrop()
+                val cachedBackdrop = remember(rootLayer, chatLayer) {
+                    CachedCombinedRegionBackdrop(
+                        first = rootLayer,
+                        second = chatLayer,
+                        contentKeyProvider = { DesktopMediaDecodeClock.version },
+                        bypassCacheProvider = { false },
+                        snapshotPaddingPx = 32,
+                    )
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(rootLayer, staticContentKey = "solid-root")
+                            .background(Color(0xFF101010)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(chatLayer)
+                            .drawBehind { drawRect(backingColor.get()) },
+                    )
+                    CompositionLocalProvider(
+                        LocalLiquidBackdrop provides cachedBackdrop,
+                        LocalLiquidRootBackdrop provides rootLayer,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .graphicsLayer { translationY = 0f },
+                        ) {
+                            GlassPanel(
+                                role = GlassPanelRole.POPOVER,
+                                elevated = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.size(width = 180.dp, height = 100.dp),
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            var nowNs = 0L
+            val stepNs = 16_000_000L
+            scene.render(nowNs)
+            nowNs += stepNs
+            var img = scene.render(nowNs)
+            val initArgb = readSkiaImagePixel(img, 160, 120)
+            assertTrue("Initial glass must show red placeholder", ((initArgb ushr 16) and 0xFF) > ((initArgb ushr 8) and 0xFF) + 20)
+
+            // Mirror real UI-thread CachedMediaImage lifecycle: async worker finishes decoding on Dispatchers.IO,
+            // resumes on UI thread, assigns decoded content state, and ONLY THEN bumps DesktopMediaDecodeClock.
+            // Also verify prewarming/loading bundled QQ faces off-UI does NOT fire spurious clock bumps!
+            val verBeforePrewarm = DesktopMediaDecodeClock.version
+            withContext(Dispatchers.IO) {
+                loadBundledQqFaceBitmap(14, targetSizePx = 64)
+            }
+            assertEquals(
+                "Background QQ face prewarm must NOT fire spurious DesktopMediaDecodeClock bumps",
+                verBeforePrewarm,
+                DesktopMediaDecodeClock.version,
+            )
+
+            val decodedColor = withContext(Dispatchers.IO) { Color(0xFF00E676) }
+            val verBefore = DesktopMediaDecodeClock.version
+            backingColor.set(decodedColor)
+            DesktopMediaDecodeClock.bump()
+            assertTrue("DesktopMediaDecodeClock.version must advance monotonically", DesktopMediaDecodeClock.version > verBefore)
+
+            nowNs += stepNs
+            scene.render(nowNs)
+            nowNs += stepNs
+            img = scene.render(nowNs)
+            val freshArgb = readSkiaImagePixel(img, 160, 120)
+            val r = (freshArgb ushr 16) and 0xFF
+            val g = (freshArgb ushr 8) and 0xFF
+            assertTrue("UI-thread DesktopMediaDecodeClock.bump() must refresh glass to green (r=$r, g=$g)", g > r + 20)
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun staticRootBackdropVersionWakesOwnedLayerGlassWhenAsyncWallpaperDecodeCompletes() {
+        var wallpaperKey by mutableStateOf("loading-solid")
+        var wallpaperColor by mutableStateOf(Color(0xFF101010))
+        var rootLayerRef: SinglePassLayerBackdrop? = null
+        var cachedBackdropRef: CachedCombinedRegionBackdrop? = null
+        val wallpaper = ChatWallpaper(
+            type = ChatWallpaperType.SOLID,
+            primaryColor = 0xFF101010.toInt(),
+            secondaryColor = 0xFF101010.toInt(),
+        )
+        val scene = ImageComposeScene(
+            width = 320,
+            height = 220,
+            density = Density(1f),
+        ) {
+            HikariaDesktopTheme(
+                themeMode = ThemeMode.DARK,
+                liquidGlassEnabled = true,
+                wallpaper = wallpaper,
+                glassSettings = LiuliGlassSettings(materialStyle = GlassMaterialStyle.LIQUID, bubbleClear = true),
+            ) {
+                val rootLayer = rememberSinglePassLayerBackdrop()
+                val chatLayer = rememberSinglePassLayerBackdrop()
+                rootLayerRef = rootLayer
+                val cachedBackdrop = remember(rootLayer, chatLayer) {
+                    CachedCombinedRegionBackdrop(
+                        first = rootLayer,
+                        second = chatLayer,
+                        contentKeyProvider = { rootLayer.staticRecordVersion },
+                        bypassCacheProvider = { false },
+                        snapshotPaddingPx = 32,
+                    )
+                }
+                cachedBackdropRef = cachedBackdrop
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(rootLayer, staticContentKey = wallpaperKey)
+                            .background(wallpaperColor),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(chatLayer),
+                    )
+                    CompositionLocalProvider(
+                        LocalLiquidBackdrop provides cachedBackdrop,
+                        LocalLiquidRootBackdrop provides rootLayer,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .graphicsLayer { translationY = 0f },
+                        ) {
+                            GlassPanel(
+                                role = GlassPanelRole.POPOVER,
+                                elevated = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.size(width = 180.dp, height = 100.dp),
+                            ) {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            var nowNs = 0L
+            val stepNs = 16_000_000L
+            repeat(3) {
+                scene.render(nowNs)
+                nowNs += stepNs
+            }
+            val rootBd = rootLayerRef!!
+            val bd = cachedBackdropRef!!
+            assertEquals(1L, rootBd.staticRecordVersion)
+            assertEquals(1, bd.snapshotCaptureCount)
+
+            // Async wallpaper image finishes decoding -> staticContentKey updates -> staticRecordVersion wakes OwnedLayer glass!
+            wallpaperKey = "decoded-wallpaper"
+            wallpaperColor = Color(0xFF00E676)
+            var img = scene.render(nowNs)
+            repeat(3) {
+                nowNs += stepNs
+                img = scene.render(nowNs)
+            }
+            assertEquals(2L, rootBd.staticRecordVersion)
+            val argb = readSkiaImagePixel(img, 160, 110)
+            val r = (argb ushr 16) and 0xFF
+            val g = (argb ushr 8) and 0xFF
+            assertTrue("OwnedLayer glass must wake and refresh to green wallpaper (r=$r, g=$g)", g > r + 20)
+
+            // Idle frames after wallpaper swap must NOT bump staticRecordVersion or re-capture!
+            val capsAfterSwap = bd.snapshotCaptureCount
+            for (i in 1..5) {
+                nowNs += stepNs
+                scene.render(nowNs)
+            }
+            assertEquals(2L, rootBd.staticRecordVersion)
+            assertEquals(capsAfterSwap, bd.snapshotCaptureCount)
+        } finally {
+            scene.close()
+        }
+    }
+
+    @Test
+    fun cachedEdgeBlurOverlayRefreshesAfterBypassAndPopupFallbackSupportsLiquidRootBackdrop() {
+        // 1) CachedEdgeBlurOverlayNode inside child OwnedLayer refreshes cleanly after bypass true -> false
+        var bgColor by mutableStateOf(Color(0xFFFF1744))
+        var keyVersion by mutableIntStateOf(1)
+        var bypass by mutableStateOf(false)
+        val wallpaper = ChatWallpaper(
+            type = ChatWallpaperType.SOLID,
+            primaryColor = 0xFF00E676.toInt(),
+            secondaryColor = 0xFF00E676.toInt(),
+        )
+        val edgeScene = ImageComposeScene(
+            width = 320,
+            height = 200,
+            density = Density(1f),
+        ) {
+            HikariaDesktopTheme(
+                themeMode = ThemeMode.DARK,
+                liquidGlassEnabled = true,
+                wallpaper = wallpaper,
+                glassSettings = LiuliGlassSettings(materialStyle = GlassMaterialStyle.LIQUID, bubbleClear = true),
+            ) {
+                val chatLayer = rememberSinglePassLayerBackdrop()
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF101010))) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(chatLayer)
+                            .background(bgColor),
+                    )
+                    // Opaque blocker between chatLayer and edgeOverlay so pixel readback at (160, 30)
+                    // measures strictly what CachedEdgeBlurOverlayNode draws (never underlying chatLayer).
+                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF101010)))
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(64.dp)
+                            .graphicsLayer { translationY = 0f }
+                            .liquidChatMessageEdgeBlurOverlay(
+                                contentBackdrop = chatLayer,
+                                fromTop = true,
+                                contentKeyProvider = { keyVersion },
+                                bypassCacheProvider = { bypass },
+                            ),
+                    )
+                }
+            }
+        }
+        try {
+            var nowNs = 0L
+            val stepNs = 16_000_000L
+            edgeScene.render(nowNs)
+            nowNs += stepNs
+            edgeScene.render(nowNs)
+
+            bypass = true
+            bgColor = Color(0xFF2979FF)
+            keyVersion = 2
+            nowNs += stepNs
+            edgeScene.render(nowNs)
+
+            bypass = false
+            bgColor = Color(0xFF00E676)
+            keyVersion = 3
+            nowNs += stepNs
+            edgeScene.render(nowNs)
+            nowNs += stepNs
+            val img = edgeScene.render(nowNs)
+            val edgeArgb = readSkiaImagePixel(img, 160, 30)
+            val g = (edgeArgb ushr 8) and 0xFF
+            val b = edgeArgb and 0xFF
+            val r = (edgeArgb ushr 16) and 0xFF
+            assertTrue("Edge blur overlay must reflect fresh green after bypass settle (r=$r, g=$g, b=$b)", g > b + 20 && g > r + 20)
+        } finally {
+            edgeScene.close()
+        }
+
+        // 2) PopupWindowAlignedBackdrop Frame-0 fallback in LIQUID mode uses LocalLiquidRootBackdrop (when LocalRootBackdrop == null)
+        val popupScene = ImageComposeScene(
+            width = 320,
+            height = 220,
+            density = Density(1f),
+        ) {
+            HikariaDesktopTheme(
+                themeMode = ThemeMode.DARK,
+                liquidGlassEnabled = true,
+                wallpaper = wallpaper,
+                glassSettings = LiuliGlassSettings(materialStyle = GlassMaterialStyle.LIQUID, bubbleClear = true),
+            ) {
+                val rootLayer = rememberSinglePassLayerBackdrop()
+                val unrecordedSceneLayer = rememberSinglePassLayerBackdrop()
+                val popupBackdrop = remember(unrecordedSceneLayer) {
+                    PopupWindowAlignedBackdrop(
+                        delegate = unrecordedSceneLayer,
+                        popupWindowOriginProvider = { IntOffset.Zero },
+                    )
+                }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .singlePassLayerBackdrop(rootLayer, staticContentKey = "green-root")
+                            .background(Color(0xFF00E676)),
+                    )
+                    CompositionLocalProvider(
+                        LocalRootBackdrop provides null,
+                        LocalLiquidRootBackdrop provides rootLayer,
+                        LocalLiquidBackdrop provides popupBackdrop,
+                    ) {
+                        GlassPanel(
+                            role = GlassPanelRole.POPOVER,
+                            elevated = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size(width = 180.dp, height = 100.dp),
+                        ) {
+                            Box(modifier = Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            val img = popupScene.render(0L)
+            val argb = readSkiaImagePixel(img, 160, 110)
+            val r = (argb ushr 16) and 0xFF
+            val g = (argb ushr 8) and 0xFF
+            assertTrue(
+                "Liquid-mode Frame-0 Popup fallback must sample LocalLiquidRootBackdrop green (r=$r, g=$g)",
+                g > r + 20,
+            )
+        } finally {
+            popupScene.close()
+        }
+    }
+
+    @Test
+    fun staticWallpaperSnapshotBackdropUpdatesSampledPixelsWhenScrolledInsideOwnedLayer() {
+        // Split wallpaper bitmap: top half RED, bottom half BLUE
+        val splitWallpaperBmp = Surface.makeRasterN32Premul(200, 200).use { s ->
+            org.jetbrains.skia.Paint().use { p ->
+                p.color = 0xFFFF1744.toInt()
+                s.canvas.drawRect(org.jetbrains.skia.Rect.makeXYWH(0f, 0f, 200f, 100f), p)
+                p.color = 0xFF2979FF.toInt()
+                s.canvas.drawRect(org.jetbrains.skia.Rect.makeXYWH(0f, 100f, 200f, 100f), p)
+            }
+            s.makeImageSnapshot().use { it.toComposeImageBitmap() }
+        }
+        var bubbleOffsetYDp by mutableFloatStateOf(10f)
+        val wallpaper = ChatWallpaper(
+            type = ChatWallpaperType.SOLID,
+            primaryColor = 0xFF101010.toInt(),
+            secondaryColor = 0xFF101010.toInt(),
+        )
+        val scene = ImageComposeScene(
+            width = 200,
+            height = 200,
+            density = Density(1f),
+        ) {
+            HikariaDesktopTheme(
+                themeMode = ThemeMode.DARK,
+                liquidGlassEnabled = true,
+                wallpaper = wallpaper,
+                glassSettings = LiuliGlassSettings(materialStyle = GlassMaterialStyle.LIQUID, bubbleClear = true),
+            ) {
+                val rootCoordsRef = remember { arrayOf<LayoutCoordinates?>(null) }
+                val staticSnapshot = remember(splitWallpaperBmp) {
+                    StaticPanelWallpaperSnapshot(
+                        bitmap = splitWallpaperBmp,
+                        fitCover = true,
+                        rootCoordsProvider = { rootCoordsRef[0] },
+                    )
+                }
+                CompositionLocalProvider(
+                    LocalPreBlurredPanelSnapshot provides staticSnapshot,
+                    LocalBackdrop provides null,
+                    LocalLiquidBackdrop provides null,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF101010))
+                            .onPlaced { if (it.isAttached) rootCoordsRef[0] = it },
+                    ) {
+                        // Bubble wrapped in child OwnedLayer (.graphicsLayer), matching ChatMessageListItem (L_item_k)
+                        Box(
+                            modifier = Modifier
+                                .offset(x = 40.dp, y = bubbleOffsetYDp.dp)
+                                .graphicsLayer { alpha = 1f }
+                                .size(width = 120.dp, height = 60.dp)
+                                .liuliBackdropBlur(shape = RoundedCornerShape(12.dp)),
+                        )
+                    }
+                }
+            }
+        }
+        try {
+            var nowNs = 0L
+            val imgTop = scene.render(nowNs)
+            val topArgb = readSkiaImagePixel(imgTop, 100, 40)
+            val topR = (topArgb ushr 16) and 0xFF
+            val topB = topArgb and 0xFF
+            assertTrue("Bubble in top half must sample red wallpaper (r=$topR, b=$topB)", topR > topB + 25)
+
+            // Translate bubble into bottom half (simulating LazyColumn scrolling L_item_k)
+            bubbleOffsetYDp = 120f
+            nowNs += 16_000_000L
+            val imgBottom = scene.render(nowNs)
+            val botArgb = readSkiaImagePixel(imgBottom, 100, 150)
+            val botR = (botArgb ushr 16) and 0xFF
+            val botB = botArgb and 0xFF
+            assertTrue("Scrolled bubble in bottom half must sample blue wallpaper, never frozen red (r=$botR, b=$botB)", botB > botR + 25)
+        } finally {
+            scene.close()
+        }
+    }
 }

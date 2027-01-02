@@ -1457,12 +1457,20 @@ fun WindowScope.ChatPane(
     val rootSinglePassBackdrop = (rootBackdrop as? SinglePassLayerBackdrop)
         ?: (liquidRootBackdrop as? SinglePassLayerBackdrop)
     val currentRoomIdForBackdropState = rememberUpdatedState(room.roomId)
+    val currentTopOverlayHeightDpState = rememberUpdatedState(topOverlayHeightDp)
+    val currentBottomOverlayHeightDpState = rememberUpdatedState(bottomOverlayHeightDp)
     val currentSettledBottomPaddingDpState = rememberUpdatedState(settledListBottomPaddingDp)
+    val currentHasScheduledBannerState = rememberUpdatedState(scheduledMessagesForRoom.isNotEmpty())
+    val currentPanelShiftPxProvider = rememberUpdatedState<() -> Int>({
+        with(density) { computeAllBottomPanelsListTranslationPx() }.toInt()
+    })
     val chatBackdropRegionSources = remember(
         rootSinglePassBackdrop,
         chatContentBackdrop,
         listState,
         messagesState,
+        bottomOffsetState,
+        contentReveal,
         selectionModeState,
         selectedIdsState,
         highlightedMessageIdState,
@@ -1479,13 +1487,58 @@ fun WindowScope.ChatPane(
                 contentKeyProvider = {
                     val list = messagesState.value
                     val last = list.lastOrNull()
+                    val visibleItems = listState.layoutInfo.visibleItemsInfo
+                    val bottomOff = bottomOffsetState.value
+                    val bottomItem = visibleItems.firstOrNull()
+                    val bottomChronoIdx = bottomItem?.index?.let {
+                        ChatListScrollMath.lazyToChronoIndex(it, list.size, bottomOff)
+                    }
+                    val bottomMsg = bottomChronoIdx?.let { list.getOrNull(it) }
+                    val topItem = visibleItems.lastOrNull()
+                    val topChronoIdx = topItem?.index?.let {
+                        ChatListScrollMath.lazyToChronoIndex(it, list.size, bottomOff)
+                    }
+                    val topMsg = topChronoIdx?.let { list.getOrNull(it) }
+                    // O(N_visible) rolling content/reactions/deleted hash covering middle-of-viewport
+                    // edits behind StickerPanel, context menus, and floating bars (zero allocations).
+                    var visibleMessagesHash = 1
+                    for (i in 0 until visibleItems.size) {
+                        val itemInfo = visibleItems[i]
+                        val chronoIdx = ChatListScrollMath.lazyToChronoIndex(itemInfo.index, list.size, bottomOff)
+                        val msg = chronoIdx?.let { list.getOrNull(it) }
+                        var h = itemInfo.index * 31 + itemInfo.offset
+                        h = h * 31 + itemInfo.size
+                        if (msg != null) {
+                            h = h * 31 + msg.id.hashCode()
+                            h = h * 31 + msg.content.hashCode()
+                            h = h * 31 + msg.reactions.hashCode()
+                            h = h * 31 + if (msg.deleted) 1231 else 1237
+                            h = h * 31 + if (msg.reveal) 1231 else 1237
+                        }
+                        visibleMessagesHash = visibleMessagesHash * 31 + h
+                    }
+                    val chatRecordedSize = chatContentBackdrop?.recordedSize
                     ChatBackdropRegionSnapshotKey(
                         roomId = currentRoomIdForBackdropState.value,
-                        rootVersion = rootSinglePassBackdrop?.recordVersion ?: 0L,
-                        chatWidth = chatContentBackdrop?.lastRecordedSize?.width ?: 0,
-                        chatHeight = chatContentBackdrop?.lastRecordedSize?.height ?: 0,
+                        rootVersion = rootSinglePassBackdrop?.staticRecordVersion ?: 0L,
+                        chatWidth = chatRecordedSize?.width ?: 0,
+                        chatHeight = chatRecordedSize?.height ?: 0,
                         firstVisibleIndex = listState.firstVisibleItemIndex,
                         firstVisibleOffset = listState.firstVisibleItemScrollOffset,
+                        visibleItemCount = visibleItems.size,
+                        visibleMessagesHash = visibleMessagesHash,
+                        bottomMessageId = bottomMsg?.id,
+                        bottomMessageContentHash = bottomMsg?.content?.hashCode() ?: 0,
+                        bottomMessageReactionsHash = bottomMsg?.reactions?.hashCode() ?: 0,
+                        bottomMessageDeleted = bottomMsg?.deleted == true,
+                        topVisibleIndex = topItem?.index ?: -1,
+                        topVisibleOffset = topItem?.offset ?: 0,
+                        topVisibleSize = topItem?.size ?: 0,
+                        topVisibleKey = topItem?.key,
+                        topMessageId = topMsg?.id,
+                        topMessageContentHash = topMsg?.content?.hashCode() ?: 0,
+                        topMessageReactionsHash = topMsg?.reactions?.hashCode() ?: 0,
+                        topMessageDeleted = topMsg?.deleted == true,
                         messageCount = list.size,
                         lastMessageId = last?.id,
                         lastMessageReactions = last?.reactions,
@@ -1495,13 +1548,19 @@ fun WindowScope.ChatPane(
                         selectionMode = selectionModeState.value,
                         selectedCount = selectedIdsState.value.size,
                         highlightedMessageId = highlightedMessageIdState.value,
+                        topOverlayHeightDp = currentTopOverlayHeightDpState.value.value.toInt(),
+                        bottomOverlayHeightDp = currentBottomOverlayHeightDpState.value.value.toInt(),
                         settledBottomPaddingDp = currentSettledBottomPaddingDpState.value.value.toInt(),
+                        panelShiftPx = currentPanelShiftPxProvider.value.invoke(),
+                        hasScheduledBanner = currentHasScheduledBannerState.value,
+                        contentRevealSettled = contentReveal.value >= 0.999f,
                         focusedMessageKey = messageFocusController.focusedMessageKey,
                         isFocusSettled = messageFocusController.isActive && !messageFocusController.isAnimating,
                     )
                 },
                 bypassCacheProvider = {
                     listState.isScrollInProgress ||
+                        contentReveal.value < 0.999f ||
                         stickerDisplacement.isAnimating ||
                         attachDisplacement.isAnimating ||
                         replyDisplacement.isAnimating ||
@@ -2049,90 +2108,108 @@ fun WindowScope.ChatPane(
 
                 // 滚动时顶部居中悬浮日期胶囊（点击打开按日期跳转子界面）
                 val scheduledBannerOffsetDp = if (scheduledMessagesForRoom.isNotEmpty()) 54.dp else 0.dp
-                DesktopChatFloatingDateOverlay(
-                    roomId = room.roomId,
-                    listState = listState,
-                    messageItemMetasState = messageItemMetasState,
-                    bottomOffsetState = bottomOffsetState,
-                    readyRoomIdState = readyRoomIdState,
-                    isProgrammaticScrollingState = isProgrammaticScrollingState,
-                    jumpPulseSeqState = floatingDateJumpPulseSeqState,
-                    enabled = !selectionMode && !showSessionSearch,
-                    onClick = onOpenDateCalendarCallback,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .graphicsLayer {
-                            alpha = messageFocusController.unfocusedAlpha(0.32f)
-                        }
-                        .padding(top = topOverlayHeightDp + scheduledBannerOffsetDp + 10.dp),
-                )
+                WithCachedRegionBackdrop(resetKey = room.roomId) {
+                    DesktopChatFloatingDateOverlay(
+                        roomId = room.roomId,
+                        listState = listState,
+                        messageItemMetasState = messageItemMetasState,
+                        bottomOffsetState = bottomOffsetState,
+                        readyRoomIdState = readyRoomIdState,
+                        isProgrammaticScrollingState = isProgrammaticScrollingState,
+                        jumpPulseSeqState = floatingDateJumpPulseSeqState,
+                        enabled = !selectionMode && !showSessionSearch,
+                        onClick = onOpenDateCalendarCallback,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .graphicsLayer {
+                                alpha = messageFocusController.unfocusedAlpha(0.32f)
+                            }
+                            .padding(top = topOverlayHeightDp + scheduledBannerOffsetDp + 10.dp),
+                    )
+                }
 
                 // 顶部未读定位横幅与 @提及 跳转横幅
-                ChatUnreadAndMentionBannersHost(
-                    roomId = room.roomId,
-                    isGroup = room.isGroup,
-                    store = store,
-                    messages = messages,
-                    windowState = windowState,
-                    unreadTracker = unreadTracker,
-                    mentionTracker = mentionTracker,
-                    unreadTrackerVersionState = unreadTrackerVersionState,
-                    mentionTrackerVersionState = mentionTrackerVersionState,
-                    isJumpingToMentionState = isJumpingToMentionState,
-                    oldestVisibleChronoIndexState = oldestVisibleChronoIndexState,
-                    newestVisibleChronoIndexState = newestVisibleChronoIndexState,
-                    onJumpToMessage = onJumpToMessageCallback,
-                    onJumpToNextMention = onJumpToNextMentionCallback,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .graphicsLayer {
-                            alpha = messageFocusController.unfocusedAlpha(0.32f)
-                        }
-                        .padding(top = topOverlayHeightDp + scheduledBannerOffsetDp + 10.dp, end = 16.dp),
-                )
+                val bannersCoordsRef = remember(room.roomId) { arrayOf<LayoutCoordinates?>(null) }
+                val bannersCoordsProvider = remember(bannersCoordsRef) { { bannersCoordsRef[0] } }
+                WithCachedRegionBackdrop(
+                    resetKey = room.roomId,
+                    anchorRegionCoordsProvider = bannersCoordsProvider,
+                ) {
+                    ChatUnreadAndMentionBannersHost(
+                        roomId = room.roomId,
+                        isGroup = room.isGroup,
+                        store = store,
+                        messages = messages,
+                        windowState = windowState,
+                        unreadTracker = unreadTracker,
+                        mentionTracker = mentionTracker,
+                        unreadTrackerVersionState = unreadTrackerVersionState,
+                        mentionTrackerVersionState = mentionTrackerVersionState,
+                        isJumpingToMentionState = isJumpingToMentionState,
+                        oldestVisibleChronoIndexState = oldestVisibleChronoIndexState,
+                        newestVisibleChronoIndexState = newestVisibleChronoIndexState,
+                        onJumpToMessage = onJumpToMessageCallback,
+                        onJumpToNextMention = onJumpToNextMentionCallback,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .graphicsLayer {
+                                alpha = messageFocusController.unfocusedAlpha(0.32f)
+                            }
+                            .padding(top = topOverlayHeightDp + scheduledBannerOffsetDp + 10.dp, end = 16.dp)
+                            .onPlaced { coords ->
+                                bannersCoordsRef[0] = coords.takeIf {
+                                    it.isAttached && it.size.width > 0 && it.size.height > 0
+                                }
+                            },
+                    )
+                }
 
                 // 右下角回底 / 返回跳转浮钮
                 val jumpButtonBottomExtraDp by animateDpAsState(
                     targetValue = if (selectionMode) 48.dp else 10.dp,
                     label = "desktopJumpButtonSelectionOffset",
                 )
-                ChatJumpBottomButtonHost(
-                    windowState = windowState,
-                    jumpNavigator = jumpNavigator,
-                    jumpStateVersionState = jumpStateVersionState,
-                    isAtBottomState = isAtBottomState,
-                    onClick = onJumpBackOrBottomCallback,
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .graphicsLayer {
-                            translationY = computeAllBottomPanelsListTranslationPx()
-                            alpha = messageFocusController.unfocusedAlpha(0.32f)
-                        }
-                        .padding(end = 16.dp, bottom = settledListBottomPaddingDp + jumpButtonBottomExtraDp),
-                )
-
-                // 多选模式底部分界线与“选到这里（xx 条）”浮钮
-                if (selectionMode) {
-                    DesktopMultiSelectToHereOverlay(
-                        roomId = room.roomId,
-                        listState = listState,
-                        messagesState = messagesState,
-                        selectedIdsState = selectedIdsState,
-                        bottomOffsetState = bottomOffsetState,
-                        lineFromContainerBottomDp = settledListBottomPaddingDp +
-                            MultiSelectToHereLayoutMetrics.DESKTOP_LINE_OFFSET_ABOVE_BAR_DP,
+                WithCachedRegionBackdrop(resetKey = room.roomId) {
+                    ChatJumpBottomButtonHost(
+                        windowState = windowState,
+                        jumpNavigator = jumpNavigator,
+                        jumpStateVersionState = jumpStateVersionState,
+                        isAtBottomState = isAtBottomState,
+                        onClick = onJumpBackOrBottomCallback,
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .zIndex(2.5f)
+                            .align(Alignment.BottomEnd)
                             .graphicsLayer {
                                 translationY = computeAllBottomPanelsListTranslationPx()
                                 alpha = messageFocusController.unfocusedAlpha(0.32f)
                             }
-                            .padding(
-                                bottom = settledListBottomPaddingDp +
-                                    MultiSelectToHereLayoutMetrics.DESKTOP_STRIP_GAP_ABOVE_BAR_DP,
-                            ),
+                            .padding(end = 16.dp, bottom = settledListBottomPaddingDp + jumpButtonBottomExtraDp),
                     )
+                }
+
+                // 多选模式底部分界线与“选到这里（xx 条）”浮钮
+                if (selectionMode) {
+                    WithCachedRegionBackdrop(resetKey = room.roomId) {
+                        DesktopMultiSelectToHereOverlay(
+                            roomId = room.roomId,
+                            listState = listState,
+                            messagesState = messagesState,
+                            selectedIdsState = selectedIdsState,
+                            bottomOffsetState = bottomOffsetState,
+                            lineFromContainerBottomDp = settledListBottomPaddingDp +
+                                MultiSelectToHereLayoutMetrics.DESKTOP_LINE_OFFSET_ABOVE_BAR_DP,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .zIndex(2.5f)
+                                .graphicsLayer {
+                                    translationY = computeAllBottomPanelsListTranslationPx()
+                                    alpha = messageFocusController.unfocusedAlpha(0.32f)
+                                }
+                                .padding(
+                                    bottom = settledListBottomPaddingDp +
+                                        MultiSelectToHereLayoutMetrics.DESKTOP_STRIP_GAP_ABOVE_BAR_DP,
+                                ),
+                        )
+                    }
                 }
 
                 // 贴纸表情面板浮层：首次打开时按需挂载；关闭超过 120 秒或窗口休眠/最小化时自动卸载释放内存
@@ -3724,6 +3801,20 @@ private data class ChatBackdropRegionSnapshotKey(
     val chatHeight: Int,
     val firstVisibleIndex: Int,
     val firstVisibleOffset: Int,
+    val visibleItemCount: Int = 0,
+    val visibleMessagesHash: Int = 0,
+    val bottomMessageId: String? = null,
+    val bottomMessageContentHash: Int = 0,
+    val bottomMessageReactionsHash: Int = 0,
+    val bottomMessageDeleted: Boolean = false,
+    val topVisibleIndex: Int = -1,
+    val topVisibleOffset: Int = 0,
+    val topVisibleSize: Int = 0,
+    val topVisibleKey: Any? = null,
+    val topMessageId: String? = null,
+    val topMessageContentHash: Int = 0,
+    val topMessageReactionsHash: Int = 0,
+    val topMessageDeleted: Boolean = false,
     val messageCount: Int,
     val lastMessageId: String?,
     val lastMessageReactions: Any?,
@@ -3733,7 +3824,12 @@ private data class ChatBackdropRegionSnapshotKey(
     val selectionMode: Boolean = false,
     val selectedCount: Int = 0,
     val highlightedMessageId: String? = null,
+    val topOverlayHeightDp: Int = 0,
+    val bottomOverlayHeightDp: Int = 0,
     val settledBottomPaddingDp: Int = 0,
+    val panelShiftPx: Int = 0,
+    val hasScheduledBanner: Boolean = false,
+    val contentRevealSettled: Boolean = true,
     val focusedMessageKey: String? = null,
     val isFocusSettled: Boolean = false,
 )

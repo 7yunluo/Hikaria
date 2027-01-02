@@ -168,6 +168,7 @@ import im.yunluo7.hikaria.ui.components.chatSenderNameColor
 import im.yunluo7.hikaria.ui.liquid.liuliBackdropBlur
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.DesktopMediaDecodeClock
 import im.yunluo7.hikaria.ui.media.DEFAULT_STATIC_MAX_DIMENSION_PX
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
 import im.yunluo7.hikaria.ui.media.DesktopInteractiveAnimatedEmoji
@@ -4443,6 +4444,7 @@ private fun DesktopReplyThumbnailBox(
                         )
                     if (cached != null) {
                         poster = cached
+                        DesktopMediaDecodeClock.bump()
                         return@LaunchedEffect
                     }
                     scrollMotion?.awaitSettled()
@@ -4454,6 +4456,7 @@ private fun DesktopReplyThumbnailBox(
                     )
                     if (loaded != null) {
                         poster = loaded
+                        DesktopMediaDecodeClock.bump()
                     }
                 }
                 val posterBmp = poster?.bitmap
@@ -4768,6 +4771,7 @@ private fun DesktopChatVideoTile(
                 )
             if (fastPoster != null) {
                 poster = fastPoster
+                DesktopMediaDecodeClock.bump()
                 return@LaunchedEffect
             }
             // Gate ONLY expensive ffmpeg extraction / remote probe behind scroll settle.
@@ -4790,6 +4794,7 @@ private fun DesktopChatVideoTile(
             )
             if (loaded != null) {
                 poster = loaded
+                DesktopMediaDecodeClock.bump()
             }
         }
     }

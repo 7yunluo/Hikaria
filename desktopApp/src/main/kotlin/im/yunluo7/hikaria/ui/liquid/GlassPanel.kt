@@ -11,15 +11,21 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -62,10 +68,13 @@ import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.platform.InspectorInfo
@@ -82,11 +91,15 @@ import com.kyant.backdrop.drawPlainBackdrop as kyantDrawPlainBackdrop
 import com.kyant.backdrop.effects.blur as kyantBlur
 import com.kyant.backdrop.effects.lens as kyantLens
 import com.kyant.backdrop.effects.vibrancy as kyantVibrancy
+import im.yunluo7.hikaria.platform.LocalWindowDeepHibernating
+import im.yunluo7.hikaria.platform.LocalWindowHibernating
 import im.yunluo7.hikaria.ui.animation.DropletGlassMorphContainer
 import im.yunluo7.hikaria.ui.animation.LocalDropletMorphContext
 import im.yunluo7.hikaria.ui.theme.GlassMaterialStyle
 import im.yunluo7.hikaria.ui.theme.LocalLiquidGlass
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.jetbrains.skia.BlendMode as SkiaBlendMode
 import org.jetbrains.skia.ClipMode as SkiaClipMode
 import org.jetbrains.skia.Color4f
@@ -150,6 +163,10 @@ val LocalLiquidBackdrop = staticCompositionLocalOf<KyantBackdrop?> { null }
 class WindowSceneBackdropController(
     val backdrop: SinglePassLayerBackdrop,
 ) {
+    init {
+        backdrop.requiresDeferredSnapshotCapture = true
+    }
+
     var activePopupCount: Int by mutableIntStateOf(0)
         private set
 
@@ -192,9 +209,79 @@ enum class GlassPanelRole {
 internal fun Shape.supportsLiquidLens(): Boolean =
     this is CornerBasedShape
 
-private class PanelCoordsHolder {
-    var coords: LayoutCoordinates? = null
+private class StaticWallpaperSnapshotNode(
+    var snapshot: StaticPanelWallpaperSnapshot,
+    var tintColor: Color,
+) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode, GlobalPositionAwareModifierNode {
+    private var latestCoordinates: LayoutCoordinates? = null
+    private var lastPositionInRoot: Offset = Offset.Unspecified
+    private var lastSize: IntSize = IntSize.Zero
+
+    private fun syncCoordinates(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) return
+        latestCoordinates = coordinates
+        val pos = coordinates.positionInRoot()
+        val sz = coordinates.size
+        if (pos != lastPositionInRoot || sz != lastSize) {
+            lastPositionInRoot = pos
+            lastSize = sz
+            invalidateDraw()
+        }
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        syncCoordinates(coordinates)
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        syncCoordinates(coordinates)
+    }
+
+    override fun onDetach() {
+        latestCoordinates = null
+        lastPositionInRoot = Offset.Unspecified
+        lastSize = IntSize.Zero
+    }
+
+    override fun ContentDrawScope.draw() {
+        drawAlignedWallpaperSnapshot(snapshot, latestCoordinates)
+        if (tintColor.alpha > 0.002f) {
+            drawRect(tintColor)
+        }
+        drawContent()
+    }
 }
+
+private data class StaticWallpaperSnapshotElement(
+    val snapshot: StaticPanelWallpaperSnapshot,
+    val tintColor: Color,
+) : ModifierNodeElement<StaticWallpaperSnapshotNode>() {
+    override fun create(): StaticWallpaperSnapshotNode = StaticWallpaperSnapshotNode(snapshot, tintColor)
+
+    override fun update(node: StaticWallpaperSnapshotNode) {
+        var dirty = false
+        if (node.snapshot !== snapshot) {
+            node.snapshot = snapshot
+            dirty = true
+        }
+        if (node.tintColor != tintColor) {
+            node.tintColor = tintColor
+            dirty = true
+        }
+        if (dirty) {
+            node.invalidateDraw()
+        }
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "staticWallpaperSnapshotBackdrop"
+    }
+}
+
+private fun Modifier.staticWallpaperSnapshotBackdrop(
+    snapshot: StaticPanelWallpaperSnapshot,
+    tintColor: Color = Color.Transparent,
+): Modifier = this.then(StaticWallpaperSnapshotElement(snapshot, tintColor))
 
 private fun blendGlassColor(a: Color, b: Color, ratio: Float): Color {
     val t = ratio.coerceIn(0f, 1f)
@@ -308,6 +395,42 @@ private val OffscreenLayerBlock: GraphicsLayerScope.() -> Unit = {
     compositingStrategy = CompositingStrategy.Offscreen
 }
 
+private val ClearRecordDensity = Density(1f)
+private val UnsetContentKey = Any()
+
+private fun currentComposeSnapshotId(): Long = Snapshot.current.snapshotId
+
+private object GraphicsLayerNestedSubLayerDetector {
+    private val trackerField = runCatching {
+        GraphicsLayer::class.java.getDeclaredField("childDependenciesTracker").apply { isAccessible = true }
+    }.getOrNull()
+
+    private val dependencyField = runCatching {
+        trackerField?.type?.getDeclaredField("dependency")?.apply { isAccessible = true }
+    }.getOrNull()
+
+    private val dependenciesSetField = runCatching {
+        trackerField?.type?.getDeclaredField("dependenciesSet")?.apply { isAccessible = true }
+    }.getOrNull()
+
+    private val setIsNotEmptyMethod = runCatching {
+        dependenciesSetField?.type?.getMethod("isNotEmpty")
+    }.getOrNull()
+
+    fun hasNestedSubLayers(layer: GraphicsLayer): Boolean {
+        val tf = trackerField ?: return true
+        val df = dependencyField ?: return true
+        val sf = dependenciesSetField ?: return true
+        return runCatching {
+            val tracker = tf.get(layer) ?: return@runCatching false
+            if (df.get(tracker) != null) return@runCatching true
+            val set = sf.get(tracker) ?: return@runCatching false
+            val nonEmpty = setIsNotEmptyMethod?.invoke(set) as? Boolean ?: true
+            nonEmpty
+        }.getOrDefault(true)
+    }
+}
+
 /**
  * 单趟录制的双协议 Backdrop（同时实现 Miuix [Backdrop] 与 Kyant [KyantBackdrop]）。
  *
@@ -334,9 +457,38 @@ class SinglePassLayerBackdrop(
 
     internal var lastStaticKey: Any? = null
     internal var lastRecordedSize: IntSize = IntSize.Zero
+    private val recordedSizeState = mutableStateOf(IntSize.Zero)
+    internal val recordedSize: IntSize
+        get() = recordedSizeState.value
     internal var hasRecordedOnce: Boolean = false
     internal var recordVersion: Long = 0L
+    internal var lastVerifiedSnapshotId: Long = 0L
+    internal var requiresDeferredSnapshotCapture: Boolean = false
+    private val staticRecordVersionState = mutableLongStateOf(0L)
+    internal val staticRecordVersion: Long
+        get() = staticRecordVersionState.longValue
+    internal var clearRecordCount: Int = 0
+        private set
+    internal var onInvalidateDraw: (() -> Unit)? = null
     private var postRecordListeners: MutableList<() -> Unit>? = null
+
+    internal fun updateRecordedSize(size: IntSize) {
+        lastRecordedSize = size
+        if (recordedSizeState.value != size) {
+            recordedSizeState.value = size
+        }
+    }
+
+    internal fun needsDeferredSnapshotCapture(): Boolean =
+        requiresDeferredSnapshotCapture || GraphicsLayerNestedSubLayerDetector.hasNestedSubLayers(graphicsLayer)
+
+    internal fun markStaticRecorded() {
+        staticRecordVersionState.longValue += 1L
+    }
+
+    internal fun requestRedraw() {
+        onInvalidateDraw?.invoke()
+    }
 
     internal fun notifyOnceAfterNextRecord(listener: () -> Unit) {
         val list = postRecordListeners ?: ArrayList<() -> Unit>(2).also { postRecordListeners = it }
@@ -345,8 +497,11 @@ class SinglePassLayerBackdrop(
         }
     }
 
-    internal fun markRecorded() {
-        recordVersion += 1L
+    internal fun markVerified() {
+        val snapId = currentComposeSnapshotId()
+        if (snapId > lastVerifiedSnapshotId) {
+            lastVerifiedSnapshotId = snapId
+        }
         val listeners = postRecordListeners
         if (!listeners.isNullOrEmpty()) {
             postRecordListeners = null
@@ -356,10 +511,39 @@ class SinglePassLayerBackdrop(
         }
     }
 
+    internal fun markRecorded() {
+        recordVersion += 1L
+        markVerified()
+    }
+
     fun invalidateStaticCache() {
         hasRecordedOnce = false
         lastStaticKey = null
-        lastRecordedSize = IntSize.Zero
+        updateRecordedSize(IntSize.Zero)
+    }
+
+    /**
+     * Releases any recorded full-window `RenderNode` (`SkPicture`) display list and all
+     * `sk_sp<SkImage>` references pinned inside [graphicsLayer] by recording an empty 1x1 command
+     * list and resetting static cache state.
+     */
+    fun clearRecordedContent() {
+        val wasRecorded = hasRecordedOnce
+        invalidateStaticCache()
+        lastVerifiedSnapshotId = 0L
+        postRecordListeners = null
+        if (!graphicsLayer.isReleased) {
+            runCatching {
+                graphicsLayer.record(
+                    density = ClearRecordDensity,
+                    layoutDirection = LayoutDirection.Ltr,
+                    size = IntSize(1, 1),
+                ) {}
+            }
+            if (wasRecorded) {
+                clearRecordCount += 1
+            }
+        }
     }
 
     override fun DrawScope.drawBackdrop(
@@ -481,8 +665,16 @@ data class PreBlurredRegionSample(
 )
 
 interface PreBlurredRegionBackdropProvider {
+    val hasRecordedLiveSource: Boolean
+        get() = true
+
     val needsNextFrameRecapture: Boolean
         get() = false
+
+    val pendingDeferredCaptureToken: Long
+        get() = 0L
+
+    fun markDeferredCaptureReady(token: Long) {}
 
     fun registerPostRecordInvalidation(listener: () -> Unit) {}
 
@@ -498,6 +690,35 @@ interface PreBlurredRegionBackdropProvider {
         density: Density,
         coordinates: LayoutCoordinates?,
     )
+}
+
+private fun closePreBlurredSnapshots(
+    map: MutableMap<PreBlurCacheKey, PreBlurredRegionSnapshot>,
+) {
+    if (map.isEmpty()) return
+    for (entry in map.values) {
+        runCatching { entry.image.close() }
+    }
+    map.clear()
+}
+
+private fun putPreBlurredSnapshot(
+    map: LinkedHashMap<PreBlurCacheKey, PreBlurredRegionSnapshot>,
+    key: PreBlurCacheKey,
+    snapshot: PreBlurredRegionSnapshot,
+    maxEntries: Int,
+) {
+    val previous = map.put(key, snapshot)
+    if (previous != null && previous.image !== snapshot.image) {
+        runCatching { previous.image.close() }
+    }
+    while (map.size > maxEntries) {
+        val eldestKey = map.entries.firstOrNull()?.key ?: break
+        val removed = map.remove(eldestKey)
+        if (removed != null && removed.image !== snapshot.image) {
+            runCatching { removed.image.close() }
+        }
+    }
 }
 
 private var nextPreBlurredSnapshotVersion: Long = 1L
@@ -578,6 +799,8 @@ private fun capturePreBlurredLayersSnapshot(
             val skBmp = rawBitmap.asSkiaBitmap()
             skBmp.setImmutable()
             SkiaImage.makeFromBitmap(skBmp)
+        }.also {
+            runCatching { rawBitmap.asSkiaBitmap().close() }
         }.getOrNull() ?: return null
     }
 
@@ -600,7 +823,7 @@ private fun capturePreBlurredLayersSnapshot(
 }
 
 private data class CapturedRegionSnapshot(
-    val bitmap: ImageBitmap,
+    val image: SkiaImage,
     val cropLeft: Int,
     val cropTop: Int,
     val cropWidth: Int,
@@ -619,12 +842,13 @@ private data class CapturedRegionSnapshot(
 }
 
 private fun DrawScope.drawSnapshotWithDownscale(
-    bitmap: ImageBitmap,
+    image: SkiaImage,
     offsetInSnapshotX: Float,
     offsetInSnapshotY: Float,
     downscaleFactor: Int,
     onResidualUpdated: (Float, Float) -> Unit,
 ) {
+    if (image.isClosed) return
     withTransform({
         if (downscaleFactor > 1) {
             val invScale = 1f / downscaleFactor
@@ -640,7 +864,9 @@ private fun DrawScope.drawSnapshotWithDownscale(
             translate(left = -offsetInSnapshotX, top = -offsetInSnapshotY)
         }
     }) {
-        drawImage(bitmap)
+        drawIntoCanvas { composeCanvas ->
+            composeCanvas.skiaCanvas.drawImage(image, 0f, 0f)
+        }
     }
 }
 
@@ -661,21 +887,29 @@ private fun captureCroppedLayersSnapshot(
 ): CapturedRegionSnapshot? {
     if (cropWidth <= 0 || cropHeight <= 0) return null
     if (cropWidth > MAX_REGION_SNAPSHOT_EDGE_PX || cropHeight > MAX_REGION_SNAPSHOT_EDGE_PX) return null
-    val bitmap = runCatching { ImageBitmap(cropWidth, cropHeight) }.getOrNull() ?: return null
-    val canvas = Canvas(bitmap)
-    captureDrawScope.draw(
-        density = density,
-        layoutDirection = layoutDirection,
-        canvas = canvas,
-        size = Size(cropWidth.toFloat(), cropHeight.toFloat()),
-    ) {
-        translate(left = -cropLeft.toFloat(), top = -cropTop.toFloat()) {
-            drawLayers()
+    val rawBitmap = runCatching { ImageBitmap(cropWidth, cropHeight) }.getOrNull() ?: return null
+    val outImage = try {
+        val canvas = Canvas(rawBitmap)
+        captureDrawScope.draw(
+            density = density,
+            layoutDirection = layoutDirection,
+            canvas = canvas,
+            size = Size(cropWidth.toFloat(), cropHeight.toFloat()),
+        ) {
+            translate(left = -cropLeft.toFloat(), top = -cropTop.toFloat()) {
+                drawLayers()
+            }
         }
-    }
-    runCatching { bitmap.asSkiaBitmap().setImmutable() }
+        val skBmp = rawBitmap.asSkiaBitmap()
+        skBmp.setImmutable()
+        SkiaImage.makeFromBitmap(skBmp)
+    } catch (_: Throwable) {
+        null
+    } finally {
+        runCatching { rawBitmap.asSkiaBitmap().close() }
+    } ?: return null
     return CapturedRegionSnapshot(
-        bitmap = bitmap,
+        image = outImage,
         cropLeft = cropLeft,
         cropTop = cropTop,
         cropWidth = cropWidth,
@@ -723,9 +957,31 @@ class PopupWindowAlignedBackdrop(
     private var notifiedCaptured: Boolean = false
     private var requiredRecordVersion: Long = minRecordVersionForCapture
     private var pendingCaptureAfterRecord: Boolean = false
+    private var deferredCaptureToken: Long = 0L
+    private var deferredReadyToken: Long = 0L
+    private var nextDeferredTokenSeq: Long = 1L
+
+    override val hasRecordedLiveSource: Boolean
+        get() = !delegate.graphicsLayer.isReleased &&
+            delegate.hasRecordedOnce &&
+            delegate.lastRecordedSize.width > 0 &&
+            delegate.lastRecordedSize.height > 0
 
     override val needsNextFrameRecapture: Boolean
         get() = pendingCaptureAfterRecord
+
+    override val pendingDeferredCaptureToken: Long
+        get() = if (deferredCaptureToken > 0L && deferredReadyToken != deferredCaptureToken) {
+            deferredCaptureToken
+        } else {
+            0L
+        }
+
+    override fun markDeferredCaptureReady(token: Long) {
+        if (token > 0L && token == deferredCaptureToken) {
+            deferredReadyToken = token
+        }
+    }
 
     override fun registerPostRecordInvalidation(listener: () -> Unit) {
         delegate.notifyOnceAfterNextRecord(listener)
@@ -740,10 +996,21 @@ class PopupWindowAlignedBackdrop(
     internal var snapshotHitCount: Int = 0
         private set
 
+    private fun replaceSnapshot(next: CapturedRegionSnapshot?) {
+        val prev = snapshot
+        snapshot = next
+        if (prev != null && prev.image !== next?.image) {
+            runCatching { prev.image.close() }
+        }
+    }
+
     fun dispose() {
-        snapshot = null
-        preBlurredSnapshots.clear()
+        replaceSnapshot(null)
+        closePreBlurredSnapshots(preBlurredSnapshots)
         notifiedCaptured = false
+        pendingCaptureAfterRecord = false
+        deferredCaptureToken = 0L
+        deferredReadyToken = 0L
     }
 
     private fun computeAlignedOffset(
@@ -791,6 +1058,7 @@ class PopupWindowAlignedBackdrop(
         )
         val existing = preBlurredSnapshots[cacheKey]
         if (existing != null &&
+            !existing.image.isClosed &&
             existing.sourceWidth == srcW &&
             existing.sourceHeight == srcH &&
             existing.covers(reqLeft, reqTop, reqRight, reqBottom)
@@ -809,10 +1077,12 @@ class PopupWindowAlignedBackdrop(
         }
 
         if (existing != null && notifiedCaptured) {
+            // Re-enable root scene recording for expanded/resized popup bounds and invalidate any
+            // previous deferred barrier so fresh pixels capture on Frame T+1 without border smear.
             notifiedCaptured = false
-            preBlurredSnapshots.clear()
-            snapshot = null
             requiredRecordVersion = delegate.recordVersion
+            deferredCaptureToken = 0L
+            deferredReadyToken = 0L
             onSnapshotStateChanged?.invoke(false)
         }
 
@@ -823,6 +1093,19 @@ class PopupWindowAlignedBackdrop(
             delegate.lastRecordedSize.height > 0
 
         if (canCaptureNow && srcW > 0 && srcH > 0) {
+            // When windowSceneBackdrop wraps nested OwnedLayers (e.g., LazyColumn), NEVER bake
+            // mid-loop on Frame T while dirtyLayers[1..N] still hold pre-scroll pixels! Render
+            // live GPU delegate on Frame T and bake on Frame T+1 after withFrameNanos flips ready.
+            if (delegate.needsDeferredSnapshotCapture()) {
+                if (deferredCaptureToken == 0L) {
+                    deferredCaptureToken = nextDeferredTokenSeq++
+                    deferredReadyToken = 0L
+                }
+                if (deferredReadyToken != deferredCaptureToken) {
+                    pendingCaptureAfterRecord = true
+                    return null
+                }
+            }
             val overshootSlack = 24
             var capLeft = (reqLeft - overshootSlack).coerceIn(0, (srcW - 1).coerceAtLeast(0))
             var capTop = (reqTop - overshootSlack).coerceIn(0, (srcH - 1).coerceAtLeast(0))
@@ -862,12 +1145,10 @@ class PopupWindowAlignedBackdrop(
                 drawLayer(delegate.graphicsLayer)
             }
             if (captured != null) {
-                if (preBlurredSnapshots.size >= 4) {
-                    val eldest = preBlurredSnapshots.entries.firstOrNull()?.key
-                    if (eldest != null) preBlurredSnapshots.remove(eldest)
-                }
-                preBlurredSnapshots[cacheKey] = captured
+                putPreBlurredSnapshot(preBlurredSnapshots, cacheKey, captured, maxEntries = 4)
                 pendingCaptureAfterRecord = false
+                deferredCaptureToken = 0L
+                deferredReadyToken = 0L
                 snapshotCaptureCount += 1
                 if (!notifiedCaptured) {
                     notifiedCaptured = true
@@ -885,7 +1166,69 @@ class PopupWindowAlignedBackdrop(
             }
         }
         pendingCaptureAfterRecord = true
+        // Only fall back to undersized existing snapshot if delegate has not recorded live pixels yet;
+        // otherwise return null so LiuliPreBlurredGlassNode draws live delegate across the full submenu
+        // bounds without smearing clamped border pixels (#170 C5).
+        if (!hasRecordedLiveSource && existing != null && !existing.image.isClosed) {
+            return PreBlurredRegionSample(
+                image = existing.image,
+                cropLeft = existing.cropLeft,
+                cropTop = existing.cropTop,
+                downscaleX = existing.downscaleX,
+                downscaleY = existing.downscaleY,
+                offsetInSource = offset,
+                version = existing.version,
+            )
+        }
         return null
+    }
+
+    internal fun DrawScope.drawRootBackdropFallback(
+        rootBackdrop: SinglePassLayerBackdrop,
+        coordinates: LayoutCoordinates?,
+    ): Boolean {
+        val targetCoords = coordinates ?: return false
+        val sourceCoords = rootBackdrop.layerCoordinates ?: return false
+        if (!targetCoords.isAttached || !sourceCoords.isAttached) return false
+        if (rootBackdrop.graphicsLayer.isReleased || !rootBackdrop.hasRecordedOnce) return false
+        val offset = computeAlignedOffset(sourceCoords, targetCoords)
+        with(rootBackdrop) {
+            drawBackdropAtOffset(offset, downscaleFactor = 1)
+        }
+        return true
+    }
+
+    internal fun DrawScope.drawStaticSnapshotFallback(
+        staticSnapshot: StaticPanelWallpaperSnapshot,
+        coordinates: LayoutCoordinates?,
+    ): Boolean {
+        val targetCoords = coordinates ?: return false
+        val rootCoords = staticSnapshot.rootCoordsProvider() ?: return false
+        if (!targetCoords.isAttached || !rootCoords.isAttached) return false
+        val rootW = rootCoords.size.width.toFloat()
+        val rootH = rootCoords.size.height.toFloat()
+        if (rootW <= 1f || rootH <= 1f) return false
+        val bmpW = staticSnapshot.bitmap.width.toFloat()
+        val bmpH = staticSnapshot.bitmap.height.toFloat()
+        if (bmpW <= 1f || bmpH <= 1f) return false
+        val scale = if (staticSnapshot.fitCover) {
+            max(rootW / bmpW, rootH / bmpH)
+        } else {
+            min(rootW / bmpW, rootH / bmpH)
+        }
+        val dstW = (bmpW * scale).roundToInt().coerceAtLeast(1)
+        val dstH = (bmpH * scale).roundToInt().coerceAtLeast(1)
+        val dstX = ((rootW - dstW) * 0.5f).roundToInt()
+        val dstY = ((rootH - dstH) * 0.5f).roundToInt()
+        val offset = computeAlignedOffset(rootCoords, targetCoords)
+        translate(left = -offset.x, top = -offset.y) {
+            drawImage(
+                image = staticSnapshot.bitmap,
+                dstOffset = IntOffset(dstX, dstY),
+                dstSize = IntSize(dstW, dstH),
+            )
+        }
+        return true
     }
 
     override fun DrawScope.drawLivePreBlurFallback(
@@ -954,13 +1297,14 @@ class PopupWindowAlignedBackdrop(
 
         val existing = snapshot
         if (existing != null &&
+            !existing.image.isClosed &&
             existing.sourceWidth == srcW &&
             existing.sourceHeight == srcH &&
             existing.covers(reqLeft, reqTop, reqRight, reqBottom)
         ) {
             snapshotHitCount += 1
             drawSnapshotWithDownscale(
-                bitmap = existing.bitmap,
+                image = existing.image,
                 offsetInSnapshotX = offset.x - existing.cropLeft,
                 offsetInSnapshotY = offset.y - existing.cropTop,
                 downscaleFactor = downscaleFactor,
@@ -972,11 +1316,13 @@ class PopupWindowAlignedBackdrop(
         }
 
         // If a previous snapshot existed but popup grew (e.g. entering a submenu) or window resized,
-        // request root scene recording to re-enable before capturing fresh pixels.
+        // request root scene recording to re-enable WITHOUT discarding the previous snapshot until
+        // fresh pixels are captured (eliminates 1-frame transparent flash).
         if (existing != null && notifiedCaptured) {
             notifiedCaptured = false
-            snapshot = null
             requiredRecordVersion = delegate.recordVersion
+            deferredCaptureToken = 0L
+            deferredReadyToken = 0L
             onSnapshotStateChanged?.invoke(false)
         }
 
@@ -987,6 +1333,22 @@ class PopupWindowAlignedBackdrop(
             delegate.lastRecordedSize.height > 0
 
         if (canCaptureNow && srcW > 0 && srcH > 0) {
+            if (delegate.needsDeferredSnapshotCapture()) {
+                if (deferredCaptureToken == 0L) {
+                    deferredCaptureToken = nextDeferredTokenSeq++
+                    deferredReadyToken = 0L
+                }
+                if (deferredReadyToken != deferredCaptureToken) {
+                    pendingCaptureAfterRecord = true
+                    liveReplayCount += 1
+                    with(delegate) {
+                        drawBackdropAtOffset(offset, downscaleFactor)
+                    }
+                    _offsetResidualX = delegate.offsetResidualX
+                    _offsetResidualY = delegate.offsetResidualY
+                    return
+                }
+            }
             // Union requested target bounds with full resting popup bounds (if known from PopupPositionProvider)
             // so the entire droplet opening animation + settled state shares ONE tight cropped snapshot!
             val overshootSlack = 24
@@ -1026,14 +1388,17 @@ class PopupWindowAlignedBackdrop(
                 drawLayer(delegate.graphicsLayer)
             }
             if (captured != null) {
-                snapshot = captured
+                replaceSnapshot(captured)
+                pendingCaptureAfterRecord = false
+                deferredCaptureToken = 0L
+                deferredReadyToken = 0L
                 snapshotCaptureCount += 1
                 if (!notifiedCaptured) {
                     notifiedCaptured = true
                     onSnapshotStateChanged?.invoke(true)
                 }
                 drawSnapshotWithDownscale(
-                    bitmap = captured.bitmap,
+                    image = captured.image,
                     offsetInSnapshotX = offset.x - captured.cropLeft,
                     offsetInSnapshotY = offset.y - captured.cropTop,
                     downscaleFactor = downscaleFactor,
@@ -1045,7 +1410,20 @@ class PopupWindowAlignedBackdrop(
             }
         }
 
-        if (delegate.graphicsLayer.isReleased) return
+        if (!hasRecordedLiveSource && existing != null && !existing.image.isClosed) {
+            drawSnapshotWithDownscale(
+                image = existing.image,
+                offsetInSnapshotX = offset.x - existing.cropLeft,
+                offsetInSnapshotY = offset.y - existing.cropTop,
+                downscaleFactor = downscaleFactor,
+            ) { rx, ry ->
+                _offsetResidualX = rx
+                _offsetResidualY = ry
+            }
+            return
+        }
+
+        if (delegate.graphicsLayer.isReleased || !delegate.hasRecordedOnce) return
         liveReplayCount += 1
         with(delegate) {
             drawBackdropAtOffset(offset, downscaleFactor)
@@ -1087,13 +1465,101 @@ class CachedCombinedRegionBackdrop(
     private var snapshot: CapturedRegionSnapshot? = null
     private val preBlurredSnapshots = LinkedHashMap<PreBlurCacheKey, PreBlurredRegionSnapshot>(4, 0.75f, true)
     private var pendingTransitionCapture: Boolean = false
+    private var lastObservedContentKey: Any? = UnsetContentKey
+    private var wasBypassing: Boolean = false
+    private var deferredCaptureToken: Long = 0L
+    private var deferredCaptureReadyToken: Long = 0L
+    private var nextDeferredTokenSeq: Long = 1L
+    private var requiredSnapshotIdForImmediate: Long = 0L
+    private var lastRequestedImmediateRedrawSnapId: Long = -1L
+    private var awaitingRecordVersionAdvance: Boolean = false
+    private var staleFirstRecordVersion: Long = -1L
+    private var staleSecondRecordVersion: Long = -1L
+    private var lastScheduledDrawCombinedToken: Long = 0L
+    private var hasPendingUnionBounds: Boolean = false
+    private var pendingUnionLeft: Int = 0
+    private var pendingUnionTop: Int = 0
+    private var pendingUnionRight: Int = 0
+    private var pendingUnionBottom: Int = 0
+    private val drawCombinedWakeState = mutableLongStateOf(0L)
+    internal var postFrameWakeScheduler: ((token: Long) -> Unit)? = null
+
+    override val hasRecordedLiveSource: Boolean
+        get() = (first != null && !first.graphicsLayer.isReleased && first.hasRecordedOnce) ||
+            (second != null && !second.graphicsLayer.isReleased && second.hasRecordedOnce)
 
     override val needsNextFrameRecapture: Boolean
         get() = pendingTransitionCapture
 
+    override val pendingDeferredCaptureToken: Long
+        get() = if (deferredCaptureToken > 0L && deferredCaptureReadyToken != deferredCaptureToken) {
+            deferredCaptureToken
+        } else {
+            0L
+        }
+
+    override fun markDeferredCaptureReady(token: Long) {
+        if (token > 0L && token == deferredCaptureToken) {
+            deferredCaptureReadyToken = token
+        }
+    }
+
+    internal fun notifyDrawCombinedWake() {
+        drawCombinedWakeState.longValue += 1L
+    }
+
+    private fun clearPendingUnionBounds() {
+        hasPendingUnionBounds = false
+        pendingUnionLeft = 0
+        pendingUnionTop = 0
+        pendingUnionRight = 0
+        pendingUnionBottom = 0
+    }
+
+    private fun unionPendingBounds(left: Int, top: Int, right: Int, bottom: Int) {
+        if (!hasPendingUnionBounds) {
+            hasPendingUnionBounds = true
+            pendingUnionLeft = left
+            pendingUnionTop = top
+            pendingUnionRight = right
+            pendingUnionBottom = bottom
+        } else {
+            pendingUnionLeft = min(pendingUnionLeft, left)
+            pendingUnionTop = min(pendingUnionTop, top)
+            pendingUnionRight = max(pendingUnionRight, right)
+            pendingUnionBottom = max(pendingUnionBottom, bottom)
+        }
+    }
+
+    private fun needsDeferredFrameBarrier(): Boolean =
+        (first != null && first.needsDeferredSnapshotCapture()) ||
+            (second != null && second.needsDeferredSnapshotCapture())
+
+    private fun armDeferredBarrier(): Long {
+        val next = nextDeferredTokenSeq++
+        deferredCaptureToken = next
+        deferredCaptureReadyToken = 0L
+        return next
+    }
+
     override fun registerPostRecordInvalidation(listener: () -> Unit) {
-        first?.notifyOnceAfterNextRecord(listener)
-        second?.notifyOnceAfterNextRecord(listener)
+        val req = requiredSnapshotIdForImmediate
+        val needFirst = first != null && (
+            !first.hasRecordedOnce ||
+                awaitingRecordVersionAdvance ||
+                (req > 0L && first.lastVerifiedSnapshotId < req)
+            )
+        val needSecond = second != null && (
+            !second.hasRecordedOnce ||
+                awaitingRecordVersionAdvance ||
+                (req > 0L && second.lastVerifiedSnapshotId < req)
+            )
+        if (needFirst) first?.notifyOnceAfterNextRecord(listener)
+        if (needSecond) second?.notifyOnceAfterNextRecord(listener)
+        if (!needFirst && !needSecond) {
+            first?.notifyOnceAfterNextRecord(listener)
+            second?.notifyOnceAfterNextRecord(listener)
+        }
     }
 
     internal var liveReplayCount: Int = 0
@@ -1105,14 +1571,59 @@ class CachedCombinedRegionBackdrop(
     internal var snapshotHitCount: Int = 0
         private set
 
+    private fun replaceSnapshot(next: CapturedRegionSnapshot?) {
+        val prev = snapshot
+        snapshot = next
+        if (prev != null && prev.image !== next?.image) {
+            runCatching { prev.image.close() }
+        }
+    }
+
+    private fun areSourcesFreshForImmediateSnapshot(): Boolean {
+        val req = requiredSnapshotIdForImmediate
+        if (req <= 0L) return true
+        val firstFresh = first == null || first.lastVerifiedSnapshotId >= req
+        val secondFresh = second == null || second.lastVerifiedSnapshotId >= req
+        return firstFresh && secondFresh
+    }
+
+    private fun requestStaleSourcesRedrawOnceImmediate() {
+        val req = requiredSnapshotIdForImmediate
+        if (req <= 0L || lastRequestedImmediateRedrawSnapId >= req) return
+        lastRequestedImmediateRedrawSnapId = req
+        if (first != null && first.lastVerifiedSnapshotId < req) {
+            first.requestRedraw()
+        }
+        if (second != null && second.lastVerifiedSnapshotId < req) {
+            second.requestRedraw()
+        }
+    }
+
+    private fun resetFreshnessState() {
+        pendingTransitionCapture = false
+        lastObservedContentKey = UnsetContentKey
+        wasBypassing = false
+        deferredCaptureToken = 0L
+        deferredCaptureReadyToken = 0L
+        requiredSnapshotIdForImmediate = 0L
+        lastRequestedImmediateRedrawSnapId = -1L
+        awaitingRecordVersionAdvance = false
+        staleFirstRecordVersion = -1L
+        staleSecondRecordVersion = -1L
+        lastScheduledDrawCombinedToken = 0L
+        clearPendingUnionBounds()
+    }
+
     fun invalidate() {
-        snapshot = null
-        preBlurredSnapshots.clear()
+        replaceSnapshot(null)
+        closePreBlurredSnapshots(preBlurredSnapshots)
+        resetFreshnessState()
     }
 
     fun dispose() {
-        snapshot = null
-        preBlurredSnapshots.clear()
+        replaceSnapshot(null)
+        closePreBlurredSnapshots(preBlurredSnapshots)
+        resetFreshnessState()
     }
 
     override fun resolvePreBlurredSample(
@@ -1128,16 +1639,30 @@ class CachedCombinedRegionBackdrop(
         val primaryCoords = primarySource.layerCoordinates
         if (primaryCoords == null || !primaryCoords.isAttached) return null
 
+        val firstReady = first == null || (!first.graphicsLayer.isReleased && first.hasRecordedOnce)
+        val secondReady = second == null || (!second.graphicsLayer.isReleased && second.hasRecordedOnce)
+        val firstVer = first?.recordVersion ?: 0L
+        val secondVer = second?.recordVersion ?: 0L
+
         if (bypassCacheProvider()) {
-            snapshot = null
-            preBlurredSnapshots.clear()
-            pendingTransitionCapture = false
+            // Keep reading contentKeyProvider() inside observeReads so child OwnedLayers
+            // (e.g., StickerPanel) stay subscribed to scroll/displacement state changes while bypassing.
+            val liveKey = contentKeyProvider()
+            replaceSnapshot(null)
+            closePreBlurredSnapshots(preBlurredSnapshots)
+            wasBypassing = true
+            lastObservedContentKey = liveKey
+            deferredCaptureReadyToken = 0L
+            awaitingRecordVersionAdvance = false
+            clearPendingUnionBounds()
+            pendingTransitionCapture = !firstReady || !secondReady
             return null
         }
 
-        val firstReady = first == null || (!first.graphicsLayer.isReleased && first.hasRecordedOnce)
-        val secondReady = second == null || (!second.graphicsLayer.isReleased && second.hasRecordedOnce)
         if (!firstReady || !secondReady) {
+            if (needsDeferredFrameBarrier() && pendingDeferredCaptureToken == 0L) {
+                armDeferredBarrier()
+            }
             pendingTransitionCapture = true
             return null
         }
@@ -1158,14 +1683,52 @@ class CachedCombinedRegionBackdrop(
             .coerceIn(reqTop + 1, srcH.coerceAtLeast(reqTop + 1))
 
         val currentContentKey = contentKeyProvider()
-        val firstVer = first?.recordVersion ?: 0L
-        val secondVer = second?.recordVersion ?: 0L
         val cacheKey = PreBlurCacheKey(
             blurBucket = (blurRadiusPx * 2f).roundToInt().coerceAtLeast(0),
             vibrancy = vibrancy,
         )
+
+        val deferBarrier = needsDeferredFrameBarrier()
+        val firstObservation = lastObservedContentKey === UnsetContentKey
+        val keyChanged = !firstObservation && lastObservedContentKey != currentContentKey
+        if (wasBypassing || keyChanged || firstObservation) {
+            // Inspect ALL cached blur buckets (not just preBlurredSnapshots[cacheKey]) so multi-role
+            // sibling panels in one WithCachedRegionBackdrop never miss a stale record (#170 C3).
+            val prevSnapshot = snapshot
+            val hadUnchangedRecordVersion = keyChanged && (
+                preBlurredSnapshots.values.any {
+                    firstVer == it.firstRecordVersion && secondVer == it.secondRecordVersion
+                } || (prevSnapshot != null && firstVer == prevSnapshot.firstRecordVersion && secondVer == prevSnapshot.secondRecordVersion)
+            )
+            wasBypassing = false
+            lastObservedContentKey = currentContentKey
+            clearPendingUnionBounds()
+            if (!firstObservation) {
+                replaceSnapshot(null)
+                closePreBlurredSnapshots(preBlurredSnapshots)
+            }
+            if (deferBarrier) {
+                // Compose 1.12 RootNodeOwner updates dirtyLayers[0..N] in FIFO order: outer OwnedLayer
+                // runs ChatMessageEdgeFadeNode + glass BEFORE inner LazyColumn OwnedLayers update.
+                // NEVER CPU-rasterize on Frame T; render 100% fresh LIVE GPU drawLayer fallback on
+                // Frame T and bake on Frame T+1 strictly after withFrameNanos flips the barrier!
+                armDeferredBarrier()
+                awaitingRecordVersionAdvance = false
+            } else {
+                requiredSnapshotIdForImmediate = currentComposeSnapshotId()
+                if (hadUnchangedRecordVersion) {
+                    awaitingRecordVersionAdvance = true
+                    staleFirstRecordVersion = firstVer
+                    staleSecondRecordVersion = secondVer
+                } else if (!keyChanged) {
+                    awaitingRecordVersionAdvance = false
+                }
+            }
+        }
+
         val existing = preBlurredSnapshots[cacheKey]
         if (existing != null &&
+            !existing.image.isClosed &&
             existing.contentKey == currentContentKey &&
             existing.sourceWidth == srcW &&
             existing.sourceHeight == srcH &&
@@ -1184,21 +1747,87 @@ class CachedCombinedRegionBackdrop(
             )
         }
 
-        if (existing != null &&
-            existing.contentKey != currentContentKey &&
-            firstVer == existing.firstRecordVersion &&
-            secondVer == existing.secondRecordVersion
-        ) {
-            preBlurredSnapshots.remove(cacheKey)
-            pendingTransitionCapture = true
-            return null
+        val overshootSlack = 24
+        if (deferBarrier) {
+            if (existing != null) {
+                // Panel resized/moved or a second same-bucket sibling sits outside existing crop:
+                // union existing crop + new requested bounds so all siblings converge in one bake
+                // with zero ping-pong thrashing (#179/#180 #1). If the post-frame barrier already
+                // passed for this settled contentKey, bake the unioned crop immediately!
+                unionPendingBounds(
+                    existing.cropLeft,
+                    existing.cropTop,
+                    existing.cropLeft + existing.cropWidth,
+                    existing.cropTop + existing.cropHeight,
+                )
+                unionPendingBounds(
+                    reqLeft - overshootSlack,
+                    reqTop - overshootSlack,
+                    reqRight + overshootSlack,
+                    reqBottom + overshootSlack,
+                )
+                if (deferredCaptureToken == 0L) {
+                    preBlurredSnapshots.remove(cacheKey)?.let { removed ->
+                        runCatching { removed.image.close() }
+                    }
+                    armDeferredBarrier()
+                }
+            } else if (deferredCaptureToken == 0L) {
+                armDeferredBarrier()
+            }
+            if (deferredCaptureReadyToken != deferredCaptureToken) {
+                unionPendingBounds(
+                    reqLeft - overshootSlack,
+                    reqTop - overshootSlack,
+                    reqRight + overshootSlack,
+                    reqBottom + overshootSlack,
+                )
+                pendingTransitionCapture = true
+                return null
+            }
+        } else {
+            if (existing != null) {
+                unionPendingBounds(
+                    existing.cropLeft,
+                    existing.cropTop,
+                    existing.cropLeft + existing.cropWidth,
+                    existing.cropTop + existing.cropHeight,
+                )
+                unionPendingBounds(
+                    reqLeft - overshootSlack,
+                    reqTop - overshootSlack,
+                    reqRight + overshootSlack,
+                    reqBottom + overshootSlack,
+                )
+            }
+            if (awaitingRecordVersionAdvance &&
+                (firstVer != staleFirstRecordVersion || secondVer != staleSecondRecordVersion)
+            ) {
+                awaitingRecordVersionAdvance = false
+            }
+            if (!areSourcesFreshForImmediateSnapshot() || awaitingRecordVersionAdvance) {
+                unionPendingBounds(
+                    reqLeft - overshootSlack,
+                    reqTop - overshootSlack,
+                    reqRight + overshootSlack,
+                    reqBottom + overshootSlack,
+                )
+                pendingTransitionCapture = true
+                requestStaleSourcesRedrawOnceImmediate()
+                return null
+            }
         }
 
-        val overshootSlack = 24
         var capLeft = (reqLeft - overshootSlack).coerceIn(0, (srcW - 1).coerceAtLeast(0))
         var capTop = (reqTop - overshootSlack).coerceIn(0, (srcH - 1).coerceAtLeast(0))
         var capRight = (reqRight + overshootSlack).coerceIn(capLeft + 1, srcW.coerceAtLeast(capLeft + 1))
         var capBottom = (reqBottom + overshootSlack).coerceIn(capTop + 1, srcH.coerceAtLeast(capTop + 1))
+        if (hasPendingUnionBounds) {
+            capLeft = min(capLeft, pendingUnionLeft.coerceIn(0, (srcW - 1).coerceAtLeast(0)))
+            capTop = min(capTop, pendingUnionTop.coerceIn(0, (srcH - 1).coerceAtLeast(0)))
+            capRight = max(capRight, pendingUnionRight.coerceIn(capLeft + 1, srcW.coerceAtLeast(capLeft + 1)))
+            capBottom = max(capBottom, pendingUnionBottom.coerceIn(capTop + 1, srcH.coerceAtLeast(capTop + 1)))
+        }
         val anchorCoords = anchorRegionCoordsProvider?.invoke()
         if (anchorCoords != null && anchorCoords.isAttached && anchorCoords.size.width > 0 && anchorCoords.size.height > 0) {
             val anchorOffset = computeOffset(primarySource, anchorCoords)
@@ -1266,11 +1895,7 @@ class CachedCombinedRegionBackdrop(
             }
         } ?: return null
 
-        if (preBlurredSnapshots.size >= 4) {
-            val eldest = preBlurredSnapshots.entries.firstOrNull()?.key
-            if (eldest != null) preBlurredSnapshots.remove(eldest)
-        }
-        preBlurredSnapshots[cacheKey] = captured
+        putPreBlurredSnapshot(preBlurredSnapshots, cacheKey, captured, maxEntries = 4)
         pendingTransitionCapture = false
         snapshotCaptureCount += 1
         return PreBlurredRegionSample(
@@ -1357,14 +1982,24 @@ class CachedCombinedRegionBackdrop(
         val primaryCoords = primarySource.layerCoordinates
         if (primaryCoords == null || !primaryCoords.isAttached) return
 
+        val firstReady = first == null || (!first.graphicsLayer.isReleased && first.hasRecordedOnce)
+        val secondReady = second == null || (!second.graphicsLayer.isReleased && second.hasRecordedOnce)
+        val firstVer = first?.recordVersion ?: 0L
+        val secondVer = second?.recordVersion ?: 0L
+
         if (bypassCacheProvider()) {
-            snapshot = null
+            val liveKey = contentKeyProvider()
+            replaceSnapshot(null)
+            closePreBlurredSnapshots(preBlurredSnapshots)
+            wasBypassing = true
+            lastObservedContentKey = liveKey
+            deferredCaptureReadyToken = 0L
+            awaitingRecordVersionAdvance = false
+            clearPendingUnionBounds()
             drawLiveFallback(targetCoords, downscaleFactor)
             return
         }
 
-        val firstReady = first == null || (!first.graphicsLayer.isReleased && first.hasRecordedOnce)
-        val secondReady = second == null || (!second.graphicsLayer.isReleased && second.hasRecordedOnce)
         if (!firstReady || !secondReady) {
             drawLiveFallback(targetCoords, downscaleFactor)
             return
@@ -1392,10 +2027,41 @@ class CachedCombinedRegionBackdrop(
             .coerceIn(reqTop + 1, srcH.coerceAtLeast(reqTop + 1))
 
         val currentContentKey = contentKeyProvider()
-        val firstVer = first?.recordVersion ?: 0L
-        val secondVer = second?.recordVersion ?: 0L
+        val deferBarrier = needsDeferredFrameBarrier()
+        val firstObservation = lastObservedContentKey === UnsetContentKey
+        val keyChanged = !firstObservation && lastObservedContentKey != currentContentKey
+        if (wasBypassing || keyChanged || firstObservation) {
+            val prevSnapshot = snapshot
+            val hadUnchangedRecordVersion = keyChanged && (
+                preBlurredSnapshots.values.any {
+                    firstVer == it.firstRecordVersion && secondVer == it.secondRecordVersion
+                } || (prevSnapshot != null && firstVer == prevSnapshot.firstRecordVersion && secondVer == prevSnapshot.secondRecordVersion)
+            )
+            wasBypassing = false
+            lastObservedContentKey = currentContentKey
+            clearPendingUnionBounds()
+            if (!firstObservation) {
+                replaceSnapshot(null)
+                closePreBlurredSnapshots(preBlurredSnapshots)
+            }
+            if (deferBarrier) {
+                armDeferredBarrier()
+                awaitingRecordVersionAdvance = false
+            } else {
+                requiredSnapshotIdForImmediate = currentComposeSnapshotId()
+                if (hadUnchangedRecordVersion) {
+                    awaitingRecordVersionAdvance = true
+                    staleFirstRecordVersion = firstVer
+                    staleSecondRecordVersion = secondVer
+                } else if (!keyChanged) {
+                    awaitingRecordVersionAdvance = false
+                }
+            }
+        }
+
         val existing = snapshot
         if (existing != null &&
+            !existing.image.isClosed &&
             existing.contentKey == currentContentKey &&
             existing.sourceWidth == srcW &&
             existing.sourceHeight == srcH &&
@@ -1403,7 +2069,7 @@ class CachedCombinedRegionBackdrop(
         ) {
             snapshotHitCount += 1
             drawSnapshotWithDownscale(
-                bitmap = existing.bitmap,
+                image = existing.image,
                 offsetInSnapshotX = offsetInPrimary.x - existing.cropLeft,
                 offsetInSnapshotY = offsetInPrimary.y - existing.cropTop,
                 downscaleFactor = downscaleFactor,
@@ -1414,28 +2080,91 @@ class CachedCombinedRegionBackdrop(
             return
         }
 
-        // Compose updates OwnedLayer display lists (such as DrawBackdropNode's Offscreen GraphicsLayer)
-        // BEFORE non-layer sibling draw modifiers re-record into SinglePassLayerBackdrop on the same
-        // frame. When contentKey just changed while neither source layer's recordVersion has advanced
-        // yet, render via live RenderNode reference so this frame immediately displays fresh pixels
-        // without locking stale pixels into the snapshot cache; the next draw captures fresh pixels.
-        if (existing != null &&
-            existing.contentKey != currentContentKey &&
-            firstVer == existing.firstRecordVersion &&
-            secondVer == existing.secondRecordVersion
-        ) {
-            snapshot = null
-            drawLiveFallback(targetCoords, downscaleFactor)
-            return
+        val overshootSlack = 24
+        if (deferBarrier) {
+            if (existing != null) {
+                unionPendingBounds(
+                    existing.cropLeft,
+                    existing.cropTop,
+                    existing.cropLeft + existing.cropWidth,
+                    existing.cropTop + existing.cropHeight,
+                )
+                unionPendingBounds(
+                    reqLeft - overshootSlack,
+                    reqTop - overshootSlack,
+                    reqRight + overshootSlack,
+                    reqBottom + overshootSlack,
+                )
+                if (deferredCaptureToken == 0L) {
+                    replaceSnapshot(null)
+                    armDeferredBarrier()
+                }
+            } else if (deferredCaptureToken == 0L) {
+                armDeferredBarrier()
+            }
+            if (deferredCaptureReadyToken != deferredCaptureToken) {
+                // Subscribe DrawBackdropNode to the post-frame wake state strictly while waiting (#180 #3).
+                @Suppress("UNUSED_EXPRESSION")
+                drawCombinedWakeState.longValue
+                unionPendingBounds(
+                    reqLeft - overshootSlack,
+                    reqTop - overshootSlack,
+                    reqRight + overshootSlack,
+                    reqBottom + overshootSlack,
+                )
+                val tok = deferredCaptureToken
+                if (lastScheduledDrawCombinedToken != tok) {
+                    lastScheduledDrawCombinedToken = tok
+                    postFrameWakeScheduler?.invoke(tok)
+                }
+                drawLiveFallback(targetCoords, downscaleFactor)
+                return
+            }
+        } else {
+            if (existing != null) {
+                unionPendingBounds(
+                    existing.cropLeft,
+                    existing.cropTop,
+                    existing.cropLeft + existing.cropWidth,
+                    existing.cropTop + existing.cropHeight,
+                )
+                unionPendingBounds(
+                    reqLeft - overshootSlack,
+                    reqTop - overshootSlack,
+                    reqRight + overshootSlack,
+                    reqBottom + overshootSlack,
+                )
+            }
+            if (awaitingRecordVersionAdvance &&
+                (firstVer != staleFirstRecordVersion || secondVer != staleSecondRecordVersion)
+            ) {
+                awaitingRecordVersionAdvance = false
+            }
+            if (!areSourcesFreshForImmediateSnapshot() || awaitingRecordVersionAdvance) {
+                unionPendingBounds(
+                    reqLeft - overshootSlack,
+                    reqTop - overshootSlack,
+                    reqRight + overshootSlack,
+                    reqBottom + overshootSlack,
+                )
+                requestStaleSourcesRedrawOnceImmediate()
+                drawLiveFallback(targetCoords, downscaleFactor)
+                return
+            }
         }
 
         // Expand capture bounds to cover the full resting anchor region plus spring-overshoot slack
         // (and optional bridge extension) so all droplet animation frames share ONE snapshot capture.
-        val overshootSlack = 24
         var capLeft = (reqLeft - overshootSlack).coerceIn(0, (srcW - 1).coerceAtLeast(0))
         var capTop = (reqTop - overshootSlack).coerceIn(0, (srcH - 1).coerceAtLeast(0))
         var capRight = (reqRight + overshootSlack).coerceIn(capLeft + 1, srcW.coerceAtLeast(capLeft + 1))
         var capBottom = (reqBottom + overshootSlack).coerceIn(capTop + 1, srcH.coerceAtLeast(capTop + 1))
+        if (hasPendingUnionBounds) {
+            capLeft = min(capLeft, pendingUnionLeft.coerceIn(0, (srcW - 1).coerceAtLeast(0)))
+            capTop = min(capTop, pendingUnionTop.coerceIn(0, (srcH - 1).coerceAtLeast(0)))
+            capRight = max(capRight, pendingUnionRight.coerceIn(capLeft + 1, srcW.coerceAtLeast(capLeft + 1)))
+            capBottom = max(capBottom, pendingUnionBottom.coerceIn(capTop + 1, srcH.coerceAtLeast(capTop + 1)))
+        }
         val anchorCoords = anchorRegionCoordsProvider?.invoke()
         if (anchorCoords != null && anchorCoords.isAttached && anchorCoords.size.width > 0 && anchorCoords.size.height > 0) {
             val anchorOffset = computeOffset(primarySource, anchorCoords)
@@ -1503,10 +2232,10 @@ class CachedCombinedRegionBackdrop(
         }
 
         if (captured != null) {
-            snapshot = captured
+            replaceSnapshot(captured)
             snapshotCaptureCount += 1
             drawSnapshotWithDownscale(
-                bitmap = captured.bitmap,
+                image = captured.image,
                 offsetInSnapshotX = offsetInPrimary.x - captured.cropLeft,
                 offsetInSnapshotY = offsetInPrimary.y - captured.cropTop,
                 downscaleFactor = downscaleFactor,
@@ -1550,7 +2279,8 @@ fun WithCachedRegionBackdrop(
     val density = androidx.compose.ui.platform.LocalDensity.current
     val snapshotPadPx = with(density) { 48.dp.roundToPx() }
     val extraBottomPx = with(density) { extraBottomPaddingDp.roundToPx() }
-    val cachedBackdrop = remember(sources, resetKey, snapshotPadPx, extraBottomPx, anchorRegionCoordsProvider) {
+    val postFrameScope = rememberCoroutineScope()
+    val cachedBackdrop = remember(sources, resetKey, snapshotPadPx, extraBottomPx, anchorRegionCoordsProvider, postFrameScope) {
         CachedCombinedRegionBackdrop(
             first = sources.first,
             second = sources.second,
@@ -1559,7 +2289,22 @@ fun WithCachedRegionBackdrop(
             snapshotPaddingPx = snapshotPadPx,
             anchorRegionCoordsProvider = anchorRegionCoordsProvider,
             extraBottomPaddingPx = extraBottomPx,
-        )
+        ).also { bd ->
+            bd.postFrameWakeScheduler = { token ->
+                postFrameScope.launch {
+                    withFrameNanos { }
+                    bd.markDeferredCaptureReady(token)
+                    bd.notifyDrawCombinedWake()
+                }
+            }
+        }
+    }
+    val isHibernating = LocalWindowHibernating.current
+    val isLiveResizing = LocalWindowLiveResizing.current
+    LaunchedEffect(cachedBackdrop, isHibernating, isLiveResizing) {
+        if (isHibernating || isLiveResizing) {
+            cachedBackdrop.dispose()
+        }
     }
     androidx.compose.runtime.DisposableEffect(cachedBackdrop) {
         onDispose {
@@ -1576,7 +2321,26 @@ fun WithCachedRegionBackdrop(
 @Composable
 fun rememberSinglePassLayerBackdrop(): SinglePassLayerBackdrop {
     val graphicsLayer = rememberGraphicsLayer()
-    return remember(graphicsLayer) { SinglePassLayerBackdrop(graphicsLayer) }
+    val backdrop = remember(graphicsLayer) { SinglePassLayerBackdrop(graphicsLayer) }
+    val isHibernating = LocalWindowHibernating.current
+    val prevHibernatingRef = remember(backdrop) { booleanArrayOf(isHibernating) }
+    SideEffect {
+        val wasHibernating = prevHibernatingRef[0]
+        if (wasHibernating != isHibernating) {
+            prevHibernatingRef[0] = isHibernating
+            if (isHibernating) {
+                backdrop.clearRecordedContent()
+            } else {
+                backdrop.requestRedraw()
+            }
+        }
+    }
+    LaunchedEffect(backdrop, isHibernating) {
+        if (isHibernating && backdrop.hasRecordedOnce) {
+            backdrop.clearRecordedContent()
+        }
+    }
+    return backdrop
 }
 
 private class SinglePassBackdropNode(
@@ -1584,11 +2348,17 @@ private class SinglePassBackdropNode(
     var staticContentKey: Any?,
     var enabled: Boolean,
     var enabledProvider: (() -> Boolean)?,
-) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode, ObserverModifierNode {
+) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode, ObserverModifierNode, CompositionLocalConsumerModifierNode {
     var latestCoordinates: LayoutCoordinates? = null
     private var resolvedEnabled: Boolean = enabled
+    val invalidateCallback: () -> Unit = {
+        if (isAttached) {
+            invalidateDraw()
+        }
+    }
 
     override fun onAttach() {
+        backdrop.onInvalidateDraw = invalidateCallback
         syncEnabled(invalidateIfChanged = false)
     }
 
@@ -1606,7 +2376,11 @@ private class SinglePassBackdropNode(
             enabled
         }
         if (next != resolvedEnabled) {
+            val wasEnabled = resolvedEnabled
             resolvedEnabled = next
+            if (wasEnabled && !next) {
+                backdrop.clearRecordedContent()
+            }
             if (invalidateIfChanged) {
                 invalidateDraw()
             }
@@ -1624,11 +2398,19 @@ private class SinglePassBackdropNode(
 
     override fun onDetach() {
         latestCoordinates = null
+        if (backdrop.onInvalidateDraw === invalidateCallback) {
+            backdrop.onInvalidateDraw = null
+        }
         backdrop.layerCoordinates = null
+        backdrop.clearRecordedContent()
     }
 
     override fun ContentDrawScope.draw() {
-        if (!resolvedEnabled) {
+        val hibernating = currentValueOf(LocalWindowHibernating)
+        if (!resolvedEnabled || hibernating) {
+            if (backdrop.hasRecordedOnce) {
+                backdrop.clearRecordedContent()
+            }
             drawContent()
             return
         }
@@ -1654,9 +2436,14 @@ private class SinglePassBackdropNode(
                 this@draw.drawContent()
             }
             backdrop.lastStaticKey = key
-            backdrop.lastRecordedSize = currentSize
+            backdrop.updateRecordedSize(currentSize)
             backdrop.hasRecordedOnce = true
             backdrop.markRecorded()
+            if (key != null) {
+                backdrop.markStaticRecorded()
+            }
+        } else {
+            backdrop.markVerified()
         }
         drawLayer(layer)
     }
@@ -1674,8 +2461,14 @@ private data class SinglePassBackdropElement(
     override fun update(node: SinglePassBackdropNode) {
         var needsInvalidate = false
         if (node.backdrop !== backdrop) {
+            if (node.backdrop.onInvalidateDraw === node.invalidateCallback) {
+                node.backdrop.onInvalidateDraw = null
+            }
             node.backdrop.layerCoordinates = null
             node.backdrop = backdrop
+            if (node.isAttached) {
+                backdrop.onInvalidateDraw = node.invalidateCallback
+            }
             val coords = node.latestCoordinates
             if (coords != null && coords.isAttached) {
                 backdrop.layerCoordinates = coords
@@ -1746,7 +2539,7 @@ private class ChatMessageEdgeFadeNode(
     var bottomFadeHeight: Dp,
     var backingLayer: GraphicsLayer,
     var backdrop: SinglePassLayerBackdrop?,
-) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode {
+) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode, CompositionLocalConsumerModifierNode {
     var latestCoordinates: LayoutCoordinates? = null
     private val layerPaint = Paint()
     private var cachedTopSplitY: Float = -1f
@@ -1754,6 +2547,18 @@ private class ChatMessageEdgeFadeNode(
     private var cachedBottomStartY: Float = -1f
     private var cachedBottomEndY: Float = -1f
     private var cachedBottomBrush: Brush? = null
+    val invalidateCallback: () -> Unit = {
+        if (isAttached) {
+            invalidateDraw()
+        }
+    }
+
+    override fun onAttach() {
+        backdrop?.let {
+            it.requiresDeferredSnapshotCapture = true
+            it.onInvalidateDraw = invalidateCallback
+        }
+    }
 
     override fun onPlaced(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
@@ -1767,7 +2572,11 @@ private class ChatMessageEdgeFadeNode(
 
     override fun onDetach() {
         latestCoordinates = null
+        if (backdrop?.onInvalidateDraw === invalidateCallback) {
+            backdrop?.onInvalidateDraw = null
+        }
         backdrop?.layerCoordinates = null
+        backdrop?.clearRecordedContent()
     }
 
     private fun obtainTopBrush(topSplitY: Float): Brush {
@@ -1803,6 +2612,20 @@ private class ChatMessageEdgeFadeNode(
         val intW = w.roundToInt()
         val intH = h.roundToInt()
         val layer = backdrop?.graphicsLayer ?: backingLayer
+        if (currentValueOf(LocalWindowHibernating)) {
+            backdrop?.clearRecordedContent()
+            if (backdrop == null && !backingLayer.isReleased) {
+                runCatching {
+                    backingLayer.record(
+                        density = ClearRecordDensity,
+                        layoutDirection = LayoutDirection.Ltr,
+                        size = IntSize(1, 1),
+                    ) {}
+                }
+            }
+            drawContent()
+            return
+        }
         if (intW <= 0 || intH <= 0 || layer.isReleased) {
             drawContent()
             return
@@ -1825,7 +2648,8 @@ private class ChatMessageEdgeFadeNode(
             this@draw.drawContent()
         }
         backdrop?.let {
-            it.lastRecordedSize = IntSize(intW, intH)
+            it.requiresDeferredSnapshotCapture = true
+            it.updateRecordedSize(IntSize(intW, intH))
             it.hasRecordedOnce = true
             it.markRecorded()
         }
@@ -1901,8 +2725,15 @@ private data class ChatMessageEdgeFadeElement(
             needsInvalidate = true
         }
         if (node.backdrop !== backdrop) {
+            if (node.backdrop?.onInvalidateDraw === node.invalidateCallback) {
+                node.backdrop?.onInvalidateDraw = null
+            }
             node.backdrop?.layerCoordinates = null
             node.backdrop = backdrop
+            if (node.isAttached) {
+                backdrop?.requiresDeferredSnapshotCapture = true
+                backdrop?.onInvalidateDraw = node.invalidateCallback
+            }
             val coords = node.latestCoordinates
             if (coords != null && coords.isAttached) {
                 backdrop?.layerCoordinates = coords
@@ -1980,7 +2811,7 @@ private class CachedEdgeBlurOverlayNode(
     var blurRadiusDp: Dp,
     var contentKeyProvider: () -> Any?,
     var bypassCacheProvider: () -> Boolean,
-) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode, ObserverModifierNode {
+) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode, ObserverModifierNode, CompositionLocalConsumerModifierNode {
     private var latestCoordinates: LayoutCoordinates? = null
     private val captureDrawScope = CanvasDrawScope()
     private var cachedImage: SkiaImage? = null
@@ -1990,6 +2821,17 @@ private class CachedEdgeBlurOverlayNode(
     private var cachedFromTop: Boolean = fromTop
     private var cachedBlurPx: Float = -1f
     private var cachedSourceVersion: Long = -1L
+    private var requiredSnapshotIdForImmediate: Long = 0L
+    private var lastObservedKey: Any? = UnsetContentKey
+    private var wasBypassing: Boolean = false
+    private var awaitingVersionAdvance: Boolean = false
+    private var staleSourceVersion: Long = -1L
+    private var deferredCaptureToken: Long = 0L
+    private var deferredCaptureReadyToken: Long = 0L
+    private var nextDeferredTokenSeq: Long = 1L
+    private var deferredCaptureJob: Job? = null
+    private var scheduledDeferredToken: Long = 0L
+    private var postRecordWakeJob: Job? = null
 
     private var liveBlurPaint: SkiaPaint? = null
     private var liveBlurFilter: ImageFilter? = null
@@ -2002,6 +2844,31 @@ private class CachedEdgeBlurOverlayNode(
     private val postRecordInvalidate: () -> Unit = {
         if (isAttached) {
             invalidateDraw()
+            if (postRecordWakeJob?.isActive != true) {
+                postRecordWakeJob = coroutineScope.launch {
+                    withFrameNanos { }
+                    if (isAttached) {
+                        invalidateDraw()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scheduleDeferredCaptureAfterFrame(token: Long) {
+        if (token <= 0L) return
+        if (scheduledDeferredToken == token && deferredCaptureJob?.isActive == true) return
+        scheduledDeferredToken = token
+        deferredCaptureJob?.cancel()
+        if (!isAttached) return
+        deferredCaptureJob = coroutineScope.launch {
+            withFrameNanos { }
+            if (token == deferredCaptureToken) {
+                deferredCaptureReadyToken = token
+            }
+            if (isAttached) {
+                invalidateDraw()
+            }
         }
     }
 
@@ -2015,10 +2882,34 @@ private class CachedEdgeBlurOverlayNode(
         }
     }
 
+    private fun releaseCachedImage() {
+        val img = cachedImage
+        cachedImage = null
+        if (img != null) {
+            runCatching { img.close() }
+        }
+    }
+
+    fun resetBackdropState() {
+        deferredCaptureJob?.cancel()
+        deferredCaptureJob = null
+        scheduledDeferredToken = 0L
+        postRecordWakeJob?.cancel()
+        postRecordWakeJob = null
+        releaseCachedImage()
+        cachedKey = null
+        requiredSnapshotIdForImmediate = 0L
+        lastObservedKey = UnsetContentKey
+        wasBypassing = false
+        awaitingVersionAdvance = false
+        staleSourceVersion = -1L
+        deferredCaptureToken = 0L
+        deferredCaptureReadyToken = 0L
+    }
+
     override fun onDetach() {
         latestCoordinates = null
-        cachedImage = null
-        cachedKey = null
+        resetBackdropState()
         liveBlurPaint?.let { p ->
             p.imageFilter = null
             p.close()
@@ -2115,6 +3006,11 @@ private class CachedEdgeBlurOverlayNode(
     }
 
     override fun ContentDrawScope.draw() {
+        if (currentValueOf(LocalWindowHibernating)) {
+            releaseCachedImage()
+            drawContent()
+            return
+        }
         val coords = latestCoordinates
         val sourceCoords = contentBackdrop.layerCoordinates
         if (coords == null || !coords.isAttached || sourceCoords == null || !sourceCoords.isAttached) {
@@ -2142,20 +3038,50 @@ private class CachedEdgeBlurOverlayNode(
         var currentKey: Any? = null
         observeReads {
             bypass = bypassCacheProvider()
-            if (!bypass) {
-                currentKey = contentKeyProvider()
-            }
+            currentKey = contentKeyProvider()
         }
+        val currentVer = contentBackdrop.recordVersion
+        val deferBarrier = contentBackdrop.needsDeferredSnapshotCapture()
         if (bypass) {
-            cachedImage = null
+            releaseCachedImage()
+            wasBypassing = true
+            lastObservedKey = currentKey
+            deferredCaptureReadyToken = 0L
+            awaitingVersionAdvance = false
             drawLiveEdgeBlur(offset, blurPx)
             drawContent()
             return
         }
 
-        val currentVer = contentBackdrop.recordVersion
+        val firstObservation = lastObservedKey === UnsetContentKey
+        val keyChanged = !firstObservation && lastObservedKey != currentKey
+        val geomChanged = cachedImage != null &&
+            (cachedWidth != intW || cachedHeight != intH || cachedFromTop != fromTop || cachedBlurPx != blurPx)
+        if (wasBypassing || keyChanged || firstObservation || geomChanged) {
+            val hadCached = cachedImage != null
+            wasBypassing = false
+            lastObservedKey = currentKey
+            if (!firstObservation) {
+                releaseCachedImage()
+            }
+            if (deferBarrier) {
+                deferredCaptureToken = nextDeferredTokenSeq++
+                deferredCaptureReadyToken = 0L
+                awaitingVersionAdvance = false
+            } else {
+                requiredSnapshotIdForImmediate = currentComposeSnapshotId()
+                if (keyChanged && hadCached && currentVer == cachedSourceVersion) {
+                    awaitingVersionAdvance = true
+                    staleSourceVersion = currentVer
+                } else if (!keyChanged) {
+                    awaitingVersionAdvance = false
+                }
+            }
+        }
+
         val existing = cachedImage
         if (existing != null &&
+            !existing.isClosed &&
             cachedKey == currentKey &&
             cachedWidth == intW &&
             cachedHeight == intH &&
@@ -2176,12 +3102,29 @@ private class CachedEdgeBlurOverlayNode(
             return
         }
 
-        if (existing != null && cachedKey != currentKey && currentVer == cachedSourceVersion) {
-            cachedImage = null
-            drawLiveEdgeBlur(offset, blurPx)
-            drawContent()
-            contentBackdrop.notifyOnceAfterNextRecord(postRecordInvalidate)
-            return
+        if (deferBarrier) {
+            if (deferredCaptureToken == 0L) {
+                deferredCaptureToken = nextDeferredTokenSeq++
+                deferredCaptureReadyToken = 0L
+            }
+            if (deferredCaptureReadyToken != deferredCaptureToken) {
+                releaseCachedImage()
+                drawLiveEdgeBlur(offset, blurPx)
+                drawContent()
+                scheduleDeferredCaptureAfterFrame(deferredCaptureToken)
+                return
+            }
+        } else {
+            if (awaitingVersionAdvance && currentVer != staleSourceVersion) {
+                awaitingVersionAdvance = false
+            }
+            if (contentBackdrop.lastVerifiedSnapshotId < requiredSnapshotIdForImmediate || awaitingVersionAdvance) {
+                releaseCachedImage()
+                drawLiveEdgeBlur(offset, blurPx)
+                drawContent()
+                contentBackdrop.notifyOnceAfterNextRecord(postRecordInvalidate)
+                return
+            }
         }
 
         val ds = if (blurPx >= 16f) 4f else 2f
@@ -2259,6 +3202,10 @@ private class CachedEdgeBlurOverlayNode(
         }.getOrNull()
 
         if (captured != null) {
+            val prev = cachedImage
+            if (prev != null && prev !== captured) {
+                runCatching { prev.close() }
+            }
             cachedImage = captured
             cachedKey = currentKey
             cachedWidth = intW
@@ -2302,6 +3249,7 @@ private data class CachedEdgeBlurOverlayElement(
         var dirty = false
         if (node.contentBackdrop !== contentBackdrop) {
             node.contentBackdrop = contentBackdrop
+            node.resetBackdropState()
             dirty = true
         }
         if (node.fromTop != fromTop) {
@@ -2336,7 +3284,7 @@ fun Modifier.chatMessageEdgeBlurOverlay(
     contentKeyProvider: (() -> Any?)? = null,
     bypassCacheProvider: (() -> Boolean)? = null,
 ): Modifier {
-    if (LocalWindowLiveResizing.current) return this
+    if (LocalWindowLiveResizing.current || LocalWindowHibernating.current) return this
     if (contentBackdrop is SinglePassLayerBackdrop && contentKeyProvider != null) {
         return this.then(
             CachedEdgeBlurOverlayElement(
@@ -2389,7 +3337,7 @@ fun Modifier.liquidChatMessageEdgeBlurOverlay(
     contentKeyProvider: (() -> Any?)? = null,
     bypassCacheProvider: (() -> Boolean)? = null,
 ): Modifier {
-    if (LocalWindowLiveResizing.current) return this
+    if (LocalWindowLiveResizing.current || LocalWindowHibernating.current) return this
     if (contentBackdrop is Backdrop) {
         return chatMessageEdgeBlurOverlay(
             contentBackdrop = contentBackdrop,
@@ -2443,22 +3391,15 @@ fun Modifier.liuliBackdropBlur(
     if (!LocalLiquidGlass.current) return this
 
     val isSamplingRootOnly = LocalBackdrop.current == null && LocalLiquidBackdrop.current == null
-    if (isSamplingRootOnly && blurOverrideDp == null) {
+    if (isSamplingRootOnly && blurOverrideDp == null && !LocalWindowDeepHibernating.current) {
         val staticSnapshot = LocalPreBlurredPanelSnapshot.current
         if (staticSnapshot != null) {
-            val coordsHolder = remember { PanelCoordsHolder() }
             return this
-                .onPlaced { coords ->
-                    if (coords.isAttached) {
-                        coordsHolder.coords = coords
-                    }
-                }
                 .clip(shape)
-                .drawBehind {
-                    drawAlignedWallpaperSnapshot(staticSnapshot, coordsHolder.coords)
-                }
+                .staticWallpaperSnapshotBackdrop(staticSnapshot)
         }
     }
+    if (LocalWindowHibernating.current) return this
 
     val shapeProvider = remember(shape) { { shape } }
     if (liuli.materialStyle == GlassMaterialStyle.LIQUID) {
@@ -2737,12 +3678,45 @@ private class LiuliPreBlurredGlassNode(
     var refAmountDp: Float,
     var depthEffect: Boolean,
     var chromaticAberration: Boolean,
-) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode, ObserverModifierNode {
+) : Modifier.Node(), DrawModifierNode, LayoutAwareModifierNode, ObserverModifierNode, CompositionLocalConsumerModifierNode {
     private var latestCoordinates: LayoutCoordinates? = null
+    private var deferredCaptureJob: Job? = null
+    private var scheduledDeferredToken: Long = 0L
+    private var postRecordWakeJob: Job? = null
 
     private val postRecordInvalidate: () -> Unit = {
         if (isAttached) {
             invalidateDraw()
+            if (postRecordWakeJob?.isActive != true) {
+                postRecordWakeJob = coroutineScope.launch {
+                    withFrameNanos { }
+                    if (isAttached) {
+                        invalidateDraw()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun scheduleRecaptureIfNeeded() {
+        val token = provider.pendingDeferredCaptureToken
+        if (token > 0L) {
+            if (scheduledDeferredToken == token && deferredCaptureJob?.isActive == true) return
+            scheduledDeferredToken = token
+            deferredCaptureJob?.cancel()
+            if (!isAttached) return
+            val currentProvider = provider
+            deferredCaptureJob = coroutineScope.launch {
+                withFrameNanos { }
+                currentProvider.markDeferredCaptureReady(token)
+                if (isAttached) {
+                    invalidateDraw()
+                }
+            }
+            return
+        }
+        if (provider.needsNextFrameRecapture) {
+            provider.registerPostRecordInvalidation(postRecordInvalidate)
         }
     }
 
@@ -2792,39 +3766,45 @@ private class LiuliPreBlurredGlassNode(
         }
     }
 
-    override fun onDetach() {
-        latestCoordinates = null
-        plainAaPaint?.let { p ->
-            p.shader = null
-            p.close()
-        }
-        plainAaPaint = null
-        plainNoAaPaint?.let { p ->
-            p.shader = null
-            p.close()
-        }
-        plainNoAaPaint = null
-        lensPaint?.let { p ->
-            p.shader = null
-            p.close()
-        }
-        lensPaint = null
-        tintPaint?.close()
-        tintPaint = null
+    private fun releaseCachedShaders() {
+        plainAaPaint?.shader = null
+        plainNoAaPaint?.shader = null
+        lensPaint?.shader = null
         cachedBackdropShader?.close()
         cachedBackdropShader = null
         cachedLensShader?.close()
         cachedLensShader = null
-        liveFilterPaint?.let { p ->
-            p.imageFilter = null
-            p.close()
-        }
-        liveFilterPaint = null
+        liveFilterPaint?.imageFilter = null
         cachedLiveFilter?.close()
         cachedLiveFilter = null
         cachedSampleVer = -1L
         cachedLensSampleVer = -1L
         cachedLiveSigma = -1f
+    }
+
+    fun resetProviderState() {
+        deferredCaptureJob?.cancel()
+        deferredCaptureJob = null
+        scheduledDeferredToken = 0L
+        postRecordWakeJob?.cancel()
+        postRecordWakeJob = null
+        releaseCachedShaders()
+    }
+
+    override fun onDetach() {
+        latestCoordinates = null
+        resetProviderState()
+        releaseCachedShaders()
+        plainAaPaint?.close()
+        plainAaPaint = null
+        plainNoAaPaint?.close()
+        plainNoAaPaint = null
+        lensPaint?.close()
+        lensPaint = null
+        tintPaint?.close()
+        tintPaint = null
+        liveFilterPaint?.close()
+        liveFilterPaint = null
     }
 
     private fun obtainTintPaint(color: Color): SkiaPaint? {
@@ -3004,6 +3984,11 @@ private class LiuliPreBlurredGlassNode(
     }
 
     override fun ContentDrawScope.draw() {
+        if (currentValueOf(LocalWindowHibernating)) {
+            releaseCachedShaders()
+            drawContent()
+            return
+        }
         val w = size.width
         val h = size.height
         if (w <= 0.5f || h <= 0.5f) {
@@ -3133,6 +4118,100 @@ private class LiuliPreBlurredGlassNode(
                 }
             }
             drawContent()
+            scheduleRecaptureIfNeeded()
+            return
+        }
+
+        // Frame-0 Popup fallback when windowSceneBackdrop has not recorded yet: fall back to the
+        // always-warm rootBackdrop (with live blur/lens) or pre-blurred staticPanelSnapshot instead
+        // of drawing an empty 1x1 cleared GraphicsLayer (eliminates 1-frame transparent flash!).
+        val popupProvider = provider as? PopupWindowAlignedBackdrop
+        if (popupProvider != null && !provider.hasRecordedLiveSource) {
+            val rootFallback = ((currentValueOf(LocalRootBackdrop) as? SinglePassLayerBackdrop)
+                ?: (currentValueOf(LocalLiquidRootBackdrop) as? SinglePassLayerBackdrop))
+                ?.takeIf { !it.graphicsLayer.isReleased && it.hasRecordedOnce }
+            val staticFallback = if (rootFallback == null) currentValueOf(LocalPreBlurredPanelSnapshot) else null
+            if (rootFallback == null && staticFallback != null) {
+                drawIntoCanvas { composeCanvas ->
+                    val sk = composeCanvas.skiaCanvas
+                    sk.save()
+                    try {
+                        when (outline) {
+                            is Outline.Rounded -> sk.clipRRect(outline.roundRect.toSkiaRRect(), SkiaClipMode.INTERSECT, true)
+                            is Outline.Rectangle -> sk.clipRect(
+                                SkiaRect.makeLTRB(
+                                    outline.rect.left,
+                                    outline.rect.top,
+                                    outline.rect.right,
+                                    outline.rect.bottom,
+                                ),
+                                SkiaClipMode.INTERSECT,
+                                true,
+                            )
+                            is Outline.Generic -> sk.clipPath(outline.path.asSkiaPath(), SkiaClipMode.INTERSECT, true)
+                        }
+                        with(popupProvider) {
+                            drawStaticSnapshotFallback(staticFallback, latestCoordinates)
+                        }
+                        if (tint != null) {
+                            sk.drawRect(SkiaRect.makeWH(w, h), tint)
+                        }
+                    } finally {
+                        sk.restore()
+                    }
+                }
+                drawContent()
+                scheduleRecaptureIfNeeded()
+                return
+            }
+            val sigma = convertBlurRadiusToSigma(blurPx)
+            val filterPaint = obtainLiveFilterPaint(
+                sigma = sigma,
+                size = size,
+                radii = radii,
+                refHeightPx = effectiveRefH,
+                refAmountPx = effectiveRefA,
+                enableLens = activeLens,
+            )
+            val pad = max(blurPx, effectiveRefA).coerceIn(0f, 160f)
+            val paddedBounds = SkiaRect.makeLTRB(-pad, -pad, w + pad, h + pad)
+            drawIntoCanvas { composeCanvas ->
+                val sk = composeCanvas.skiaCanvas
+                sk.save()
+                try {
+                    when (outline) {
+                        is Outline.Rounded -> sk.clipRRect(outline.roundRect.toSkiaRRect(), SkiaClipMode.INTERSECT, true)
+                        is Outline.Rectangle -> sk.clipRect(
+                            SkiaRect.makeLTRB(
+                                outline.rect.left,
+                                outline.rect.top,
+                                outline.rect.right,
+                                outline.rect.bottom,
+                            ),
+                            SkiaClipMode.INTERSECT,
+                            true,
+                        )
+                        is Outline.Generic -> sk.clipPath(outline.path.asSkiaPath(), SkiaClipMode.INTERSECT, true)
+                    }
+                    if (rootFallback != null) {
+                        sk.saveLayer(paddedBounds, filterPaint)
+                        try {
+                            with(popupProvider) {
+                                drawRootBackdropFallback(rootFallback, latestCoordinates)
+                            }
+                        } finally {
+                            sk.restore()
+                        }
+                    }
+                    if (tint != null) {
+                        sk.drawRect(SkiaRect.makeWH(w, h), tint)
+                    }
+                } finally {
+                    sk.restore()
+                }
+            }
+            drawContent()
+            scheduleRecaptureIfNeeded()
             return
         }
 
@@ -3182,9 +4261,7 @@ private class LiuliPreBlurredGlassNode(
             }
         }
         drawContent()
-        if (provider.needsNextFrameRecapture) {
-            provider.registerPostRecordInvalidation(postRecordInvalidate)
-        }
+        scheduleRecaptureIfNeeded()
     }
 }
 
@@ -3217,6 +4294,7 @@ private data class LiuliPreBlurredGlassElement(
         var dirty = false
         if (node.provider !== provider) {
             node.provider = provider
+            node.resetProviderState()
             dirty = true
         }
         if (node.shape != shape) {
@@ -3697,11 +4775,15 @@ fun GlassPanel(
 ) {
     val liuli = LocalLiuliPalette.current
     val isLiveResizing = LocalWindowLiveResizing.current
+    val isHibernating = LocalWindowHibernating.current
+    val isDeepHibernating = LocalWindowDeepHibernating.current
+    val bypassBackdrop = isLiveResizing || isHibernating
     val inDropletMorph = LocalDropletMorphContext.current != null
 
     if (liuli.materialStyle == GlassMaterialStyle.LIQUID) {
         val staticSnapshot = if (
             !solid &&
+            !isDeepHibernating &&
             LocalLiquidGlass.current &&
             role == GlassPanelRole.PANEL &&
             LocalLiquidBackdrop.current == null &&
@@ -3712,7 +4794,7 @@ fun GlassPanel(
             null
         }
         val liquidBackdrop = LocalLiquidBackdrop.current ?: LocalLiquidRootBackdrop.current
-        val useLiquidBackdrop = staticSnapshot == null && !solid && !isLiveResizing && LocalLiquidGlass.current && liquidBackdrop != null
+        val useLiquidBackdrop = staticSnapshot == null && !solid && !bypassBackdrop && LocalLiquidGlass.current && liquidBackdrop != null
 
         val effectiveAlpha = when {
             solid -> 1f
@@ -3779,7 +4861,6 @@ fun GlassPanel(
 
         // 静态壁纸侧栏快路径：直接贴预烘模糊壁纸 + 着色 + 高光描边，避免每帧对百万静态像素运行 Offscreen 与折射着色器
         if (staticSnapshot != null) {
-            val coordsHolder = remember { PanelCoordsHolder() }
             val borderBrush = remember(highlightAlpha, liuli.isDark, liuli.hairline) {
                 if (highlightAlpha > 0.05f) {
                     val topAlpha = (highlightAlpha * if (liuli.isDark) 0.34f else 0.52f).coerceIn(0.08f, 0.65f)
@@ -3814,16 +4895,8 @@ fun GlassPanel(
                         Modifier
                     },
                 )
-                .onPlaced { coords ->
-                    if (coords.isAttached) {
-                        coordsHolder.coords = coords
-                    }
-                }
                 .clip(shape)
-                .drawBehind {
-                    drawAlignedWallpaperSnapshot(staticSnapshot, coordsHolder.coords)
-                    drawRect(tintColor)
-                }
+                .staticWallpaperSnapshotBackdrop(staticSnapshot, tintColor)
                 .then(
                     if (borderBrush != null) {
                         Modifier.border(width = highlightWidth, brush = borderBrush, shape = shape)
@@ -4042,6 +5115,7 @@ fun GlassPanel(
 
     val staticSnapshot = if (
         !solid &&
+        !isDeepHibernating &&
         LocalLiquidGlass.current &&
         !elevated &&
         role == GlassPanelRole.PANEL &&
@@ -4053,7 +5127,7 @@ fun GlassPanel(
         null
     }
     val backdrop: Backdrop? = LocalBackdrop.current ?: LocalRootBackdrop.current
-    val useGlassBlur = staticSnapshot == null && LocalLiquidGlass.current && !isLiveResizing && backdrop != null
+    val useGlassBlur = staticSnapshot == null && LocalLiquidGlass.current && !bypassBackdrop && backdrop != null
 
     val baseOpacity = opacityOverride ?: if (elevated) {
         maxOf(liuli.materialOpacity + 0.24f, 0.84f).coerceAtMost(0.96f)
@@ -4086,7 +5160,6 @@ fun GlassPanel(
     }
 
     if (staticSnapshot != null) {
-        val coordsHolder = remember { PanelCoordsHolder() }
         val fastModifier = modifier
             .then(
                 if (!isLiveResizing) {
@@ -4095,16 +5168,8 @@ fun GlassPanel(
                     Modifier
                 },
             )
-            .onPlaced { coords ->
-                if (coords.isAttached) {
-                    coordsHolder.coords = coords
-                }
-            }
             .clip(shape)
-            .drawBehind {
-                drawAlignedWallpaperSnapshot(staticSnapshot, coordsHolder.coords)
-                drawRect(tintColor)
-            }
+            .staticWallpaperSnapshotBackdrop(staticSnapshot, tintColor)
             .then(
                 if (showGlow && liuli.glowColor.alpha > 0.005f) {
                     Modifier.border(

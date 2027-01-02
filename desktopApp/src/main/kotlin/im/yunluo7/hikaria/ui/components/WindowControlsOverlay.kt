@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -37,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
 import im.yunluo7.hikaria.ui.liquid.GlassPanelRole
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.SinglePassLayerBackdrop
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import im.yunluo7.hikaria.ui.theme.WindowTitleBarMode
 import kotlinx.coroutines.delay
@@ -89,6 +93,9 @@ fun BoxScope.WindowControlsOverlay(
         )
     }
 
+    val rootSinglePassBackdrop = (LocalRootBackdrop.current as? SinglePassLayerBackdrop)
+        ?: (LocalLiquidRootBackdrop.current as? SinglePassLayerBackdrop)
+
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically(initialOffsetY = { -it / 2 }),
@@ -102,6 +109,11 @@ fun BoxScope.WindowControlsOverlay(
             shape = WindowControlsCapsuleShape,
             elevated = true,
             modifier = Modifier
+                .drawBehind {
+                    // Observe root wallpaper static record version in draw phase only so async
+                    // image wallpaper decodes invalidate this child layer with zero idle recomposition.
+                    rootSinglePassBackdrop?.staticRecordVersion
+                }
                 .onPointerEvent(PointerEventType.Enter) { hoveringCapsule = true }
                 .onPointerEvent(PointerEventType.Exit) { hoveringCapsule = false },
         ) {

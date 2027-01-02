@@ -65,6 +65,9 @@ import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.platform.desktopUpdateController
 import im.yunluo7.hikaria.ui.dialogs.buildAccountContextMenuItems
 import im.yunluo7.hikaria.ui.liquid.GlassPanel
+import im.yunluo7.hikaria.ui.liquid.LocalLiquidRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.LocalRootBackdrop
+import im.yunluo7.hikaria.ui.liquid.SinglePassLayerBackdrop
 import im.yunluo7.hikaria.ui.theme.LeftNavMode
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -168,6 +171,8 @@ fun BoxScope.LeftNavAutoHideOverlay(
         derivedStateOf { hasAvailableUpdateProvider() }
     }
     val liuli = LocalLiuliPalette.current
+    val rootSinglePassBackdrop = (LocalRootBackdrop.current as? SinglePassLayerBackdrop)
+        ?: (LocalLiquidRootBackdrop.current as? SinglePassLayerBackdrop)
 
     // 左缘极窄感应条 + 磨砂拉手
     Box(
@@ -184,7 +189,11 @@ fun BoxScope.LeftNavAutoHideOverlay(
             GlassPanel(
                 shape = LeftNavHandleShape,
                 opacityOverride = 0.78f,
-                modifier = Modifier.size(width = 12.dp, height = 64.dp),
+                modifier = Modifier
+                    .size(width = 12.dp, height = 64.dp)
+                    .drawBehind {
+                        rootSinglePassBackdrop?.staticRecordVersion
+                    },
             ) {
                 Column(
                     modifier = Modifier.fillMaxHeight().fillMaxWidth(),
@@ -237,7 +246,14 @@ fun BoxScope.LeftNavAutoHideOverlay(
                 shape = LeftNavIslandShape,
                 opacityOverride = 0.90f,
                 elevated = true,
-                modifier = Modifier.fillMaxHeight().fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth()
+                    .drawBehind {
+                        // Observe root wallpaper static record version in draw phase only so async
+                        // image wallpaper decodes refresh the auto-hide drawer glass immediately.
+                        rootSinglePassBackdrop?.staticRecordVersion
+                    },
             ) {
                 LeftNavColumnContent(
                     store = store,
