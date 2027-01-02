@@ -3,16 +3,13 @@
 
 package im.yunluo7.hikaria.data
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
-import androidx.core.content.ContextCompat
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -150,6 +147,7 @@ import im.yunluo7.hikaria.model.VoiceStateEvent
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
 import im.yunluo7.hikaria.voice.AndroidVoiceCallEngine
 import im.yunluo7.hikaria.protocol.AddFriendValidation
+import im.yunluo7.hikaria.ui.components.filterEndpointsWithLocalNetworkPermission
 import im.yunluo7.hikaria.ui.media.sanitizeChatMediaPreviewScale
 import im.yunluo7.hikaria.protocol.BridgeCallbacks
 import im.yunluo7.hikaria.protocol.BridgeClient
@@ -3436,9 +3434,13 @@ class AppStore(
             startEndpointConnect(pinned)
             syncEndpointMonitorLoop()
             syncForegroundService()
-            ioScope.launch { probeBridgeEndpoints(endpoints) }
+            val probeTargets = filterEndpointsForSilentProbe(endpoints)
+            if (probeTargets.isNotEmpty()) {
+                ioScope.launch { probeBridgeEndpoints(probeTargets) }
+            }
             return
         }
+        val probeTargets = filterEndpointsForSilentProbe(endpoints).ifEmpty { endpoints }
         bridgeClient.disconnect()
         sessionState = BridgeSessionState.Connecting
         isProbingEndpoints = true
@@ -3446,7 +3448,7 @@ class AppStore(
         syncForegroundService()
         val seq = ++endpointProbeSeq
         endpointConnectJob = ioScope.launch {
-            val ordered = probeEndpoints(endpoints)
+            val ordered = probeEndpoints(probeTargets)
             onMain {
                 if (seq == endpointProbeSeq) isProbingEndpoints = false
                 if (manuallyDisconnected) return@onMain
@@ -3466,12 +3468,7 @@ class AppStore(
     private fun filterEndpointsForSilentProbe(endpoints: List<String>): List<String> {
         if (endpointProbeOverride != null) return endpoints
         val ctx = appContext ?: return endpoints
-        if (Build.VERSION.SDK_INT < 36) return endpoints
-        return endpoints.filter { url ->
-            !BridgeHealthClient.isLocalAddress(url) ||
-                ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_LOCAL_NETWORK) ==
-                PackageManager.PERMISSION_GRANTED
-        }
+        return filterEndpointsWithLocalNetworkPermission(ctx, endpoints)
     }
 
     private fun hasActiveVoiceCall(): Boolean {
@@ -3710,7 +3707,9 @@ class AppStore(
     /** 探测全部候选地址的延迟。 */
     suspend fun probeBridgeEndpoints(urls: List<String> = prefsState.bridgeConfig.serverUrls) {
         if (isProbingEndpoints) return
-        val endpoints = urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val endpoints = filterEndpointsForSilentProbe(
+            urls.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+        )
         if (endpoints.isEmpty()) return
         isProbingEndpoints = true
         val seq = ++endpointProbeSeq
@@ -18256,6 +18255,9 @@ class AppStore(
     fun markNotificationPermissionPrompted() =
         updatePrefs { it.copy(hasPromptedNotificationPermission = true) }
 
+    fun markLocalNetworkPermissionPrompted() =
+        updatePrefs { it.copy(hasPromptedLocalNetworkPermission = true) }
+
     fun onNotificationPermissionChanged(granted: Boolean) {
         syncForegroundService()
         if (!granted) {
@@ -19185,8 +19187,9 @@ class AppStore(
         isProbingEndpoints = true
         val seq = ++endpointProbeSeq
         val endpoints = prefsState.bridgeConfig.serverUrls
+        val probeTargets = filterEndpointsForSilentProbe(endpoints).ifEmpty { endpoints }
         try {
-            val results = pingAllEndpoints(endpoints)
+            val results = pingAllEndpoints(probeTargets)
             val latencies = results.filterValues { it.ok }.mapValues { it.value.latencyMs }
             val unreachable = results.filterValues { !it.ok }.keys
             val done = CompletableDeferred<Unit>()
@@ -19198,7 +19201,7 @@ class AppStore(
                         endpointUnreachable = unreachable
                         lastEndpointProbeAtMs = endpointClockMs()
                         val ordered = BridgeEndpointPolicy.order(
-                            endpoints,
+                            probeTargets,
                             latencies,
                             unreachable,
                             liveCfg.pinnedServerUrl,

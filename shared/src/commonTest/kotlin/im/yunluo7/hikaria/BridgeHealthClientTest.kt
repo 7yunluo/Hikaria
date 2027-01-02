@@ -40,10 +40,35 @@ class BridgeHealthClientTest {
         assertTrue(BridgeHealthClient.isLocalAddress("http://10.0.0.2:6789"))
         assertTrue(BridgeHealthClient.isLocalAddress("http://192.168.1.100:6789"))
         assertTrue(BridgeHealthClient.isLocalAddress("http://172.16.0.10:6789"))
+        assertTrue(BridgeHealthClient.isLocalAddress("http://169.254.1.2:6789"))
         assertTrue(BridgeHealthClient.isLocalAddress("http://127.0.0.1:6789"))
         assertTrue(BridgeHealthClient.isLocalAddress("http://localhost:6789"))
+        assertTrue(BridgeHealthClient.isLocalAddress("http://[::1]:6789"))
         assertTrue(BridgeHealthClient.isLocalAddress("http://nas.local:6789"))
         assertFalse(BridgeHealthClient.isLocalAddress("https://bridge.example.com"))
         assertFalse(BridgeHealthClient.isLocalAddress("http://172.32.0.1:6789"))
+    }
+
+    @Test
+    fun loopbackAddressesAreExemptFromLocalNetworkPermission() {
+        assertTrue(BridgeHealthClient.isLoopbackAddress("http://127.0.0.1:6789"))
+        assertTrue(BridgeHealthClient.isLoopbackAddress("http://127.0.1.1:6789"))
+        assertTrue(BridgeHealthClient.isLoopbackAddress("http://localhost:6789"))
+        assertTrue(BridgeHealthClient.isLoopbackAddress("http://localhost.:6789"))
+        assertTrue(BridgeHealthClient.isLoopbackAddress("http://[::1]:6789"))
+        assertFalse(BridgeHealthClient.isLoopbackAddress("http://192.168.1.100:6789"))
+        assertFalse(BridgeHealthClient.isLoopbackAddress("http://10.0.2.2:6789"))
+
+        assertFalse(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://127.0.0.1:6789"))
+        assertFalse(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://localhost:6789"))
+        assertFalse(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://[::1]:6789"))
+        assertFalse(BridgeHealthClient.requiresLocalNetworkPermissionAddress("https://bridge.example.com"))
+        assertTrue(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://192.168.1.100:6789"))
+        assertTrue(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://10.0.0.2:6789"))
+        assertTrue(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://172.16.0.10:6789"))
+        assertTrue(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://169.254.1.2:6789"))
+        assertTrue(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://nas.local:6789"))
+        assertTrue(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://[fd00::1]:6789"))
+        assertTrue(BridgeHealthClient.requiresLocalNetworkPermissionAddress("http://[fe80::1]:6789"))
     }
 }

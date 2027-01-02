@@ -117,9 +117,34 @@ class BridgeHealthClient(
             return isPrivateHost(host)
         }
 
+        fun isLoopbackAddress(rawServerUrl: String): Boolean {
+            val normalized = normalizeServerUrl(rawServerUrl) ?: return false
+            val host = normalized.toHttpUrlOrNull()?.host ?: return false
+            return isLoopbackHost(host)
+        }
+
+        /**
+         * 判断地址是否属于局域网网段（需要 Android 17+ `ACCESS_LOCAL_NETWORK` 权限）。
+         * 同设备回环地址（`127.0.0.0/8`、`localhost`、`::1`）不经局域网接口转发，豁免该权限。
+         */
+        fun requiresLocalNetworkPermissionAddress(rawServerUrl: String): Boolean {
+            val normalized = normalizeServerUrl(rawServerUrl) ?: return false
+            val host = normalized.toHttpUrlOrNull()?.host ?: return false
+            return isPrivateHost(host) && !isLoopbackHost(host)
+        }
+
+        private fun isLoopbackHost(host: String): Boolean {
+            val value = host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+            if (value == "localhost" || value == "::1" || value == "0:0:0:0:0:0:0:1") {
+                return true
+            }
+            val octets = parseIpv4FirstTwoOctets(value)
+            return octets >= 0 && (octets ushr 8) == 127
+        }
+
         private fun isPrivateHost(host: String): Boolean {
-            val value = host.trim().lowercase().removePrefix("[").removeSuffix("]")
-            if (value == "localhost" || value == "::1" ||
+            val value = host.trim().lowercase().removePrefix("[").removeSuffix("]").trimEnd('.')
+            if (value == "localhost" || value == "::1" || value == "0:0:0:0:0:0:0:1" ||
                 value.endsWith(".local") || value.endsWith(".home.arpa")
             ) {
                 return true
@@ -128,6 +153,18 @@ class BridgeHealthClient(
             if (value.contains(':')) {
                 return value.startsWith("fc") || value.startsWith("fd") || value.startsWith("fe80")
             }
+            val octets = parseIpv4FirstTwoOctets(value)
+            if (octets < 0) return false
+            val octet0 = octets ushr 8
+            val octet1 = octets and 0xFF
+            return octet0 == 10 ||
+                (octet0 == 172 && octet1 in 16..31) ||
+                (octet0 == 192 && octet1 == 168) ||
+                (octet0 == 169 && octet1 == 254) ||
+                octet0 == 127
+        }
+
+        private fun parseIpv4FirstTwoOctets(value: String): Int {
             var octet0 = 0
             var octet1 = 0
             var current = 0
@@ -136,24 +173,21 @@ class BridgeHealthClient(
             for (i in value.indices) {
                 val ch = value[i]
                 if (ch == '.') {
-                    if (digits == 0 || current > 255 || partIndex >= 3) return false
+                    if (digits == 0 || current > 255 || partIndex >= 3) return -1
                     if (partIndex == 0) octet0 = current else if (partIndex == 1) octet1 = current
                     partIndex++
                     current = 0
                     digits = 0
                 } else if (ch in '0'..'9') {
                     current = current * 10 + (ch - '0')
-                    if (current > 255) return false
+                    if (current > 255) return -1
                     digits++
                 } else {
-                    return false
+                    return -1
                 }
             }
-            if (partIndex != 3 || digits == 0 || current > 255) return false
-            return octet0 == 10 ||
-                (octet0 == 172 && octet1 in 16..31) ||
-                (octet0 == 192 && octet1 == 168) ||
-                octet0 == 127
+            if (partIndex != 3 || digits == 0 || current > 255) return -1
+            return (octet0 shl 8) or octet1
         }
 
         fun isPongResponse(body: String): Boolean {

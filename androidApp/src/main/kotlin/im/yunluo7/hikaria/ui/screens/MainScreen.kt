@@ -105,6 +105,7 @@ import im.yunluo7.hikaria.ui.components.clampTwoPaneLeftRatio
 import im.yunluo7.hikaria.ui.components.computeOverlayParallaxProgress
 import im.yunluo7.hikaria.ui.components.computePredictiveBackCardTransform
 import im.yunluo7.hikaria.ui.components.drawSwipeBackEdgeShadow
+import im.yunluo7.hikaria.ui.components.LocalNetworkActionLauncher
 import im.yunluo7.hikaria.ui.components.isTwoPane
 import im.yunluo7.hikaria.ui.components.needsLocalNetworkPermission
 import im.yunluo7.hikaria.ui.components.rememberImeTargetVisible
@@ -200,9 +201,19 @@ fun MainScreen(store: AppStore) {
     var accountMenuAnchorBounds by remember { mutableStateOf<Rect?>(null) }
     val topBarAccountBoundsRef = remember { arrayOf(Rect.Zero) }
     var showAddAccountDialog by remember { mutableStateOf(false) }
-    val withLocalNetwork = rememberLocalNetworkAction {
-        Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bifröst", Toast.LENGTH_SHORT).show()
+    val hasPromptedLocalNetworkPermission by remember(store) {
+        derivedStateOf { store.prefsState.hasPromptedLocalNetworkPermission }
     }
+    val withLocalNetwork = rememberLocalNetworkAction(
+        hasPromptedBefore = hasPromptedLocalNetworkPermission,
+        onPrompted = { store.markLocalNetworkPermissionPrompted() },
+        onPartialDenied = {
+            Toast.makeText(context, "未授予本地网络权限，已跳过局域网地址", Toast.LENGTH_SHORT).show()
+        },
+        onDenied = {
+            Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bifröst", Toast.LENGTH_SHORT).show()
+        },
+    )
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -217,7 +228,12 @@ fun MainScreen(store: AppStore) {
     )
     val onStatusPillClick = remember(store, withLocalNetwork, scope) {
         {
-            val serverUrls = store.prefsState.bridgeConfig.serverUrls
+            val cfg = store.prefsState.bridgeConfig
+            val serverUrls = cfg.serverUrls
+            val targetUrls = cfg.pinnedServerUrl.trim()
+                .takeIf { it.isNotEmpty() && it in serverUrls }
+                ?.let { listOf(it) }
+                ?: serverUrls
             when (val session = store.sessionState) {
                 is BridgeSessionState.NeedSetup -> store.openLoginDialog()
                 is BridgeSessionState.Connected -> {
@@ -230,8 +246,8 @@ fun MainScreen(store: AppStore) {
                     }
                 }
                 else -> {
-                    if (Ed25519Auth.isValidPrivateKeyHex(store.prefsState.bridgeConfig.privateKey)) {
-                        withLocalNetwork(serverUrls) {
+                    if (Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)) {
+                        withLocalNetwork(targetUrls) {
                             store.connectBridge()
                         }
                     } else {
@@ -1360,13 +1376,17 @@ fun MainScreen(store: AppStore) {
 private fun MainScreenSideEffects(
     store: AppStore,
     context: android.content.Context,
-    withLocalNetwork: (List<String>, () -> Unit) -> Unit,
+    withLocalNetwork: LocalNetworkActionLauncher,
     notifPermissionLauncher: androidx.activity.compose.ManagedActivityResultLauncher<String, Boolean>,
 ) {
     LaunchedEffect(Unit) {
         val cfg = store.prefsState.bridgeConfig
         if (cfg.serverUrl.isNotBlank() && Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey)) {
-            withLocalNetwork(cfg.serverUrls) {
+            val targetUrls = cfg.pinnedServerUrl.trim()
+                .takeIf { it.isNotEmpty() && it in cfg.serverUrls }
+                ?.let { listOf(it) }
+                ?: cfg.serverUrls
+            withLocalNetwork(targetUrls, isAutomatic = true) {
                 store.connectIfConfigured()
             }
         }
@@ -1377,17 +1397,23 @@ private fun MainScreenSideEffects(
     val hasPromptedNotificationPermission by remember(store) {
         derivedStateOf { store.prefsState.hasPromptedNotificationPermission }
     }
+    val hasPromptedLocalNetworkPermission by remember(store) {
+        derivedStateOf { store.prefsState.hasPromptedLocalNetworkPermission }
+    }
     LaunchedEffect(
         notificationsEnabled,
         hasPromptedNotificationPermission,
+        hasPromptedLocalNetworkPermission,
         store.sessionState,
     ) {
         val cfg = store.prefsState.bridgeConfig
+        val localNetworkPromptPending = !hasPromptedLocalNetworkPermission &&
+            cfg.serverUrls.any { needsLocalNetworkPermission(context, it) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             notificationsEnabled &&
             !hasPromptedNotificationPermission &&
             !KeepAliveHelper.hasPostNotificationRuntimePermission(context) &&
-            !cfg.serverUrls.any { needsLocalNetworkPermission(context, it) }
+            !localNetworkPromptPending
         ) {
             store.markNotificationPermissionPrompted()
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)

@@ -63,6 +63,7 @@ data class AppPreferencesState(
     val showFetchMessageToast: Boolean = false,
     val autoStartOnBoot: Boolean = true,
     val hasPromptedNotificationPermission: Boolean = false,
+    val hasPromptedLocalNetworkPermission: Boolean = false,
     val bridgeConfig: BridgeConfig = BridgeConfig(),
     val keepMediaPeriod: KeepMediaPeriod = KeepMediaPeriod.ONE_MONTH,
     val maxCacheSize: CacheSizeLimit = CacheSizeLimit.GB_1,
@@ -158,6 +159,7 @@ class AppPreferences(
         showFetchMessageToast = globalPrefs.getBoolean(KEY_SHOW_FETCH_MESSAGE_TOAST, false),
         autoStartOnBoot = globalPrefs.getBoolean(KEY_AUTO_START_ON_BOOT, true),
         hasPromptedNotificationPermission = globalPrefs.getBoolean(KEY_HAS_PROMPTED_NOTIF_PERM, false),
+        hasPromptedLocalNetworkPermission = globalPrefs.getBoolean(KEY_HAS_PROMPTED_LOCAL_NETWORK_PERM, false),
         bridgeConfig = BridgeConfig(
             serverUrl = accountPrefs.getString(KEY_SERVER_URL, BridgeConfig.DEFAULT_BRIDGE_URL)
                 ?.takeIf { it.isNotBlank() } ?: BridgeConfig.DEFAULT_BRIDGE_URL,
@@ -243,6 +245,7 @@ class AppPreferences(
         if (prev == null || prev.showFetchMessageToast != state.showFetchMessageToast) gEdit().putBoolean(KEY_SHOW_FETCH_MESSAGE_TOAST, state.showFetchMessageToast)
         if (prev == null || prev.autoStartOnBoot != state.autoStartOnBoot) gEdit().putBoolean(KEY_AUTO_START_ON_BOOT, state.autoStartOnBoot)
         if (prev == null || prev.hasPromptedNotificationPermission != state.hasPromptedNotificationPermission) gEdit().putBoolean(KEY_HAS_PROMPTED_NOTIF_PERM, state.hasPromptedNotificationPermission)
+        if (prev == null || prev.hasPromptedLocalNetworkPermission != state.hasPromptedLocalNetworkPermission) gEdit().putBoolean(KEY_HAS_PROMPTED_LOCAL_NETWORK_PERM, state.hasPromptedLocalNetworkPermission)
         if (prev == null || prev.keepMediaPeriod != state.keepMediaPeriod) gEdit().putString(KEY_KEEP_MEDIA, state.keepMediaPeriod.id)
         if (prev == null || prev.maxCacheSize != state.maxCacheSize) gEdit().putString(KEY_MAX_CACHE_SIZE, state.maxCacheSize.id)
         if (prev == null || prev.showSelfAvatarInChat != state.showSelfAvatarInChat) gEdit().putBoolean(KEY_SHOW_SELF_AVATAR_IN_CHAT, state.showSelfAvatarInChat)
@@ -438,6 +441,7 @@ class AppPreferences(
         private const val KEY_SHOW_FETCH_MESSAGE_TOAST = "show_fetch_message_toast"
         private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
         private const val KEY_HAS_PROMPTED_NOTIF_PERM = "has_prompted_notif_perm"
+        private const val KEY_HAS_PROMPTED_LOCAL_NETWORK_PERM = "has_prompted_local_network_perm"
         private const val KEY_SERVER_URL = "bridge_server_url"
         private const val KEY_SERVER_URLS = "bridge_server_urls"
         private const val KEY_PINNED_SERVER_URL = "bridge_pinned_server_url"

@@ -125,6 +125,9 @@ import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.ChatBubbleShape
 import im.yunluo7.hikaria.ui.components.ValueText
+import im.yunluo7.hikaria.ui.components.filterEndpointsWithLocalNetworkPermission
+import im.yunluo7.hikaria.ui.components.hasLocalNetworkPermission
+import im.yunluo7.hikaria.ui.components.isLocalNetworkPermissionEnforcedBySystem
 import im.yunluo7.hikaria.ui.components.needsLocalNetworkPermission
 import im.yunluo7.hikaria.ui.components.rememberLocalNetworkAction
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
@@ -626,11 +629,26 @@ fun BridgeSettingsScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = store.prefsState
     val scope = rememberCoroutineScope()
-    val withLocalNetwork = rememberLocalNetworkAction {
-        Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bifröst", Toast.LENGTH_SHORT).show()
+    val showLocalNetworkPermissionItem = remember(context) {
+        isLocalNetworkPermissionEnforcedBySystem(context)
     }
+    var hasLocalNetworkPerm by remember(context) {
+        mutableStateOf(hasLocalNetworkPermission(context))
+    }
+    val withLocalNetwork = rememberLocalNetworkAction(
+        hasPromptedBefore = prefs.hasPromptedLocalNetworkPermission,
+        onPrompted = { store.markLocalNetworkPermissionPrompted() },
+        onPermissionResult = { granted -> hasLocalNetworkPerm = granted },
+        onPartialDenied = {
+            Toast.makeText(context, "未授予本地网络权限，已跳过局域网地址", Toast.LENGTH_SHORT).show()
+        },
+        onDenied = {
+            Toast.makeText(context, "未授予本地网络权限，无法访问局域网 Bifröst", Toast.LENGTH_SHORT).show()
+        },
+    )
     var showPrivateKeyDialog by remember { mutableStateOf(false) }
     var showAddEndpointDialog by remember { mutableStateOf(false) }
     var editingEndpointUrl by remember { mutableStateOf<String?>(null) }
@@ -640,12 +658,29 @@ fun BridgeSettingsScreen(
     val pinnedUrl = prefs.bridgeConfig.pinnedServerUrl
     val isAutoMode = prefs.bridgeConfig.autoSelectEndpoint
 
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && showLocalNetworkPermissionItem) {
+                val updated = hasLocalNetworkPermission(context)
+                val newlyGranted = !hasLocalNetworkPerm && updated
+                hasLocalNetworkPerm = updated
+                if (newlyGranted) {
+                    val currentUrls = store.prefsState.bridgeConfig.serverUrls
+                    scope.launch { store.probeBridgeEndpoints(currentUrls) }
+                    store.connectIfConfigured()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) {
-        if (store.endpointLatencies.isEmpty() &&
-            !store.isProbingEndpoints &&
-            endpoints.none { needsLocalNetworkPermission(context, it) }
-        ) {
-            store.probeBridgeEndpoints(endpoints)
+        if (store.endpointLatencies.isEmpty() && !store.isProbingEndpoints) {
+            val probeTargets = filterEndpointsWithLocalNetworkPermission(context, endpoints)
+            if (probeTargets.isNotEmpty()) {
+                store.probeBridgeEndpoints(probeTargets)
+            }
         }
     }
 
@@ -702,7 +737,8 @@ fun BridgeSettingsScreen(
                             onSelect = {
                                 if (endpoints.size > 1) {
                                     val target = if (isPinned) "" else url
-                                    withLocalNetwork(endpoints) { store.selectBridgeEndpoint(target) }
+                                    val checkUrls = if (target.isEmpty()) endpoints else listOf(target)
+                                    withLocalNetwork(checkUrls) { store.selectBridgeEndpoint(target) }
                                 } else {
                                     editingEndpointUrl = url
                                 }
@@ -859,10 +895,44 @@ fun BridgeSettingsScreen(
                             is BridgeSessionState.Connected -> store.disconnectBridge()
                             is BridgeSessionState.NeedSetup -> store.openLoginDialog()
                             BridgeSessionState.Connecting, is BridgeSessionState.Authenticating -> store.disconnectBridge()
-                            else -> withLocalNetwork(endpoints) { store.connectBridge() }
+                            else -> {
+                                val targetUrls = pinnedUrl.trim()
+                                    .takeIf { !isAutoMode && it.isNotEmpty() && it in endpoints }
+                                    ?.let { listOf(it) }
+                                    ?: endpoints
+                                withLocalNetwork(targetUrls) { store.connectBridge() }
+                            }
                         }
                     },
                 )
+                if (showLocalNetworkPermissionItem) {
+                    GroupDivider()
+                    BasicComponent(
+                        title = "本地网络权限",
+                        summary = if (hasLocalNetworkPerm) {
+                            "已授予（支持访问局域网 Bifröst 地址）"
+                        } else {
+                            "Android 17+ 访问局域网 Bifröst 需要本地网络权限，点击授予"
+                        },
+                        startAction = { SettingIcon(MiuixIcons.Info) },
+                        endActions = { ValueText(if (hasLocalNetworkPerm) "已授予" else "去授权") },
+                        onClick = {
+                            if (hasLocalNetworkPerm) {
+                                KeepAliveHelper.launchSettingsIntent(
+                                    context,
+                                    KeepAliveHelper.createAppDetailsIntent(context),
+                                )
+                            } else {
+                                withLocalNetwork.requestPermission {
+                                    hasLocalNetworkPerm = hasLocalNetworkPermission(context)
+                                    val currentUrls = store.prefsState.bridgeConfig.serverUrls
+                                    scope.launch { store.probeBridgeEndpoints(currentUrls) }
+                                    store.connectIfConfigured()
+                                }
+                            }
+                        },
+                    )
+                }
                 val connected = store.sessionState as? BridgeSessionState.Connected
                 if (connected != null) {
                     GroupDivider()
@@ -988,7 +1058,11 @@ fun BridgeSettingsScreen(
                         },
                         onClick = {
                             if (!store.isSyncingStickers) {
-                                withLocalNetwork(endpoints) {
+                                val syncUrls = store.activeEndpoint.trim()
+                                    .takeIf { it.isNotEmpty() }
+                                    ?.let { listOf(it) }
+                                    ?: endpoints
+                                withLocalNetwork(syncUrls) {
                                     store.syncLocalStickersWithBridge(manual = true)
                                 }
                             }
@@ -1007,8 +1081,13 @@ fun BridgeSettingsScreen(
             onDismiss = { showAddEndpointDialog = false },
             onSave = { rawUrl ->
                 val res = store.addBridgeEndpoint(rawUrl)
-                if (res.isSuccess) {
+                res.onSuccess { savedUrl ->
                     showAddEndpointDialog = false
+                    if (needsLocalNetworkPermission(context, savedUrl)) {
+                        withLocalNetwork(listOf(savedUrl)) {
+                            scope.launch { store.probeBridgeEndpoints(store.prefsState.bridgeConfig.serverUrls) }
+                        }
+                    }
                 }
                 res.exceptionOrNull()?.message
             },
@@ -1025,8 +1104,13 @@ fun BridgeSettingsScreen(
             onDismiss = { editingEndpointUrl = null },
             onSave = { rawUrl ->
                 val res = store.replaceBridgeEndpoint(activeEditingUrl, rawUrl)
-                if (res.isSuccess) {
+                res.onSuccess { savedUrl ->
                     editingEndpointUrl = null
+                    if (needsLocalNetworkPermission(context, savedUrl)) {
+                        withLocalNetwork(listOf(savedUrl)) {
+                            scope.launch { store.probeBridgeEndpoints(store.prefsState.bridgeConfig.serverUrls) }
+                        }
+                    }
                 }
                 res.exceptionOrNull()?.message
             },
@@ -1045,7 +1129,12 @@ fun BridgeSettingsScreen(
                 store.updateBridgePrivateKey(key, autoConnect = false)
                 showPrivateKeyDialog = false
                 if (Ed25519Auth.isValidPrivateKeyHex(key)) {
-                    withLocalNetwork(store.prefsState.bridgeConfig.serverUrls) { store.connectBridge() }
+                    val cfg = store.prefsState.bridgeConfig
+                    val targetUrls = cfg.pinnedServerUrl.trim()
+                        .takeIf { !cfg.autoSelectEndpoint && it.isNotEmpty() && it in cfg.serverUrls }
+                        ?.let { listOf(it) }
+                        ?: cfg.serverUrls
+                    withLocalNetwork(targetUrls) { store.connectBridge() }
                 }
             },
         )
