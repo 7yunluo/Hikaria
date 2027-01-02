@@ -13,6 +13,9 @@
 -keep class im.yunluo7.hikaria.service.BridgeKeepAliveWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
+-keep class im.yunluo7.hikaria.service.AiBriefingWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
 
 # WorkManager / Room instantiates generated *_Impl database classes via reflection
 -keep class * extends androidx.room.RoomDatabase { <init>(); }

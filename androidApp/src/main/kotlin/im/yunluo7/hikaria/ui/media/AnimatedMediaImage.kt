@@ -59,6 +59,14 @@ private val sharedAnimatedMainHandler: Handler by lazy {
     Handler(Looper.getMainLooper())
 }
 
+internal fun resolveAnimatedMediaEffectiveActive(
+    animationsActive: Boolean,
+    isActive: Boolean,
+    lifecycleStarted: Boolean,
+): Boolean = animationsActive && isActive && lifecycleStarted
+
+internal fun shouldReleaseAnimatedDrawableOnLifecycleStop(): Boolean = false
+
 internal fun buildAnimatedSurfaceImageRequest(request: ImageRequest): ImageRequest =
     request.newBuilder()
         .memoryCachePolicy(CachePolicy.DISABLED)
@@ -102,6 +110,7 @@ internal fun AnimatedMediaImage(
     val currentOnLoading by rememberUpdatedState(onLoading)
     val currentOnSuccess by rememberUpdatedState(onSuccess)
     val currentOnError by rememberUpdatedState(onError)
+    val currentContentScale by rememberUpdatedState(contentScale)
     val animationsActive = LocalAnimationsActive.current
     var lifecycleStarted by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
@@ -117,12 +126,19 @@ internal fun AnimatedMediaImage(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    val effectiveActive = animationsActive && isActive && lifecycleStarted
+    val effectiveActive = resolveAnimatedMediaEffectiveActive(
+        animationsActive = animationsActive,
+        isActive = isActive,
+        lifecycleStarted = lifecycleStarted,
+    )
     val controller = remember { AnimatedSurfaceController(initialActive = effectiveActive) }
     val effectiveRequest = remember(request) {
         buildAnimatedSurfaceImageRequest(request)
     }
 
+    // Keep decoded drawable retained across transient ON_STOP/ON_START cycles so returning from
+    // app switcher repaints frame 0 instantaneously with zero blank flash; AnimatedSurfaceController
+    // pauses frame ticks immediately via setActive(false)/detachSurface() and releases on dispose.
     LaunchedEffect(effectiveRequest) {
         controller.setDrawable(null)
         currentOnLoading()
@@ -140,7 +156,7 @@ internal fun AnimatedMediaImage(
                 if (rawDrawable != null) {
                     val drawable = ensureSoftwareCompatibleDrawable(context.resources, rawDrawable)
                     controller.setDrawable(drawable)
-                    controller.setContentScale(contentScale)
+                    controller.setContentScale(currentContentScale)
                     currentOnSuccess(image, drawable is Animatable)
                 } else {
                     currentOnError()

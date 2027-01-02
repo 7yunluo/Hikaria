@@ -21,8 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.EmptyCoroutineContext
 
 class BridgeKeepAliveWorker(
     appContext: Context,
@@ -66,18 +66,11 @@ class BridgeKeepAliveWorker(
         @Volatile
         private var periodicEnqueued = false
 
-        private val workScheduleExecutor = Executors.newSingleThreadExecutor { runnable ->
-            Thread(runnable, "hikaria-wm-sched").apply {
-                isDaemon = true
-                priority = Thread.NORM_PRIORITY - 1
-            }
-        }
-
         private fun runOffMain(block: () -> Unit) {
             val onMain = runCatching { Looper.myLooper() != null && Looper.myLooper() == Looper.getMainLooper() }
                 .getOrDefault(false)
             if (onMain) {
-                workScheduleExecutor.execute(block)
+                Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { runCatching(block) })
             } else {
                 block()
             }

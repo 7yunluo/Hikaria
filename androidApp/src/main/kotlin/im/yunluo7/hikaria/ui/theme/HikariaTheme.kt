@@ -82,8 +82,15 @@ val LocalLoadOriginalImagesByDefault = compositionLocalOf { false }
 /** 当前默认网络是否为 Wi-Fi（Wi-Fi 下所有 GIF 均自动下载原图）。 */
 val LocalIsOnWifiNetwork = compositionLocalOf { false }
 
-/** 当前宿主界面是否处于活跃可见态（前后台暂停时冻结非必要动画）。 */
+/** 当前宿主界面是否处于活跃可见态（前后台暂停时冻结非必要动画与传感器监听）。 */
 val LocalAnimationsActive = compositionLocalOf { true }
+
+/**
+ * 当前宿主窗口是否处于可见态（`Lifecycle.State.STARTED`）。
+ * 分屏/多窗口非聚焦、通知栏下拉、权限/生物识别半透明弹窗及最近任务截屏期间保持为 `true`，
+ * 仅在真正退入后台（`ON_STOP`）后才变为 `false`，避免可见状态下剥离液态玻璃离屏模糊层。
+ */
+val LocalWindowVisible = compositionLocalOf { true }
 
 /** 媒体/文件缓存版本读取器（按需在副作用或派生状态中读取，避免全列表重组）。 */
 val LocalCacheRevisionProvider = compositionLocalOf<() -> Int> { { 0 } }
@@ -272,12 +279,17 @@ fun HikariaTheme(
             val shaderSupported = remember { isRuntimeShaderSupported() }
             val liquidGlass = liquidGlassEnabled && shaderSupported
             val lifecycleOwner = LocalLifecycleOwner.current
+            var isStarted by remember(lifecycleOwner) {
+                mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+            }
             var isResumed by remember(lifecycleOwner) {
                 mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
             }
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, _ ->
-                    isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                    val currentState = lifecycleOwner.lifecycle.currentState
+                    isStarted = currentState.isAtLeast(Lifecycle.State.STARTED)
+                    isResumed = currentState.isAtLeast(Lifecycle.State.RESUMED)
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -289,6 +301,7 @@ fun HikariaTheme(
                 LocalBackdropBlurSupported provides shaderSupported,
                 LocalDeviceTilt provides deviceTilt,
                 LocalAnimationsActive provides isResumed,
+                LocalWindowVisible provides isStarted,
                 LocalChatColors provides chatColors,
                 LocalChatFontSizeSp provides chatFontSizeSp,
                 LocalChatMediaPreviewScale provides chatMediaPreviewScale,

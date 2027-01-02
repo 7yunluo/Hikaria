@@ -401,6 +401,11 @@ class LocalStickerLibrary(
     private var cachedState: LocalStickerState? = null
     private var cachedDiscoveredPacks: List<LocalStickerPack>? = null
 
+    fun clearInMemoryCache() = synchronized(lock) {
+        cachedState = null
+        cachedDiscoveredPacks = null
+    }
+
     val rootDirectory: File
         get() = rootDir
 

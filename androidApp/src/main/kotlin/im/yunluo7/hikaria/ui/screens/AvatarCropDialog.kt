@@ -26,6 +26,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,8 +71,9 @@ fun AvatarCropDialog(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
+    var originalBitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
     var bitmap by remember(uri) { mutableStateOf<Bitmap?>(null) }
-    val trackedBitmaps = remember(uri) { mutableListOf<Bitmap>() }
+    var rotationDegrees by remember(uri) { mutableIntStateOf(0) }
     var loadError by remember(uri) { mutableStateOf<String?>(null) }
     var isExporting by remember(uri) { mutableStateOf(false) }
 
@@ -85,8 +87,9 @@ fun AvatarCropDialog(
             OutgoingImageOptimizer.decodeEditableBitmap(context, uri)
         }
         decoded.onSuccess { bmp ->
-            trackedBitmaps.add(bmp)
+            originalBitmap = bmp
             bitmap = bmp
+            rotationDegrees = 0
             userScale = 1f
             offsetX = 0f
             offsetY = 0f
@@ -97,9 +100,9 @@ fun AvatarCropDialog(
 
     DisposableEffect(uri) {
         onDispose {
+            // Release Compose references without synchronous recycle() so RenderThread never draws a recycled Bitmap.
             bitmap = null
-            trackedBitmaps.forEach { if (!it.isRecycled) it.recycle() }
-            trackedBitmaps.clear()
+            originalBitmap = null
         }
     }
 
@@ -148,9 +151,10 @@ fun AvatarCropDialog(
                             disabledTextColor = Color.White.copy(alpha = 0.4f),
                         ),
                         onClick = {
-                            val current = bitmap ?: return@TextButton
-                            val rotated = OutgoingImageOptimizer.rotateBitmap90(current)
-                            if (rotated !== current) trackedBitmaps.add(rotated)
+                            val raw = originalBitmap ?: return@TextButton
+                            val nextRot = (rotationDegrees + 90) % 360
+                            val rotated = if (nextRot == 0) raw else OutgoingImageOptimizer.rotateBitmap(raw, nextRot)
+                            rotationDegrees = nextRot
                             bitmap = rotated
                             userScale = 1f
                             offsetX = 0f

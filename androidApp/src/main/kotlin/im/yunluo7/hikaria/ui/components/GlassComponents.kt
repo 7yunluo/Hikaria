@@ -656,42 +656,59 @@ private fun GlassPill(content: @Composable () -> Unit) {
     val shape = CircleShape
     val isDark = isInDarkTheme()
     val tint = MiuixTheme.colorScheme.surfaceContainer
-    val backdrop = rememberLayerBackdrop()
-    val tilt = rememberTiltState(active = LocalBackdropBlurSupported.current)
-    val highlight = rememberGravityRotatedHighlight(
-        base = iosIndicatorSpecularAlpha70,
-        extraDegrees = -45f,
-        tiltState = tilt,
-    )
+    val blurActive = LocalBackdropBlurSupported.current && isRuntimeShaderSupported()
+    val backdrop = if (blurActive) rememberLayerBackdrop() else null
+    val tilt = rememberTiltState(active = blurActive)
+    val highlight = if (blurActive) {
+        rememberGravityRotatedHighlight(
+            base = iosIndicatorSpecularAlpha70,
+            extraDegrees = -45f,
+            tiltState = tilt,
+        )
+    } else {
+        null
+    }
     Box {
-        Box(
-            Modifier
-                .matchParentSize()
-                .layerBackdrop(backdrop)
-                .background(tint, shape),
-        )
-        Box(
-            Modifier
-                .matchParentSize()
-                .dropShadow(
-                    shape = shape,
-                    shadow = if (isDark) GlassPillDarkShadow else GlassPillLightShadow,
-                )
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { shape },
-                    effects = {
-                        downscaleFactor = 2
-                        vibrancy()
-                        blur(4.dp.toPx(), 4.dp.toPx())
-                        lens(
-                            refractionHeight = 12.dp.toPx(),
-                            refractionAmount = 14.dp.toPx(),
-                        )
-                    },
-                    highlight = { highlight.value },
-                ),
-        )
+        if (backdrop != null && highlight != null) {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .layerBackdrop(backdrop)
+                    .background(tint, shape),
+            )
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .dropShadow(
+                        shape = shape,
+                        shadow = if (isDark) GlassPillDarkShadow else GlassPillLightShadow,
+                    )
+                    .drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { shape },
+                        effects = {
+                            downscaleFactor = 2
+                            vibrancy()
+                            blur(4.dp.toPx(), 4.dp.toPx())
+                            lens(
+                                refractionHeight = 12.dp.toPx(),
+                                refractionAmount = 14.dp.toPx(),
+                            )
+                        },
+                        highlight = { highlight.value },
+                    ),
+            )
+        } else {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .dropShadow(
+                        shape = shape,
+                        shadow = if (isDark) GlassPillDarkShadow else GlassPillLightShadow,
+                    )
+                    .background(tint, shape),
+            )
+        }
         content()
     }
 }

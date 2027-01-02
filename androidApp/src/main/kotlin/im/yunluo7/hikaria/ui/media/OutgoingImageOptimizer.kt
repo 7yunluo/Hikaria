@@ -158,6 +158,162 @@ object OutgoingImageOptimizer {
         return scaled
     }
 
+    fun prepareFromUri(
+        context: Context,
+        uri: Uri,
+        mimeType: String,
+        sendOriginal: Boolean = false,
+    ): PreparedOutgoingImage? {
+        val resolver = context.contentResolver
+        val fileSize = runCatching {
+            resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+        }.getOrNull()?.takeIf { it > 0L }
+
+        val prefix = runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(64 * 1024)
+                var total = 0
+                while (total < buf.size) {
+                    val n = input.read(buf, total, buf.size - total)
+                    if (n <= 0) break
+                    total += n
+                }
+                if (total == buf.size) buf else buf.copyOf(total)
+            }
+        }.getOrNull() ?: return null
+        if (prefix.isEmpty()) return null
+
+        val inspectedMime = ImageContainerInspector.sniffMimeType(prefix).orEmpty()
+        val isAnimatedPrefix = inspectedMime == "image/gif" ||
+            mimeType.contains("gif", ignoreCase = true) ||
+            ImageContainerInspector.isAnimatedImageBytes(prefix)
+        val bounds = probeBounds(resolver, uri)
+        val srcW = bounds?.first
+        val srcH = bounds?.second
+        val maxEdge = if (srcW != null && srcH != null) maxOf(srcW, srcH) else null
+        val normalizedMime = mimeType
+            .substringBefore(';')
+            .trim()
+            .lowercase()
+            .ifBlank { inspectedMime.ifBlank { "image/jpeg" } }
+        val overOriginalLimit = sendOriginal && fileSize != null && fileSize > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
+        val effectiveSendOriginal = sendOriginal && !overOriginalLimit
+
+        val action = if (fileSize != null && fileSize <= Int.MAX_VALUE) {
+            OutgoingMediaPolicy.decideImageAction(
+                mimeType = normalizedMime,
+                probedMime = inspectedMime,
+                byteSize = fileSize.toInt(),
+                maxEdgePx = maxEdge,
+                sendOriginal = effectiveSendOriginal,
+                isAnimated = isAnimatedPrefix,
+            )
+        } else {
+            OutgoingImageAction.PASSTHROUGH
+        }
+
+        // Fast streaming path: decode directly from ContentResolver without buffering raw multi-MB bytes in JVM heap.
+        if (!isAnimatedPrefix && action != OutgoingImageAction.PASSTHROUGH) {
+            val keepFullResolution = action == OutgoingImageAction.REENCODE_ORIGINAL_HEIF
+            val quality = if (keepFullResolution) ORIGINAL_HEIF_JPEG_QUALITY else JPEG_QUALITY
+            val streamed = runCatching {
+                val source = ImageDecoder.createSource(resolver, uri)
+                var outW = srcW ?: 0
+                var outH = srcH ?: 0
+                val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val infoW = info.size.width
+                    val infoH = info.size.height
+                    val longest = maxOf(infoW, infoH)
+                    if (!keepFullResolution && longest > MAX_EDGE_PX && infoW > 0 && infoH > 0) {
+                        val scale = MAX_EDGE_PX.toFloat() / longest.toFloat()
+                        val targetW = (infoW * scale).roundToInt().coerceAtLeast(1)
+                        val targetH = (infoH * scale).roundToInt().coerceAtLeast(1)
+                        decoder.setTargetSize(targetW, targetH)
+                        outW = targetW
+                        outH = targetH
+                    } else {
+                        outW = infoW
+                        outH = infoH
+                    }
+                }
+                val (encoded, finalW, finalH) = encodeBitmapToBoundedJpeg(
+                    bitmap = bitmap,
+                    initialQuality = quality,
+                    keepFullResolution = keepFullResolution,
+                    fallbackW = outW,
+                    fallbackH = outH,
+                )
+                PreparedOutgoingImage(
+                    bytes = encoded,
+                    mimeType = "image/jpeg",
+                    width = finalW,
+                    height = finalH,
+                )
+            }.getOrNull()
+            if (streamed != null) {
+                return streamed
+            }
+        }
+
+        val rawBytes = runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val fallbackEffectiveOriginal = sendOriginal && rawBytes.size <= OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES
+        return prepare(rawBytes = rawBytes, mimeType = mimeType, sendOriginal = fallbackEffectiveOriginal)
+    }
+
+    private fun encodeBitmapToBoundedJpeg(
+        bitmap: Bitmap,
+        initialQuality: Int,
+        keepFullResolution: Boolean,
+        fallbackW: Int,
+        fallbackH: Int,
+    ): Triple<ByteArray, Int?, Int?> = try {
+        fun encodeJpeg(targetBitmap: Bitmap, targetQuality: Int): ByteArray {
+            val bytesOut = ByteArrayOutputStream(64 * 1024).use { baos ->
+                if (!targetBitmap.compress(Bitmap.CompressFormat.JPEG, targetQuality, baos)) {
+                    error("JPEG encode failed")
+                }
+                baos.toByteArray()
+            }
+            if (bytesOut.isEmpty()) error("JPEG encode produced empty output")
+            return bytesOut
+        }
+
+        var encoded = encodeJpeg(bitmap, initialQuality)
+        var encodedW = bitmap.width.takeIf { it > 0 } ?: fallbackW.takeIf { it > 0 }
+        var encodedH = bitmap.height.takeIf { it > 0 } ?: fallbackH.takeIf { it > 0 }
+        if (keepFullResolution && encoded.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) {
+            for (fallbackQuality in intArrayOf(88, 80)) {
+                encoded = encodeJpeg(bitmap, fallbackQuality)
+                if (encoded.size <= OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES) break
+            }
+        }
+        if (encoded.size > OutgoingMediaPolicy.ORIGINAL_IMAGE_MAX_BYTES &&
+            bitmap.width > 0 &&
+            bitmap.height > 0
+        ) {
+            val longest = maxOf(bitmap.width, bitmap.height)
+            if (longest > MAX_EDGE_PX) {
+                val scale = MAX_EDGE_PX.toFloat() / longest.toFloat()
+                val targetW = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+                try {
+                    encoded = encodeJpeg(scaled, JPEG_QUALITY)
+                    encodedW = scaled.width.takeIf { it > 0 } ?: targetW
+                    encodedH = scaled.height.takeIf { it > 0 } ?: targetH
+                } finally {
+                    if (scaled !== bitmap) scaled.recycle()
+                }
+            }
+        }
+        Triple(encoded, encodedW, encodedH)
+    } finally {
+        if (!bitmap.isRecycled) bitmap.recycle()
+    }
+
     fun prepare(
         rawBytes: ByteArray,
         mimeType: String,

@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,6 +64,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
@@ -81,6 +85,7 @@ import im.yunluo7.hikaria.ui.components.resolveCenteredDialogWidthDp
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.resolvePhysicalDecodePx
 import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.MaterialSchemes
@@ -1265,26 +1270,37 @@ internal fun FullScreenAvatarDialog(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            val model = remember(userId, originalUrl) {
-                CachedMediaImage(
-                    cacheKey = MediaCacheKey.forAvatar(userId, originalUrl),
-                    roomId = 0L,
-                    messageId = "",
-                    category = MediaCacheCategory.AVATARS,
-                    url = originalUrl,
-                    mimeType = "image/jpeg",
-                )
-            }
+            val context = LocalContext.current
+            val density = LocalDensity.current
             var avatarLoading by remember(userId, originalUrl) { mutableStateOf(false) }
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth(0.9f)
                     .heightIn(max = 520.dp)
                     .clip(RoundedCornerShape(16.dp)),
                 contentAlignment = Alignment.Center,
             ) {
+                val maxWpx = resolvePhysicalDecodePx(maxWidth.value, density.density)
+                val maxHpx = resolvePhysicalDecodePx(maxHeight.value, density.density)
+                val request = remember(context, userId, originalUrl, maxWpx, maxHpx) {
+                    ImageRequest.Builder(context)
+                        .data(
+                            CachedMediaImage(
+                                cacheKey = MediaCacheKey.forAvatar(userId, originalUrl),
+                                roomId = 0L,
+                                messageId = "",
+                                category = MediaCacheCategory.AVATARS,
+                                url = originalUrl,
+                                mimeType = "image/jpeg",
+                            ),
+                        )
+                        .size(maxWpx, maxHpx)
+                        .scale(Scale.FIT)
+                        .precision(Precision.INEXACT)
+                        .build()
+                }
                 AsyncImage(
-                    model = model,
+                    model = request,
                     contentDescription = displayName,
                     contentScale = ContentScale.Fit,
                     onLoading = { avatarLoading = true },

@@ -64,6 +64,10 @@ private object CachedMediaFetchCoordinator {
     private val sniffedMimeCache = LruCache<String, String>(512)
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<CachedMediaFetchOutcome>>()
 
+    fun clearMimeCache() {
+        sniffedMimeCache.evictAll()
+    }
+
     fun sniffMimeCached(file: File, fallbackMime: String): String? {
         val len = file.length()
         val mtime = file.lastModified()
@@ -106,6 +110,10 @@ private object CachedMediaFetchCoordinator {
             }
         }
     }
+}
+
+internal fun clearCachedMediaMimeCache() {
+    CachedMediaFetchCoordinator.clearMimeCache()
 }
 
 class CachedMediaImageFetcher(

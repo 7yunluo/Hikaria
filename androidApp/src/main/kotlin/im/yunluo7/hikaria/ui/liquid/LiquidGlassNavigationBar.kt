@@ -113,6 +113,7 @@ import im.yunluo7.hikaria.ui.components.GLASS_FROSTED_TINT_ALPHA_LIGHT
 import im.yunluo7.hikaria.ui.components.UPDATE_ALERT_BADGE_COLOR
 import im.yunluo7.hikaria.ui.components.drawUpdateAlertBubble
 import im.yunluo7.hikaria.ui.components.glassFrostedRimBrush
+import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import im.yunluo7.hikaria.ui.theme.LocalAppFontFamily
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BadgedBox
@@ -231,11 +232,14 @@ internal val LocalDeviceTilt = compositionLocalOf<State<DeviceTilt>?> { null }
 private fun rememberDeviceTiltDisabled(): State<DeviceTilt> =
     remember { mutableStateOf(DeviceTilt(0f, 0f, 0f, 0f)) }
 
-/** 仅在启用玻璃高光时读取共享倾角或按需注册一次传感器，关闭时零开销。 */
+/** 仅在启用玻璃高光且界面处于活跃可见态时读取共享倾角或按需注册一次传感器，后台与关闭时零开销。 */
 @Composable
-internal fun rememberTiltState(active: Boolean): State<DeviceTilt> = when {
-    !active -> rememberDeviceTiltDisabled()
-    else -> LocalDeviceTilt.current ?: rememberDeviceTilt()
+internal fun rememberTiltState(active: Boolean): State<DeviceTilt> {
+    val effectiveActive = active && LocalAnimationsActive.current
+    return when {
+        !effectiveActive -> rememberDeviceTiltDisabled()
+        else -> LocalDeviceTilt.current ?: rememberDeviceTilt()
+    }
 }
 
 @Composable

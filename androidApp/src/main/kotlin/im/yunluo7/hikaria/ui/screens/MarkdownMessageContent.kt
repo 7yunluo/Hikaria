@@ -5,7 +5,6 @@ package im.yunluo7.hikaria.ui.screens
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -37,6 +36,7 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +87,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
 import coil3.size.Scale
+import im.yunluo7.hikaria.data.ByteBudgetLruCache
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.protocol.ChatTextDisplayOptions
@@ -150,27 +151,55 @@ private val MarkdownBoldItalicStyle = SpanStyle(
 )
 private val MarkdownStrikethroughStyle = SpanStyle(textDecoration = TextDecoration.LineThrough)
 
+/**
+ * Indicates that the enclosing message row is currently streaming incremental AI Markdown output
+ * so [MarkdownMessageContent] bypasses both `:shared` `MessageMarkdownParser` cache and UI
+ * `markdownBlocksCache` instead of evicting settled room Markdown ASTs.
+ */
+internal val LocalMarkdownMessageStreaming = compositionLocalOf { false }
+
 private data class MarkdownParseCacheKey(
     val content: String,
     val options: ChatTextDisplayOptions,
 )
 
-private val markdownBlocksCache = object : LruCache<MarkdownParseCacheKey, List<MarkdownBlock>>(256) {}
+private val markdownBlocksCache = ByteBudgetLruCache<MarkdownParseCacheKey, List<MarkdownBlock>>(
+    maxBytes = 256L,
+    minEntries = 0,
+    sizeOf = { _, _ -> 1L },
+    maxEntries = 256,
+)
 
-private fun parseAndProcessMarkdownCached(
+internal fun trimMarkdownBlocksCache(aggressive: Boolean) {
+    if (aggressive) {
+        markdownBlocksCache.clear()
+    } else {
+        markdownBlocksCache.trimToBytes(64L)
+    }
+}
+
+internal fun hasMarkdownBlocksCacheEntryForTest(
+    content: String,
+    options: ChatTextDisplayOptions = ChatTextDisplayOptions(),
+): Boolean = markdownBlocksCache.containsKey(MarkdownParseCacheKey(content, options))
+
+internal fun markdownBlocksCacheSizeForTest(): Int = markdownBlocksCache.size()
+
+internal fun parseAndProcessMarkdownCached(
     content: String,
     options: ChatTextDisplayOptions,
+    isStreaming: Boolean = false,
 ): List<MarkdownBlock> {
-    if (content.length > 16_384) {
+    if (isStreaming || content.length > 16_384) {
         return MessageTextPostProcessor.processMarkdownBlocks(
-            MessageMarkdownParser.parse(content),
+            MessageMarkdownParser.parse(content, cacheResult = !isStreaming),
             options,
         )
     }
     val key = MarkdownParseCacheKey(content, options)
     markdownBlocksCache.get(key)?.let { return it }
     val computed = MessageTextPostProcessor.processMarkdownBlocks(
-        MessageMarkdownParser.parse(content),
+        MessageMarkdownParser.parse(content, cacheResult = true),
         options,
     )
     markdownBlocksCache.put(key, computed)
@@ -185,6 +214,7 @@ internal fun MarkdownMessageContent(
     baseFontSizeSpOverride: Float? = null,
     previewMode: Boolean = false,
     staticExportMode: Boolean = false,
+    isStreaming: Boolean = false,
     focusedForTextSelection: Boolean = false,
     focusedTextSelectionHost: FocusedMessageTextSelectionHost? = null,
     selectionKey: Any = content,
@@ -195,8 +225,9 @@ internal fun MarkdownMessageContent(
     modifier: Modifier = Modifier,
 ) {
     val textOptions = LocalChatTextDisplayOptions.current
-    val blocks = remember(content, textOptions) {
-        parseAndProcessMarkdownCached(content, textOptions)
+    val effectiveStreaming = isStreaming || LocalMarkdownMessageStreaming.current
+    val blocks = remember(content, textOptions, effectiveStreaming) {
+        parseAndProcessMarkdownCached(content, textOptions, isStreaming = effectiveStreaming)
     }
     val hasPlaceholderMention = remember(blocks) {
         blocksHavePlaceholderMention(blocks)

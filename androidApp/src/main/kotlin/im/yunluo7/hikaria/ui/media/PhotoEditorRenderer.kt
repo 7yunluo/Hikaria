@@ -22,6 +22,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Looper
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import im.yunluo7.hikaria.protocol.OutgoingMediaPolicy
@@ -255,13 +256,24 @@ private class PhotoEditorRenderScratch {
 
 object PhotoEditorRenderer {
 
-    private val renderScratchLocal = ThreadLocal.withInitial { PhotoEditorRenderScratch() }
+    private val renderScratchLocal = ThreadLocal<PhotoEditorRenderScratch?>()
     private val boldSansTypeface: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
     private val italicSansTypeface: Typeface by lazy { Typeface.create(Typeface.SANS_SERIF, Typeface.ITALIC) }
 
-    fun clearPreviewScratch() {
+    fun clearPreviewScratch(removeThreadLocal: Boolean = false) {
         renderScratchLocal.get()?.releaseBitmapCaches()
+        if (removeThreadLocal) {
+            renderScratchLocal.remove()
+        }
     }
+
+    internal fun hasRenderScratchOnCurrentThreadForTest(): Boolean =
+        renderScratchLocal.get() != null
+
+    internal fun isMainLooperThread(): Boolean = runCatching {
+        val main = Looper.getMainLooper()
+        main != null && Looper.myLooper() === main
+    }.getOrDefault(false)
 
     fun decodeEditorBitmap(
         context: Context,
@@ -427,40 +439,53 @@ object PhotoEditorRenderer {
 
         val sharpen = adjustments.sharpen.coerceIn(0f, 1f)
         if (sharpen > 0.005f && w >= 3 && h >= 3) {
-            val k = sharpen * 0.65f
-            val outPixels = srcPixels.copyOf()
-            for (y in 1 until h - 1) {
-                val row = y * w
-                for (x in 1 until w - 1) {
-                    val idx = row + x
-                    val c = srcPixels[idx]
-                    val top = srcPixels[idx - w]
-                    val bottom = srcPixels[idx + w]
-                    val left = srcPixels[idx - 1]
-                    val right = srcPixels[idx + 1]
-
-                    val a = (c ushr 24) and 0xFF
-                    val rC = (c ushr 16) and 0xFF
-                    val gC = (c ushr 8) and 0xFF
-                    val bC = c and 0xFF
-
-                    val rN = ((top ushr 16) and 0xFF) + ((bottom ushr 16) and 0xFF) +
-                        ((left ushr 16) and 0xFF) + ((right ushr 16) and 0xFF)
-                    val gN = ((top ushr 8) and 0xFF) + ((bottom ushr 8) and 0xFF) +
-                        ((left ushr 8) and 0xFF) + ((right ushr 8) and 0xFF)
-                    val bN = (top and 0xFF) + (bottom and 0xFF) +
-                        (left and 0xFF) + (right and 0xFF)
-
-                    val rOut = (rC + k * (4f * rC - rN)).roundToInt().coerceIn(0, 255)
-                    val gOut = (gC + k * (4f * gC - gN)).roundToInt().coerceIn(0, 255)
-                    val bOut = (bC + k * (4f * bC - bN)).roundToInt().coerceIn(0, 255)
-                    outPixels[idx] = (a shl 24) or (rOut shl 16) or (gOut shl 8) or bOut
-                }
-            }
-            return Bitmap.createBitmap(outPixels, w, h, Bitmap.Config.ARGB_8888)
+            applySharpenInPlace(srcPixels, w, h, sharpen)
         }
 
         return Bitmap.createBitmap(srcPixels, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    internal fun applySharpenInPlace(pixels: IntArray, w: Int, h: Int, sharpen: Float) {
+        if (sharpen <= 0.005f || w < 3 || h < 3) return
+        val k = sharpen * 0.65f
+        var prevRow = IntArray(w)
+        var currRow = IntArray(w)
+        System.arraycopy(pixels, 0, prevRow, 0, w)
+        System.arraycopy(pixels, w, currRow, 0, w)
+        for (y in 1 until h - 1) {
+            val row = y * w
+            val nextRowOffset = (y + 1) * w
+            for (x in 1 until w - 1) {
+                val c = currRow[x]
+                val top = prevRow[x]
+                val bottom = pixels[nextRowOffset + x]
+                val left = currRow[x - 1]
+                val right = currRow[x + 1]
+
+                val a = (c ushr 24) and 0xFF
+                val rC = (c ushr 16) and 0xFF
+                val gC = (c ushr 8) and 0xFF
+                val bC = c and 0xFF
+
+                val rN = ((top ushr 16) and 0xFF) + ((bottom ushr 16) and 0xFF) +
+                    ((left ushr 16) and 0xFF) + ((right ushr 16) and 0xFF)
+                val gN = ((top ushr 8) and 0xFF) + ((bottom ushr 8) and 0xFF) +
+                    ((left ushr 8) and 0xFF) + ((right ushr 8) and 0xFF)
+                val bN = (top and 0xFF) + (bottom and 0xFF) +
+                    (left and 0xFF) + (right and 0xFF)
+
+                val rOut = (rC + k * (4f * rC - rN)).roundToInt().coerceIn(0, 255)
+                val gOut = (gC + k * (4f * gC - gN)).roundToInt().coerceIn(0, 255)
+                val bOut = (bC + k * (4f * bC - bN)).roundToInt().coerceIn(0, 255)
+                pixels[row + x] = (a shl 24) or (rOut shl 16) or (gOut shl 8) or bOut
+            }
+            if (y + 1 < h - 1) {
+                val tmp = prevRow
+                prevRow = currRow
+                currRow = tmp
+                System.arraycopy(pixels, nextRowOffset, currRow, 0, w)
+            }
+        }
     }
 
     fun drawPhotoEditorScene(
@@ -479,7 +504,52 @@ object PhotoEditorRenderer {
         drawSelectionOverlay: Boolean = false,
     ) {
         if (dstWidth <= 0f || dstHeight <= 0f || baseBitmap.isRecycled) return
-        val scratch = renderScratchLocal.get() ?: PhotoEditorRenderScratch().also { renderScratchLocal.set(it) }
+        val useThreadLocalScratch = isMainLooperThread()
+        val scratch = if (useThreadLocalScratch) {
+            renderScratchLocal.get() ?: PhotoEditorRenderScratch().also { renderScratchLocal.set(it) }
+        } else {
+            PhotoEditorRenderScratch()
+        }
+        try {
+            drawPhotoEditorSceneWithScratch(
+                canvas = canvas,
+                scratch = scratch,
+                baseBitmap = baseBitmap,
+                blurredBitmap = blurredBitmap,
+                mosaicBitmap = mosaicBitmap,
+                editState = editState,
+                dstWidth = dstWidth,
+                dstHeight = dstHeight,
+                applyCrop = applyCrop,
+                applyColorMatrix = applyColorMatrix,
+                activeStroke = activeStroke,
+                selectedShapeId = selectedShapeId,
+                selectedTextId = selectedTextId,
+                drawSelectionOverlay = drawSelectionOverlay,
+            )
+        } finally {
+            if (!useThreadLocalScratch) {
+                scratch.releaseBitmapCaches()
+            }
+        }
+    }
+
+    private fun drawPhotoEditorSceneWithScratch(
+        canvas: Canvas,
+        scratch: PhotoEditorRenderScratch,
+        baseBitmap: Bitmap,
+        blurredBitmap: Bitmap?,
+        mosaicBitmap: Bitmap?,
+        editState: PhotoEditState,
+        dstWidth: Float,
+        dstHeight: Float,
+        applyCrop: Boolean,
+        applyColorMatrix: Boolean,
+        activeStroke: PhotoStroke?,
+        selectedShapeId: Long?,
+        selectedTextId: Long?,
+        drawSelectionOverlay: Boolean,
+    ) {
         val srcW = baseBitmap.width.toFloat().coerceAtLeast(1f)
         val srcH = baseBitmap.height.toFloat().coerceAtLeast(1f)
         val transform = PhotoEditorMath.buildSourceToOutputTransform(
@@ -1146,7 +1216,7 @@ object PhotoEditorRenderer {
                     mimeType = "image/jpeg",
                 )
             } finally {
-                clearPreviewScratch()
+                clearPreviewScratch(removeThreadLocal = true)
                 if (outBitmap != null && !outBitmap.isRecycled) outBitmap.recycle()
                 if (blurredBitmap != null && !blurredBitmap.isRecycled) blurredBitmap.recycle()
                 if (mosaicBitmap != null && !mosaicBitmap.isRecycled) mosaicBitmap.recycle()

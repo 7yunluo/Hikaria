@@ -1345,7 +1345,11 @@ fun MainScreen(store: AppStore) {
             )
         }
 
-        val voiceController = store.voiceCallController
+        val voiceController = if (store.supportsVoiceCall) {
+            store.voiceCallController
+        } else {
+            store.initializedVoiceCallController
+        }
         if (voiceController != null) {
             AndroidVoiceCallHost(
                 controller = voiceController,

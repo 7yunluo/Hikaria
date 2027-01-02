@@ -138,6 +138,27 @@ object AndroidFontManager {
     @Volatile
     private var cachedDeviceFonts: List<DeviceFontFamily>? = null
 
+    fun trimCaches(activeCacheKey: String? = null, aggressive: Boolean = false) {
+        synchronized(previewFontCache) {
+            previewFontCache.evictAll()
+        }
+        cachedDeviceFonts = null
+        synchronized(nativeTypefaceCache) {
+            if (aggressive) {
+                nativeTypefaceCache.trimToSize(12)
+            } else {
+                nativeTypefaceCache.trimToSize(24)
+            }
+        }
+        if (aggressive) {
+            if (activeCacheKey.isNullOrBlank()) {
+                activeFontCache.clear()
+            } else {
+                activeFontCache.keys.removeIf { it != activeCacheKey }
+            }
+        }
+    }
+
     fun fontsDir(context: Context): File =
         File(context.applicationContext.filesDir, FONTS_DIR_NAME)
 

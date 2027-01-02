@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import kotlin.math.abs
 import kotlin.math.sign
 import kotlinx.coroutines.flow.collectLatest
@@ -72,7 +73,7 @@ internal fun LiquidToggle(
     surfaceColor: Color = MiuixTheme.colorScheme.surfaceContainer,
 ) {
     val isDark = isInDarkTheme()
-    val blurActive = isRuntimeShaderSupported()
+    val blurActive = LocalBackdropBlurSupported.current && isRuntimeShaderSupported()
     val accentColor = MiuixTheme.colorScheme.primary
     val trackColor = if (isDark) Color(0xFF787880).copy(alpha = 0.36f) else Color(0xFF787878).copy(alpha = 0.22f)
     val interactive = enabled && onCheckedChange != null
@@ -168,18 +169,30 @@ internal fun LiquidToggle(
         }
     }
 
-    val interactiveHighlight = remember(animationScope) {
-        InteractiveHighlight(animationScope = animationScope)
+    val interactiveHighlight = if (blurActive) {
+        remember(animationScope) {
+            InteractiveHighlight(animationScope = animationScope)
+        }
+    } else {
+        null
     }
 
     val tilt = rememberTiltState(active = blurActive)
-    val trackHighlight = rememberGravityRotatedHighlight(toggleTrackHighlightBase, extraDegrees = -45f, tiltState = tilt)
-    val thumbHighlight = rememberGravityRotatedHighlight(toggleHighlight, extraDegrees = 90f, tiltState = tilt)
+    val trackHighlight = if (blurActive) {
+        rememberGravityRotatedHighlight(toggleTrackHighlightBase, extraDegrees = -45f, tiltState = tilt)
+    } else {
+        null
+    }
+    val thumbHighlight = if (blurActive) {
+        rememberGravityRotatedHighlight(toggleHighlight, extraDegrees = 90f, tiltState = tilt)
+    } else {
+        null
+    }
     val onTint = remember(accentColor) { accentColor.copy(alpha = 0.88f) }
 
-    // 底层采样与合成层分开：轨道折射卡片底色，滑块透镜折射轨道与边缘底色
-    val surfaceBackdrop = rememberLayerBackdrop()
-    val trackBackdrop = rememberLayerBackdrop()
+    // 底层采样与合成层分开：轨道折射卡片底色，滑块透镜折射轨道与边缘底色；不支持模糊时不分配离屏图层
+    val surfaceBackdrop = if (blurActive) rememberLayerBackdrop() else null
+    val trackBackdrop = if (blurActive) rememberLayerBackdrop() else null
 
     Box(
         modifier = modifier
@@ -203,7 +216,7 @@ internal fun LiquidToggle(
                                 } while (event.changes.any { it.pressed })
                             }
                         }
-                        .then(if (blurActive) interactiveHighlight.gestureModifier else Modifier)
+                        .then(if (interactiveHighlight != null) interactiveHighlight.gestureModifier else Modifier)
                         .then(dampedDragAnimation.modifier)
                 } else {
                     Modifier
@@ -211,7 +224,7 @@ internal fun LiquidToggle(
             ),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (blurActive) {
+        if (blurActive && surfaceBackdrop != null && trackBackdrop != null) {
             Box(
                 Modifier
                     .align(Alignment.Center)
@@ -253,7 +266,7 @@ internal fun LiquidToggle(
                     shadow = if (isDark) ToggleTrackDarkShadow else ToggleTrackLightShadow,
                 )
                 .then(
-                    if (blurActive) {
+                    if (blurActive && surfaceBackdrop != null && trackHighlight != null && interactiveHighlight != null) {
                         Modifier
                             .drawBackdrop(
                                 backdrop = surfaceBackdrop,
@@ -308,7 +321,7 @@ internal fun LiquidToggle(
                     shadow = if (isDark) ToggleThumbDarkShadow else ToggleThumbLightShadow,
                 )
                 .then(
-                    if (blurActive) {
+                    if (blurActive && trackBackdrop != null && thumbHighlight != null) {
                         Modifier
                             .drawBackdrop(
                                 backdrop = trackBackdrop,

@@ -196,6 +196,10 @@ internal fun computeEffectiveMaxEmojiPanelHeightDp(
 internal object QqFaceThumbnailPrewarmer {
     private val warmedKeys = ConcurrentHashMap.newKeySet<String>()
 
+    fun clearWarmedKeys() {
+        warmedKeys.clear()
+    }
+
     suspend fun prewarmIfNeeded(
         context: android.content.Context,
         regularIconPx: Int,

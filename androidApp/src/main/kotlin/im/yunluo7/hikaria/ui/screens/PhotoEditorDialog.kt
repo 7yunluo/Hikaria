@@ -181,7 +181,6 @@ fun PhotoEditorDialog(
     var pixelAdjustedBitmap by remember(sourceUri) { mutableStateOf<Bitmap?>(null) }
     var blurredBitmap by remember(sourceUri) { mutableStateOf<Bitmap?>(null) }
     var mosaicBitmap by remember(sourceUri) { mutableStateOf<Bitmap?>(null) }
-    val trackedBitmaps = remember(sourceUri) { mutableListOf<Bitmap>() }
     var loadError by remember(sourceUri) { mutableStateOf<String?>(null) }
     var isExporting by remember(sourceUri) { mutableStateOf(false) }
     var showDiscardConfirm by remember { mutableStateOf(false) }
@@ -257,7 +256,6 @@ fun PhotoEditorDialog(
             PhotoEditorRenderer.decodeEditorBitmap(context, sourceUri, maxEdgePx = 1440)
         }
         decoded.onSuccess { bmp ->
-            trackedBitmaps.add(bmp)
             sourceBitmap = bmp
             pixelAdjustedBitmap = bmp
         }.onFailure { err ->
@@ -265,7 +263,8 @@ fun PhotoEditorDialog(
         }
     }
 
-    // Lazily create blur/mosaic caches when selected or already in strokes
+    // Lazily create blur/mosaic caches when selected or already in strokes, and drop references
+    // cleanly (without synchronous recycle) once unused so GC reclaims native memory safely.
     val hasBlurStroke = remember(editState.strokes) {
         editState.strokes.any { it.brushType == PhotoBrushType.BLUR }
     }
@@ -273,13 +272,22 @@ fun PhotoEditorDialog(
         editState.strokes.any { it.brushType == PhotoBrushType.MOSAIC }
     }
     val needsBlurCache = (activeTab == PhotoEditorTab.DRAW && !isShapeSubMode && selectedBrush == PhotoBrushType.BLUR) ||
-        hasBlurStroke
+        hasBlurStroke ||
+        activeStroke?.brushType == PhotoBrushType.BLUR
     val needsMosaicCache = (activeTab == PhotoEditorTab.DRAW && !isShapeSubMode && selectedBrush == PhotoBrushType.MOSAIC) ||
-        hasMosaicStroke
+        hasMosaicStroke ||
+        activeStroke?.brushType == PhotoBrushType.MOSAIC
 
     LaunchedEffect(sourceBitmap, needsBlurCache) {
+        if (!needsBlurCache) {
+            if (blurredBitmap != null) {
+                blurredBitmap = null
+                PhotoEditorRenderer.clearPreviewScratch(removeThreadLocal = false)
+            }
+            return@LaunchedEffect
+        }
         val base = sourceBitmap ?: return@LaunchedEffect
-        if (needsBlurCache && blurredBitmap == null) {
+        if (blurredBitmap == null) {
             val blurred = withContext(Dispatchers.Default) {
                 PhotoEditorRenderer.createBlurredBitmap(base)
             }
@@ -288,8 +296,15 @@ fun PhotoEditorDialog(
     }
 
     LaunchedEffect(sourceBitmap, needsMosaicCache) {
+        if (!needsMosaicCache) {
+            if (mosaicBitmap != null) {
+                mosaicBitmap = null
+                PhotoEditorRenderer.clearPreviewScratch(removeThreadLocal = false)
+            }
+            return@LaunchedEffect
+        }
         val base = sourceBitmap ?: return@LaunchedEffect
-        if (needsMosaicCache && mosaicBitmap == null) {
+        if (mosaicBitmap == null) {
             val mosaic = withContext(Dispatchers.Default) {
                 PhotoEditorRenderer.createMosaicBitmap(base)
             }
@@ -320,8 +335,7 @@ fun PhotoEditorDialog(
             pixelAdjustedBitmap = null
             blurredBitmap = null
             mosaicBitmap = null
-            trackedBitmaps.clear()
-            PhotoEditorRenderer.clearPreviewScratch()
+            PhotoEditorRenderer.clearPreviewScratch(removeThreadLocal = true)
         }
     }
 

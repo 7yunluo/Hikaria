@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -69,6 +70,7 @@ class AndroidVoiceCallEngine(
 
     private var statsJob: Job? = null
     private var ringbackJob: Job? = null
+    private var factoryIdleDisposeJob: Job? = null
     private var ringtone: Ringtone? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var previousAudioMode: Int = AudioManager.MODE_NORMAL
@@ -82,7 +84,12 @@ class AndroidVoiceCallEngine(
     @Volatile
     private var mediaErrorCallback: ((String) -> Unit)? = null
     private val initialized = AtomicBoolean(false)
+    private val factoryLock = Any()
     private val sessionLock = Any()
+    private var activeTeardowns = 0
+    private var activeFactoryOps = 0
+    @Volatile
+    private var released = false
     private val sessionCounter = AtomicLong(0L)
     @Volatile
     private var activeSessionId = 0L
@@ -104,11 +111,17 @@ class AndroidVoiceCallEngine(
         waiter?.complete(granted)
     }
 
-    private fun ensureFactory(): PeerConnectionFactory? {
-        factory?.let { return it }
-        synchronized(this) {
-            factory?.let { return it }
-            return try {
+    private fun acquireFactoryForOp(): PeerConnectionFactory? {
+        synchronized(factoryLock) {
+            if (released) return null
+            factoryIdleDisposeJob?.cancel()
+            factoryIdleDisposeJob = null
+            val existing = factory
+            if (existing != null) {
+                activeFactoryOps++
+                return existing
+            }
+            val created = try {
                 if (initialized.compareAndSet(false, true)) {
                     PeerConnectionFactory.initialize(
                         PeerConnectionFactory.InitializationOptions.builder(appContext)
@@ -160,16 +173,32 @@ class AndroidVoiceCallEngine(
                         },
                     )
                     .createAudioDeviceModule()
-                val created = PeerConnectionFactory.builder()
+                val built = PeerConnectionFactory.builder()
                     .setAudioDeviceModule(adm)
                     .createPeerConnectionFactory()
                 adm.release()
-                factory = created
-                created
+                factory = built
+                built
             } catch (_: Throwable) {
+                null
+            } ?: return null
+            activeFactoryOps++
+            return created
+        }
+    }
+
+    private fun releaseFactoryOp() {
+        val deferredFactoryToDispose = synchronized(factoryLock) {
+            activeFactoryOps = (activeFactoryOps - 1).coerceAtLeast(0)
+            if (released && activeTeardowns == 0 && activeFactoryOps == 0) {
+                val f = factory
+                factory = null
+                f
+            } else {
                 null
             }
         }
+        runCatching { deferredFactoryToDispose?.dispose() }
     }
 
     override fun prepareForCall(callKind: VoiceCallKind) {
@@ -286,130 +315,146 @@ class AndroidVoiceCallEngine(
             pendingRemoteIce.clear()
         }
 
-        val f = ensureFactory()
+        val f = acquireFactoryForOp()
         if (f == null) {
             onMediaError("webrtc_init_failed")
             return
         }
-        acquireCallAudioFocus()
+        var createdPc: PeerConnection? = null
+        var createdSrc: AudioSource? = null
+        var createdTrack: AudioTrack? = null
+        var attached = false
+        try {
+            acquireCallAudioFocus()
 
-        val rtcIce = iceServers.map { server ->
-            val builder = PeerConnection.IceServer.builder(server.urls)
-            server.username?.let { builder.setUsername(it) }
-            server.credential?.let { builder.setPassword(it) }
-            builder.createIceServer()
-        }
-        val rtcConfig = PeerConnection.RTCConfiguration(rtcIce).apply {
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-        }
-
-        val pc = f.createPeerConnection(
-            rtcConfig,
-            object : PeerConnection.Observer {
-                override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
-                override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
-                    if (activeSessionId != mySessionId) return
-                    currentIceState = state?.name?.lowercase() ?: "unknown"
-                    val connected = state == PeerConnection.IceConnectionState.CONNECTED ||
-                        state == PeerConnection.IceConnectionState.COMPLETED
-                    qualityCallback?.invoke(
-                        VoiceCallQuality(
-                            signalBars = if (connected) 2 else 1,
-                            iceState = currentIceState,
-                        ),
-                    )
-                }
-                override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
-                override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
-                override fun onIceCandidate(candidate: IceCandidate?) {
-                    if (activeSessionId != mySessionId) return
-                    if (candidate != null) {
-                        onLocalIce(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex)
-                    }
-                }
-                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
-                override fun onAddStream(stream: MediaStream?) = Unit
-                override fun onRemoveStream(stream: MediaStream?) = Unit
-                override fun onDataChannel(dc: DataChannel?) = Unit
-                override fun onRenegotiationNeeded() = Unit
-                override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) = Unit
-                override fun onTrack(transceiver: RtpTransceiver?) = Unit
-            },
-        )
-        if (pc == null) {
-            releaseCallAudioFocus()
-            onMediaError("peer_connection_failed")
-            return
-        }
-        val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
-        }
-        val src = f.createAudioSource(constraints)
-        val track = f.createAudioTrack("hikaria-mic", src).apply {
-            setEnabled(!currentMuted)
-        }
-        val attached = synchronized(sessionLock) {
-            if (activeSessionId != mySessionId) {
-                false
-            } else {
-                peerConnection = pc
-                audioSource = src
-                localTrack = track
-                true
+            val rtcIce = iceServers.map { server ->
+                val builder = PeerConnection.IceServer.builder(server.urls)
+                server.username?.let { builder.setUsername(it) }
+                server.credential?.let { builder.setPassword(it) }
+                builder.createIceServer()
             }
-        }
-        if (!attached) {
-            runCatching { track.dispose() }
-            runCatching { src.dispose() }
-            runCatching { pc.close() }
-            runCatching { pc.dispose() }
-            return
-        }
-        pc.addTrack(track, listOf("hikaria-voice"))
+            val rtcConfig = PeerConnection.RTCConfiguration(rtcIce).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            }
 
-        val offerConstraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
-        }
-        pc.createOffer(
-            object : SdpObserver {
-                override fun onCreateSuccess(desc: SessionDescription?) {
-                    if (activeSessionId != mySessionId || peerConnection !== pc) return
-                    if (desc == null) {
-                        onMediaError("empty_local_offer")
-                        return
+            val pc = f.createPeerConnection(
+                rtcConfig,
+                object : PeerConnection.Observer {
+                    override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
+                    override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                        if (activeSessionId != mySessionId) return
+                        currentIceState = state?.name?.lowercase() ?: "unknown"
+                        val connected = state == PeerConnection.IceConnectionState.CONNECTED ||
+                            state == PeerConnection.IceConnectionState.COMPLETED
+                        qualityCallback?.invoke(
+                            VoiceCallQuality(
+                                signalBars = if (connected) 2 else 1,
+                                iceState = currentIceState,
+                            ),
+                        )
                     }
-                    pc.setLocalDescription(
-                        object : SdpObserver {
-                            override fun onCreateSuccess(p0: SessionDescription?) = Unit
-                            override fun onSetSuccess() {
-                                if (activeSessionId != mySessionId || peerConnection !== pc) return
-                                onLocalOffer(desc.description)
-                            }
-                            override fun onCreateFailure(err: String?) = Unit
-                            override fun onSetFailure(err: String?) {
-                                if (activeSessionId != mySessionId || peerConnection !== pc) return
-                                onMediaError(err ?: "set_local_desc_failed")
-                            }
-                        },
-                        desc,
-                    )
-                }
-                override fun onSetSuccess() = Unit
-                override fun onCreateFailure(err: String?) {
-                    if (activeSessionId != mySessionId || peerConnection !== pc) return
-                    onMediaError(err ?: "create_offer_failed")
-                }
-                override fun onSetFailure(err: String?) = Unit
-            },
-            offerConstraints,
-        )
+                    override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+                    override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) = Unit
+                    override fun onIceCandidate(candidate: IceCandidate?) {
+                        if (activeSessionId != mySessionId) return
+                        if (candidate != null) {
+                            onLocalIce(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex)
+                        }
+                    }
+                    override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
+                    override fun onAddStream(stream: MediaStream?) = Unit
+                    override fun onRemoveStream(stream: MediaStream?) = Unit
+                    override fun onDataChannel(dc: DataChannel?) = Unit
+                    override fun onRenegotiationNeeded() = Unit
+                    override fun onAddTrack(receiver: RtpReceiver?, mediaStreams: Array<out MediaStream>?) = Unit
+                    override fun onTrack(transceiver: RtpTransceiver?) = Unit
+                },
+            )
+            if (pc == null) {
+                releaseCallAudioFocus()
+                onMediaError("peer_connection_failed")
+                return
+            }
+            createdPc = pc
+            val constraints = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "true"))
+            }
+            val src = f.createAudioSource(constraints)
+            createdSrc = src
+            val track = f.createAudioTrack("hikaria-mic", src).apply {
+                setEnabled(!currentMuted)
+            }
+            createdTrack = track
+            pc.addTrack(track, listOf("hikaria-voice"))
 
-        startStatsPolling(pc, mySessionId)
+            val offerConstraints = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+            }
+            attached = synchronized(sessionLock) {
+                if (activeSessionId != mySessionId || released) {
+                    false
+                } else {
+                    peerConnection = pc
+                    audioSource = src
+                    localTrack = track
+                    pc.createOffer(
+                        object : SdpObserver {
+                            override fun onCreateSuccess(desc: SessionDescription?) {
+                                if (activeSessionId != mySessionId || peerConnection !== pc) return
+                                if (desc == null) {
+                                    onMediaError("empty_local_offer")
+                                    return
+                                }
+                                pc.setLocalDescription(
+                                    object : SdpObserver {
+                                        override fun onCreateSuccess(p0: SessionDescription?) = Unit
+                                        override fun onSetSuccess() {
+                                            if (activeSessionId != mySessionId || peerConnection !== pc) return
+                                            onLocalOffer(desc.description)
+                                        }
+                                        override fun onCreateFailure(err: String?) = Unit
+                                        override fun onSetFailure(err: String?) {
+                                            if (activeSessionId != mySessionId || peerConnection !== pc) return
+                                            onMediaError(err ?: "set_local_desc_failed")
+                                        }
+                                    },
+                                    desc,
+                                )
+                            }
+                            override fun onSetSuccess() = Unit
+                            override fun onCreateFailure(err: String?) {
+                                if (activeSessionId != mySessionId || peerConnection !== pc) return
+                                onMediaError(err ?: "create_offer_failed")
+                            }
+                            override fun onSetFailure(err: String?) = Unit
+                        },
+                        offerConstraints,
+                    )
+                    true
+                }
+            }
+            if (attached) {
+                startStatsPolling(pc, mySessionId)
+            }
+        } catch (t: Throwable) {
+            if (!attached) {
+                onMediaError(t.message ?: "peer_connection_failed")
+            }
+        } finally {
+            if (!attached) {
+                runCatching { createdTrack?.dispose() }
+                runCatching { createdSrc?.dispose() }
+                runCatching { createdPc?.close() }
+                runCatching { createdPc?.dispose() }
+                releaseCallAudioFocus()
+            }
+            releaseFactoryOp()
+        }
     }
 
     override fun applyRemoteAnswer(sdp: String) {
@@ -642,35 +687,114 @@ class AndroidVoiceCallEngine(
     }
 
     override fun stopSession() {
+        stopSessionInternal(scheduleIdleDispose = true)
+    }
+
+    private fun stopSessionInternal(scheduleIdleDispose: Boolean) {
         val oldStats: Job?
         val oldTrack: AudioTrack?
         val oldSource: AudioSource?
         val oldPc: PeerConnection?
-        synchronized(sessionLock) {
-            activeSessionId = 0L
-            activeCallId = null
-            oldStats = statsJob
-            statsJob = null
-            oldTrack = localTrack
-            localTrack = null
-            oldSource = audioSource
-            audioSource = null
-            oldPc = peerConnection
-            peerConnection = null
-            qualityCallback = null
-            mediaErrorCallback = null
-            currentIceState = "idle"
+        // Consistent lock order: factoryLock -> sessionLock. Increment activeTeardowns before clearing
+        // session state so disposeFactoryIfIdle() can never dispose PeerConnectionFactory concurrently.
+        synchronized(factoryLock) {
+            activeTeardowns++
+            synchronized(sessionLock) {
+                activeSessionId = 0L
+                activeCallId = null
+                oldStats = statsJob
+                statsJob = null
+                oldTrack = localTrack
+                localTrack = null
+                oldSource = audioSource
+                audioSource = null
+                oldPc = peerConnection
+                peerConnection = null
+                qualityCallback = null
+                mediaErrorCallback = null
+                currentIceState = "idle"
+            }
         }
-        oldStats?.cancel()
-        stopTones()
-        runCatching { oldPc?.close() }
-        runCatching { oldPc?.dispose() }
-        runCatching { oldTrack?.dispose() }
-        runCatching { oldSource?.dispose() }
-        synchronized(remoteIceLock) {
-            remoteDescriptionSet = false
-            pendingRemoteIce.clear()
+        var deferredFactoryToDispose: PeerConnectionFactory? = null
+        try {
+            oldStats?.cancel()
+            stopTones()
+            runCatching { oldPc?.close() }
+            runCatching { oldPc?.dispose() }
+            runCatching { oldTrack?.dispose() }
+            runCatching { oldSource?.dispose() }
+            synchronized(remoteIceLock) {
+                remoteDescriptionSet = false
+                pendingRemoteIce.clear()
+            }
+            releaseCallAudioFocus()
+        } finally {
+            synchronized(factoryLock) {
+                activeTeardowns = (activeTeardowns - 1).coerceAtLeast(0)
+                if (released) {
+                    if (activeTeardowns == 0 && activeFactoryOps == 0) {
+                        deferredFactoryToDispose = factory
+                        factory = null
+                    }
+                } else if (scheduleIdleDispose && factory != null) {
+                    scheduleIdleFactoryDisposeLocked()
+                }
+            }
         }
-        releaseCallAudioFocus()
+        runCatching { deferredFactoryToDispose?.dispose() }
+    }
+
+    fun trimMemory(aggressive: Boolean) {
+        if (!aggressive) return
+        disposeFactoryIfIdle()
+    }
+
+    override fun release() {
+        synchronized(factoryLock) {
+            released = true
+            factoryIdleDisposeJob?.cancel()
+            factoryIdleDisposeJob = null
+        }
+        stopSessionInternal(scheduleIdleDispose = false)
+        val oldFactory = synchronized(factoryLock) {
+            if (activeTeardowns > 0 || activeFactoryOps > 0) {
+                null
+            } else {
+                val f = factory
+                factory = null
+                f
+            }
+        }
+        runCatching { oldFactory?.dispose() }
+        scope.cancel()
+    }
+
+    private fun scheduleIdleFactoryDisposeLocked() {
+        factoryIdleDisposeJob?.cancel()
+        if (released || factory == null) return
+        factoryIdleDisposeJob = scope.launch {
+            delay(IDLE_FACTORY_DISPOSE_DELAY_MS)
+            disposeFactoryIfIdle()
+        }
+    }
+
+    private fun disposeFactoryIfIdle() {
+        val oldFactory = synchronized(factoryLock) {
+            if (activeTeardowns > 0 || activeFactoryOps > 0) return
+            val hasActiveSession = synchronized(sessionLock) {
+                activeSessionId != 0L || peerConnection != null
+            }
+            if (hasActiveSession) return
+            factoryIdleDisposeJob?.cancel()
+            factoryIdleDisposeJob = null
+            val f = factory ?: return
+            factory = null
+            f
+        }
+        runCatching { oldFactory.dispose() }
+    }
+
+    private companion object {
+        const val IDLE_FACTORY_DISPOSE_DELAY_MS = 60_000L
     }
 }

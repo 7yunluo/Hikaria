@@ -118,7 +118,6 @@ fun ChatWallpaperEditorDialog(
 
     var originalBitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
     var displayBitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
-    val trackedBitmaps = remember(source) { mutableListOf<Bitmap>() }
     var loadError by remember(source) { mutableStateOf<String?>(null) }
     var isExporting by remember(source) { mutableStateOf(false) }
 
@@ -158,11 +157,10 @@ fun ChatWallpaperEditorDialog(
             }
         }
         decoded.onSuccess { rawBmp ->
-            trackedBitmaps.add(rawBmp)
             val rotated = if (initialRotation != 0) {
                 withContext(Dispatchers.IO) {
                     OutgoingImageOptimizer.rotateBitmap(rawBmp, initialRotation)
-                }.also { if (it !== rawBmp) trackedBitmaps.add(it) }
+                }
             } else {
                 rawBmp
             }
@@ -180,10 +178,9 @@ fun ChatWallpaperEditorDialog(
 
     DisposableEffect(source) {
         onDispose {
+            // Release Compose references without synchronous recycle() so RenderThread never draws a recycled Bitmap.
             originalBitmap = null
             displayBitmap = null
-            trackedBitmaps.forEach { if (!it.isRecycled) it.recycle() }
-            trackedBitmaps.clear()
         }
     }
 
@@ -378,11 +375,11 @@ fun ChatWallpaperEditorDialog(
                             active = false,
                             enabled = displayBitmap != null && !isExporting,
                             onClick = {
-                                val current = displayBitmap ?: return@EditorTopChip
-                                val rotated = OutgoingImageOptimizer.rotateBitmap90(current)
-                                if (rotated !== current) trackedBitmaps.add(rotated)
+                                val raw = originalBitmap ?: return@EditorTopChip
+                                val nextRot = normalizeWallpaperRotation(rotationDegrees + 90)
+                                val rotated = if (nextRot == 0) raw else OutgoingImageOptimizer.rotateBitmap(raw, nextRot)
                                 displayBitmap = rotated
-                                rotationDegrees = normalizeWallpaperRotation(rotationDegrees + 90)
+                                rotationDegrees = nextRot
                                 userScale = MIN_WALLPAPER_IMAGE_SCALE
                                 offsetX = 0f
                                 offsetY = 0f

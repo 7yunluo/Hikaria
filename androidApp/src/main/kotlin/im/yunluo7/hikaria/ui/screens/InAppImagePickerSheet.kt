@@ -236,6 +236,11 @@ fun InAppImagePickerSheet(
             ),
         )
     }
+    DisposableEffect(Unit) {
+        onDispose {
+            gallerySnapshot = LocalGallerySnapshot()
+        }
+    }
     var selectedBucketId by remember { mutableStateOf<Long?>(null) }
     var showAlbumSelector by remember { mutableStateOf(false) }
     val initialBySourceKey = remember(initialSelectedItems) {
@@ -260,15 +265,24 @@ fun InAppImagePickerSheet(
     val visibleImages = remember(gallerySnapshot, currentAlbum.bucketId) {
         currentAlbum.bucketId?.let { gallerySnapshot.mediaByBucket[it].orEmpty() } ?: gallerySnapshot.allMedia
     }
-    val imagesByKey = gallerySnapshot.mediaByKey
     val selectedIndexByKey = remember(selectedKeys) {
         HashMap<String, Int>(selectedKeys.size * 2).apply {
             selectedKeys.forEachIndexed { idx, key -> put(key, idx + 1) }
         }
     }
-    val selectedItems = remember(selectedKeys, imagesByKey, initialBySourceKey) {
-        selectedKeys.mapNotNull { key ->
-            initialBySourceKey[key] ?: imagesByKey[key]?.toPendingPreviewItem()
+    val selectedItems = remember(selectedKeys, gallerySnapshot, initialBySourceKey) {
+        if (selectedKeys.isEmpty()) {
+            emptyList()
+        } else {
+            val missingKeys = selectedKeys.filter { it !in initialBySourceKey }
+            val resolvedFromGallery = if (missingKeys.isEmpty()) {
+                emptyMap()
+            } else {
+                gallerySnapshot.resolveMediaByKeys(missingKeys)
+            }
+            selectedKeys.mapNotNull { key ->
+                initialBySourceKey[key] ?: resolvedFromGallery[key]?.toPendingPreviewItem()
+            }
         }
     }
     val totalSelectedImageBytes = remember(selectedItems) {
@@ -323,7 +337,11 @@ fun InAppImagePickerSheet(
                 gallerySnapshot = initialSnap
                 isLoading = false
                 if (initialLoaded.size < INITIAL_GALLERY_BATCH_LIMIT) {
-                    selectedKeys = selectedKeys.filter { it in initialSnap.mediaByKey || it in initialBySourceKey }
+                    if (selectedKeys.isNotEmpty()) {
+                        val missingKeys = selectedKeys.filter { it !in initialBySourceKey }
+                        val present = if (missingKeys.isEmpty()) emptyMap() else initialSnap.resolveMediaByKeys(missingKeys)
+                        selectedKeys = selectedKeys.filter { it in initialBySourceKey || it in present }
+                    }
                     return@LaunchedEffect
                 }
             }
@@ -332,7 +350,11 @@ fun InAppImagePickerSheet(
                 buildGallerySnapshot(fullLoaded, allAlbumName = allAlbumName)
             }
             gallerySnapshot = fullSnap
-            selectedKeys = selectedKeys.filter { it in fullSnap.mediaByKey || it in initialBySourceKey }
+            if (selectedKeys.isNotEmpty()) {
+                val missingKeys = selectedKeys.filter { it !in initialBySourceKey }
+                val present = if (missingKeys.isEmpty()) emptyMap() else fullSnap.resolveMediaByKeys(missingKeys)
+                selectedKeys = selectedKeys.filter { it in initialBySourceKey || it in present }
+            }
             isLoading = false
         } else {
             gallerySnapshot = LocalGallerySnapshot(

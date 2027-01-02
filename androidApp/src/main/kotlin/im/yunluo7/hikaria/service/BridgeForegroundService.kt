@@ -145,12 +145,17 @@ class BridgeForegroundService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val app = application as? HikariaApplication
         val store = appStore()
         if (store?.shouldMaintainBackgroundConnection() == true) {
             BridgeKeepAliveWorker.enqueuePeriodic(applicationContext)
             if (!store.isBridgeConnected) {
                 BridgeKeepAliveWorker.enqueueOneShot(applicationContext)
             }
+        }
+        if (store?.appForegroundState != true) {
+            store?.closeRoom()
+            app?.performBackgroundDeepTrim(uiDestroyed = true, keepActiveRoomTail = false)
         }
         super.onTaskRemoved(rootIntent)
     }

@@ -12,6 +12,7 @@ import im.yunluo7.hikaria.ai.AiAssistantCodec
 import im.yunluo7.hikaria.ai.AiAssistantIds
 import im.yunluo7.hikaria.ai.AiAssistantSyncSnapshot
 import im.yunluo7.hikaria.model.ChatGroup
+import im.yunluo7.hikaria.model.CompactLongList
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.LastMessage
 import im.yunluo7.hikaria.model.MentionType
@@ -19,6 +20,7 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageButton
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.model.MessageReaction
+import im.yunluo7.hikaria.model.ProtocolStringPool
 import im.yunluo7.hikaria.model.ReplyPreview
 import im.yunluo7.hikaria.model.Room
 import im.yunluo7.hikaria.model.RoomNotifyMode
@@ -26,12 +28,14 @@ import im.yunluo7.hikaria.model.StickerItem
 import im.yunluo7.hikaria.protocol.ChatCalendarDaySummary
 import im.yunluo7.hikaria.protocol.ChatCalendarPolicy
 import im.yunluo7.hikaria.protocol.ChatDateFormatter
+import im.yunluo7.hikaria.protocol.CompactWaveformList
 import im.yunluo7.hikaria.protocol.MessageIdMatcher
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
 import im.yunluo7.hikaria.protocol.RecallInfoFormatter
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 
 data class CachedSnapshot(
     val rooms: List<Room> = emptyList(),
@@ -126,6 +130,7 @@ object LocalCacheCodec {
         val arr = JSONArray(json)
         val len = arr.length()
         if (len == 0) return@runCatching emptyList()
+        val interner = ProtocolStringPool.SessionInterner()
         buildList(len) {
             for (i in 0 until len) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -156,10 +161,11 @@ object LocalCacheCodec {
                         mention = mention,
                         atMessageId = if (isGroup) optNonEmptyString(obj, "atMessageId") else null,
                         lastMessage = if (lastObj != null) {
+                            val rawLastContent = lastObj.optString("content", "")
                             LastMessage(
-                                content = lastObj.optString("content", ""),
-                                timestamp = lastObj.optString("timestamp", ""),
-                                username = lastObj.optString("username", ""),
+                                content = ProtocolStringPool.canonicalSummary(rawLastContent) ?: rawLastContent,
+                                timestamp = interner.intern(lastObj.optString("timestamp", "")),
+                                username = interner.intern(lastObj.optString("username", "")),
                                 userId = optLongOrNull(lastObj, "userId"),
                             )
                         } else {
@@ -192,10 +198,10 @@ object LocalCacheCodec {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val roomsArr = obj.optJSONArray("rooms")
-                val roomIds = buildList {
-                    if (roomsArr != null) {
-                        for (j in 0 until roomsArr.length()) add(roomsArr.optLong(j))
-                    }
+                val roomIds: List<Long> = if (roomsArr != null && roomsArr.length() > 0) {
+                    CompactLongList.wrap(LongArray(roomsArr.length()) { j -> roomsArr.optLong(j) })
+                } else {
+                    emptyList()
                 }
                 add(
                     ChatGroup(
@@ -230,6 +236,7 @@ object LocalCacheCodec {
         val arr = JSONArray(json)
         val len = arr.length()
         if (len == 0) return@runCatching emptyList()
+        val interner = ProtocolStringPool.SessionInterner()
         buildList(len) {
             for (i in 0 until len) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -237,12 +244,12 @@ object LocalCacheCodec {
                     ContactItem(
                         id = obj.optLong("id", 0L),
                         name = obj.optString("name", ""),
-                        remark = obj.optString("remark", ""),
-                        category = obj.optString("category", ""),
+                        remark = interner.intern(obj.optString("remark", "")),
+                        category = ProtocolStringPool.canonicalCategory(interner.intern(obj.optString("category", ""))),
                         isGroup = obj.optBoolean("isGroup", false),
                         memberCount = obj.optInt("memberCount", 0),
                         online = optBooleanOrNull(obj, "online"),
-                        signature = obj.optString("signature", ""),
+                        signature = obj.optString("signature", "").ifEmpty { ProtocolStringPool.EMPTY },
                     ),
                 )
             }
@@ -251,8 +258,11 @@ object LocalCacheCodec {
 
     fun encodeMessage(msg: Message): String = messageToJson(msg).toString()
 
-    fun decodeMessage(json: String): Message? = runCatching {
-        jsonToMessage(JSONObject(json))
+    fun decodeMessage(
+        json: String,
+        interner: ProtocolStringPool.SessionInterner? = null,
+    ): Message? = runCatching {
+        jsonToMessage(JSONObject(json), interner)
     }.getOrNull()
 
     fun encodeMessages(messages: List<Message>): String = JSONArray().apply {
@@ -263,10 +273,11 @@ object LocalCacheCodec {
 
     fun decodeMessages(json: String): List<Message> = runCatching {
         val arr = JSONArray(json)
+        val interner = ProtocolStringPool.SessionInterner()
         buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                add(jsonToMessage(obj))
+                add(jsonToMessage(obj, interner))
             }
         }
     }.getOrDefault(emptyList())
@@ -444,15 +455,23 @@ object LocalCacheCodec {
         }
     }
 
-    private fun jsonToFile(f: JSONObject): MessageFile {
+    private fun jsonToFile(
+        f: JSONObject,
+        interner: ProtocolStringPool.SessionInterner? = null,
+    ): MessageFile {
         val waveArr = f.optJSONArray("waveform")
-        val waveform = if (waveArr != null && waveArr.length() > 0) {
-            List(waveArr.length()) { idx -> waveArr.optInt(idx, 0).coerceIn(0, 31) }
+        val waveform: List<Int> = if (waveArr != null && waveArr.length() > 0) {
+            val len = waveArr.length()
+            CompactWaveformList(ByteArray(len) { idx -> waveArr.optInt(idx, 0).coerceIn(0, 31).toByte() })
         } else {
             emptyList()
         }
+        val rawType = f.optString("type", ProtocolStringPool.MIME_OCTET_STREAM)
+        val canonicalType = ProtocolStringPool.canonicalMime(rawType)
+        val rawSummary = optNonBlankString(f, "summary")
+        val canonicalSummary = rawSummary?.let { ProtocolStringPool.canonicalSummary(it) ?: interner?.intern(it) ?: it }
         return MessageFile(
-            type = f.optString("type", "application/octet-stream"),
+            type = if (canonicalType === rawType && interner != null) interner.intern(rawType) else canonicalType,
             url = f.optString("url", ""),
             order = optIntOrNull(f, "order"),
             size = optLongOrNull(f, "size"),
@@ -463,19 +482,25 @@ object LocalCacheCodec {
             height = optIntOrNull(f, "height"),
             isFace = f.optBoolean("isFace", false),
             picSubType = optIntOrNull(f, "picSubType"),
-            summary = optNonBlankString(f, "summary"),
+            summary = canonicalSummary,
             waveform = waveform,
         )
     }
 
-    private fun jsonToMessage(obj: JSONObject): Message {
+    private fun jsonToMessage(
+        obj: JSONObject,
+        interner: ProtocolStringPool.SessionInterner? = null,
+    ): Message {
+        fun internStr(s: String): String = interner?.intern(s) ?: ProtocolStringPool.canonicalStatic(s)
+        fun internNullable(s: String?): String? = if (s == null) null else internStr(s)
+
         val replyObj = obj.optJSONObject("replyTo")
         val reply = replyObj?.let {
             val replyFilesArr = it.optJSONArray("files")
             val replyFiles = if (replyFilesArr != null && replyFilesArr.length() > 0) {
                 buildList(replyFilesArr.length()) {
                     for (j in 0 until replyFilesArr.length()) {
-                        replyFilesArr.optJSONObject(j)?.let { f -> add(jsonToFile(f)) }
+                        replyFilesArr.optJSONObject(j)?.let { f -> add(jsonToFile(f, interner)) }
                     }
                 }
             } else {
@@ -483,7 +508,7 @@ object LocalCacheCodec {
             }
             ReplyPreview(
                 messageId = it.optString("messageId", ""),
-                username = it.optString("username", ""),
+                username = internStr(it.optString("username", "")),
                 content = it.optString("content", ""),
                 senderId = optLongOrNull(it, "senderId"),
                 files = replyFiles,
@@ -495,7 +520,7 @@ object LocalCacheCodec {
         val files = if (filesArr != null && filesArr.length() > 0) {
             buildList(filesArr.length()) {
                 for (j in 0 until filesArr.length()) {
-                    filesArr.optJSONObject(j)?.let { f -> add(jsonToFile(f)) }
+                    filesArr.optJSONObject(j)?.let { f -> add(jsonToFile(f, interner)) }
                 }
             }
         } else {
@@ -507,21 +532,41 @@ object LocalCacheCodec {
                 for (j in 0 until reactionsArr.length()) {
                     val r = reactionsArr.optJSONObject(j) ?: continue
                     val userIdsArr = r.optJSONArray("userIds")
-                    val userIds = if (userIdsArr != null && userIdsArr.length() > 0) {
-                        val seen = LinkedHashSet<Long>(userIdsArr.length())
-                        for (uIdx in 0 until userIdsArr.length()) {
-                            val uid = userIdsArr.optLong(uIdx, 0L)
-                            if (uid > 0L) seen.add(uid)
+                    val userIds: List<Long> = if (userIdsArr != null && userIdsArr.length() > 0) {
+                        val rawLen = userIdsArr.length()
+                        val buf = LongArray(rawLen)
+                        var count = 0
+                        if (rawLen <= 16) {
+                            for (uIdx in 0 until rawLen) {
+                                val uid = userIdsArr.optLong(uIdx, 0L)
+                                if (uid <= 0L) continue
+                                var dup = false
+                                for (k in 0 until count) {
+                                    if (buf[k] == uid) {
+                                        dup = true
+                                        break
+                                    }
+                                }
+                                if (!dup) buf[count++] = uid
+                            }
+                        } else {
+                            val seen = HashSet<Long>(rawLen * 2)
+                            for (uIdx in 0 until rawLen) {
+                                val uid = userIdsArr.optLong(uIdx, 0L)
+                                if (uid > 0L && seen.add(uid)) {
+                                    buf[count++] = uid
+                                }
+                            }
                         }
-                        if (seen.isEmpty()) emptyList() else seen.toList()
+                        if (count == 0) emptyList() else CompactLongList.copyOf(buf, count)
                     } else {
                         emptyList()
                     }
                     add(
                         MessageReaction(
-                            id = r.optString("id", ""),
+                            id = internStr(r.optString("id", "")),
                             type = r.optInt("type", 1),
-                            emoji = r.optString("emoji", ""),
+                            emoji = internStr(r.optString("emoji", "")),
                             count = r.optInt("count", 1),
                             isClicked = r.optBoolean("isClicked", false),
                             userIds = userIds,
@@ -564,14 +609,14 @@ object LocalCacheCodec {
             id = obj.optString("id", ""),
             roomId = roomId,
             senderId = obj.optLong("senderId", 0L),
-            username = obj.optString("username", ""),
+            username = internStr(obj.optString("username", "")),
             content = obj.optString("content", ""),
-            timestamp = obj.optString("timestamp", ""),
-            date = obj.optString("date", ""),
+            timestamp = internStr(obj.optString("timestamp", "")),
+            date = ProtocolStringPool.canonicalDate(internStr(obj.optString("date", ""))),
             time = obj.optLong("time", 0L),
             isSelf = obj.optBoolean("isSelf", false),
-            role = optNonEmptyString(obj, "role"),
-            title = optNonEmptyString(obj, "title"),
+            role = ProtocolStringPool.canonicalRole(optNonEmptyString(obj, "role")),
+            title = internNullable(optNonEmptyString(obj, "title")),
             files = files,
             replyTo = reply,
             reactions = reactions,
@@ -583,8 +628,8 @@ object LocalCacheCodec {
             buttonRows = buttonRows,
             isMarkdown = obj.optBoolean("isMarkdown", false),
             hikariaMarkdown = optNonEmptyString(obj, "hikariaMarkdown"),
-            roomName = optNonEmptyString(obj, "roomName"),
-            senderAvatarUrl = optNonEmptyString(obj, "senderAvatarUrl"),
+            roomName = internNullable(optNonEmptyString(obj, "roomName")),
+            senderAvatarUrl = internNullable(optNonEmptyString(obj, "senderAvatarUrl")),
             mention = if (roomId < 0L) {
                 optNonEmptyString(obj, "mention")
                     ?.let { raw ->
@@ -610,16 +655,81 @@ class LocalCacheStore(
 ) {
     private val appContext: Context = context.applicationContext
 
+    @Volatile
+    private var dbOpened: Boolean = false
+    private val memoryPragmaLock = Any()
+    private var mmapReleased: Boolean = false
+    private val mmapEpoch = AtomicLong(0L)
+
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
+        dbOpened = true
+        synchronized(memoryPragmaLock) {
+            mmapReleased = false
+        }
         runCatching { db.enableWriteAheadLogging() }
         runCatching { db.rawQuery("PRAGMA synchronous=NORMAL", null).use { it.moveToFirst() } }
         runCatching { db.rawQuery("PRAGMA busy_timeout=5000", null).use { it.moveToFirst() } }
         runCatching { db.rawQuery("PRAGMA temp_store=MEMORY", null).use { it.moveToFirst() } }
-        runCatching { db.rawQuery("PRAGMA cache_size=-8192", null).use { it.moveToFirst() } }
-        runCatching { db.rawQuery("PRAGMA mmap_size=33554432", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA cache_size=-4096", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA mmap_size=$DEFAULT_MMAP_SIZE_BYTES", null).use { it.moveToFirst() } }
         runCatching { db.rawQuery("PRAGMA journal_size_limit=16777216", null).use { it.moveToFirst() } }
         runCatching { db.rawQuery("PRAGMA wal_autocheckpoint=1000", null).use { it.moveToFirst() } }
+    }
+
+    fun currentMmapEpoch(): Long = mmapEpoch.get()
+
+    /**
+     * Lock-free main-thread-safe epoch bump that invalidates any in-flight
+     * `shrinkMemory(releaseMmap = true)` captured during an older background cycle
+     * before dispatching [restoreMmapSize] on IO.
+     */
+    fun markForegroundActive(): Long = mmapEpoch.incrementAndGet()
+
+    /**
+     * Releases SQLite's native page cache without closing the database connection.
+     * When [releaseMmap] is true (background/headless deep trim) and [expectedMmapEpoch]
+     * still matches [mmapEpoch], also checkpoints the WAL passively, unmaps `mmap_size`,
+     * and invokes [SQLiteDatabase.releaseMemory].
+     */
+    fun shrinkMemory(
+        releaseMmap: Boolean = false,
+        expectedMmapEpoch: Long? = null,
+    ) {
+        synchronized(memoryPragmaLock) {
+            if (!dbOpened) return
+            val shouldReleaseMmap = releaseMmap &&
+                (expectedMmapEpoch == null || expectedMmapEpoch == mmapEpoch.get())
+            runCatching {
+                val db = writableDatabase
+                db.rawQuery("PRAGMA shrink_memory", null).use { it.moveToFirst() }
+                if (shouldReleaseMmap) {
+                    db.rawQuery("PRAGMA wal_checkpoint(PASSIVE)", null).use { it.moveToFirst() }
+                    if (expectedMmapEpoch == null || expectedMmapEpoch == mmapEpoch.get()) {
+                        db.rawQuery("PRAGMA mmap_size=0", null).use { it.moveToFirst() }
+                        SQLiteDatabase.releaseMemory()
+                        mmapReleased = true
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Restores the read mmap window after a background deep trim when the UI returns.
+     * Synchronized under [memoryPragmaLock] on IO so a concurrently running [shrinkMemory]
+     * cannot leave `mmap_size=0` active in foreground, and does not advance [mmapEpoch]
+     * beyond [markForegroundActive] so a subsequent background cycle is not suppressed.
+     */
+    fun restoreMmapSize(expectedMmapEpoch: Long? = null) {
+        synchronized(memoryPragmaLock) {
+            if (!dbOpened || !mmapReleased) return
+            if (expectedMmapEpoch != null && expectedMmapEpoch != mmapEpoch.get()) return
+            runCatching {
+                writableDatabase.rawQuery("PRAGMA mmap_size=$DEFAULT_MMAP_SIZE_BYTES", null).use { it.moveToFirst() }
+                mmapReleased = false
+            }
+        }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -824,31 +934,64 @@ class LocalCacheStore(
         )
     }.getOrDefault(FastStartupSnapshot())
 
+    fun loadContacts(): List<ContactItem> = runCatching {
+        readableDatabase.rawQuery(
+            "SELECT v FROM kv_cache WHERE k = ? LIMIT 1",
+            arrayOf(KEY_CONTACTS),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) LocalCacheCodec.decodeContacts(cursor.getString(0)) else emptyList()
+        }
+    }.getOrDefault(emptyList())
+
+    fun loadRoamingStamps(): List<StickerItem> = runCatching {
+        readableDatabase.rawQuery(
+            "SELECT v FROM kv_cache WHERE k = ? LIMIT 1",
+            arrayOf(KEY_ROAMING_STAMPS),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) LocalCacheCodec.decodeStamps(cursor.getString(0)) else emptyList()
+        }
+    }.getOrDefault(emptyList())
+
     fun loadSecondaryStartupSnapshot(
         rooms: List<Room>,
         priorityRoomId: Long? = null,
+        includeContacts: Boolean = true,
+        includeMessages: Boolean = true,
+        includeStamps: Boolean = true,
     ): SecondaryStartupSnapshot = runCatching {
         val db = readableDatabase
         var contactsJson: String? = null
         var stampsJson: String? = null
-        db.rawQuery(
-            "SELECT k, v FROM kv_cache WHERE k IN (?, ?)",
-            arrayOf(KEY_CONTACTS, KEY_ROAMING_STAMPS),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                when (cursor.getString(0)) {
-                    KEY_CONTACTS -> contactsJson = cursor.getString(1)
-                    KEY_ROAMING_STAMPS -> stampsJson = cursor.getString(1)
+        if (includeContacts || includeStamps) {
+            val keys = buildList(2) {
+                if (includeContacts) add(KEY_CONTACTS)
+                if (includeStamps) add(KEY_ROAMING_STAMPS)
+            }
+            val placeholders = keys.joinToString(",") { "?" }
+            db.rawQuery(
+                "SELECT k, v FROM kv_cache WHERE k IN ($placeholders)",
+                keys.toTypedArray(),
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    when (cursor.getString(0)) {
+                        KEY_CONTACTS -> contactsJson = cursor.getString(1)
+                        KEY_ROAMING_STAMPS -> stampsJson = cursor.getString(1)
+                    }
                 }
             }
         }
-        val roomIdsToHydrate = selectRoomIdsToHydrate(db, rooms, priorityRoomId, INITIAL_HYDRATE_ROOMS)
-        val messagesMap = LinkedHashMap<Long, List<Message>>(roomIdsToHydrate.size)
-        for (roomId in roomIdsToHydrate) {
-            val msgs = loadRecentMessagesFromDb(db, roomId, INITIAL_MEMORY_MESSAGES_PER_ROOM)
-            if (msgs.isNotEmpty()) {
-                messagesMap[roomId] = msgs
+        val messagesMap = if (includeMessages) {
+            val roomIdsToHydrate = selectRoomIdsToHydrate(db, rooms, priorityRoomId, INITIAL_HYDRATE_ROOMS)
+            LinkedHashMap<Long, List<Message>>(roomIdsToHydrate.size).apply {
+                for (roomId in roomIdsToHydrate) {
+                    val msgs = loadRecentMessagesFromDb(db, roomId, INITIAL_MEMORY_MESSAGES_PER_ROOM)
+                    if (msgs.isNotEmpty()) {
+                        put(roomId, msgs)
+                    }
+                }
             }
+        } else {
+            emptyMap()
         }
         SecondaryStartupSnapshot(
             contacts = contactsJson?.let(LocalCacheCodec::decodeContacts).orEmpty(),
@@ -1136,6 +1279,7 @@ class LocalCacheStore(
     ): Map<String, Message> {
         if (messageIds.isEmpty()) return emptyMap()
         val result = HashMap<String, Message>(messageIds.size)
+        val interner = ProtocolStringPool.SessionInterner()
         for (chunk in messageIds.chunked(200)) {
             val placeholders = chunk.joinToString(",") { "?" }
             val args = Array(chunk.size + 1) { idx ->
@@ -1147,7 +1291,7 @@ class LocalCacheStore(
             ).use { cursor ->
                 while (cursor.moveToNext()) {
                     val id = cursor.getString(0) ?: continue
-                    LocalCacheCodec.decodeMessage(cursor.getString(1))?.let { result[id] = it }
+                    LocalCacheCodec.decodeMessage(cursor.getString(1), interner)?.let { result[id] = it }
                 }
             }
         }
@@ -1239,12 +1383,13 @@ class LocalCacheStore(
 
     private fun loadRecentMessagesFromDb(db: SQLiteDatabase, roomId: Long, limit: Int): List<Message> {
         val list = ArrayList<Message>(limit)
+        val interner = ProtocolStringPool.SessionInterner()
         db.rawQuery(
             "SELECT payload_json FROM messages WHERE room_id = ? ORDER BY time DESC, message_id DESC LIMIT ?",
             arrayOf(roomId.toString(), limit.toString()),
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                LocalCacheCodec.decodeMessage(cursor.getString(0))?.let(list::add)
+                LocalCacheCodec.decodeMessage(cursor.getString(0), interner)?.let(list::add)
             }
         }
         list.reverse()
@@ -1255,23 +1400,26 @@ class LocalCacheStore(
         roomId: Long,
         startTimeMs: Long,
         endTimeMs: Long? = null,
+        maxRows: Int = MAX_RANGE_MESSAGES,
     ): List<Message> = runCatching {
         val db = readableDatabase
-        val list = ArrayList<Message>()
+        val safeLimit = maxRows.coerceAtLeast(1)
+        val list = ArrayList<Message>(minOf(safeLimit, 256))
+        val interner = ProtocolStringPool.SessionInterner()
         val cursor = if (endTimeMs != null) {
             db.rawQuery(
-                "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND time >= ? AND time <= ? ORDER BY time ASC, message_id ASC",
-                arrayOf(roomId.toString(), startTimeMs.toString(), endTimeMs.toString()),
+                "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND time >= ? AND time <= ? ORDER BY time ASC, message_id ASC LIMIT ?",
+                arrayOf(roomId.toString(), startTimeMs.toString(), endTimeMs.toString(), safeLimit.toString()),
             )
         } else {
             db.rawQuery(
-                "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND time >= ? ORDER BY time ASC, message_id ASC",
-                arrayOf(roomId.toString(), startTimeMs.toString()),
+                "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND time >= ? ORDER BY time ASC, message_id ASC LIMIT ?",
+                arrayOf(roomId.toString(), startTimeMs.toString(), safeLimit.toString()),
             )
         }
         cursor.use { c ->
             while (c.moveToNext()) {
-                LocalCacheCodec.decodeMessage(c.getString(0))?.let(list::add)
+                LocalCacheCodec.decodeMessage(c.getString(0), interner)?.let(list::add)
             }
         }
         list
@@ -1307,11 +1455,12 @@ class LocalCacheStore(
             "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND time <= ? ORDER BY time DESC, message_id DESC LIMIT ?" to
                 arrayOf(roomId.toString(), beforeTime.toString(), fetchLimit.toString())
         }
+        val interner = ProtocolStringPool.SessionInterner()
         db.rawQuery(sql, args).use { cursor ->
             while (cursor.moveToNext() && list.size < limit) {
                 val msgId = cursor.getString(0)
                 if (msgId in excludeIds) continue
-                LocalCacheCodec.decodeMessage(cursor.getString(1))?.let(list::add)
+                LocalCacheCodec.decodeMessage(cursor.getString(1), interner)?.let(list::add)
             }
         }
         list.reverse()
@@ -1328,6 +1477,7 @@ class LocalCacheStore(
         val db = readableDatabase
         val fetchLimit = limit + excludeIds.size.coerceAtMost(50)
         val list = ArrayList<Message>(limit)
+        val interner = ProtocolStringPool.SessionInterner()
         db.rawQuery(
             "SELECT message_id, payload_json FROM messages WHERE room_id = ? AND (time, message_id) > (?, ?) ORDER BY time ASC, message_id ASC LIMIT ?",
             arrayOf(roomId.toString(), afterTime.toString(), afterId, fetchLimit.toString()),
@@ -1335,7 +1485,7 @@ class LocalCacheStore(
             while (cursor.moveToNext() && list.size < limit) {
                 val msgId = cursor.getString(0)
                 if (msgId in excludeIds) continue
-                LocalCacheCodec.decodeMessage(cursor.getString(1))?.let(list::add)
+                LocalCacheCodec.decodeMessage(cursor.getString(1), interner)?.let(list::add)
             }
         }
         list
@@ -1452,9 +1602,10 @@ class LocalCacheStore(
             args.add(offset.coerceAtLeast(0).toString())
             val sql = "SELECT payload_json FROM messages WHERE ${clauses.joinToString(" AND ")} ORDER BY time DESC LIMIT ? OFFSET ?"
             val list = ArrayList<Message>()
+            val interner = ProtocolStringPool.SessionInterner()
             db.rawQuery(sql, args.toTypedArray()).use { cursor ->
                 while (cursor.moveToNext()) {
-                    LocalCacheCodec.decodeMessage(cursor.getString(0))?.let(list::add)
+                    LocalCacheCodec.decodeMessage(cursor.getString(0), interner)?.let(list::add)
                 }
             }
             list
@@ -1564,12 +1715,13 @@ class LocalCacheStore(
     fun loadImageMessagesLocal(roomId: Long, offset: Int, limit: Int = 20): List<Message> = runCatching {
         val db = readableDatabase
         val list = ArrayList<Message>(limit)
+        val interner = ProtocolStringPool.SessionInterner()
         db.rawQuery(
             "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND has_image = 1 ORDER BY time DESC LIMIT ? OFFSET ?",
             arrayOf(roomId.toString(), limit.toString(), offset.coerceAtLeast(0).toString()),
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                LocalCacheCodec.decodeMessage(cursor.getString(0))?.let(list::add)
+                LocalCacheCodec.decodeMessage(cursor.getString(0), interner)?.let(list::add)
             }
         }
         list
@@ -1583,12 +1735,13 @@ class LocalCacheStore(
     ): List<Message> = runCatching {
         val db = readableDatabase
         val list = ArrayList<Message>(limit)
+        val interner = ProtocolStringPool.SessionInterner()
         db.rawQuery(
             "SELECT payload_json FROM messages WHERE room_id = ? AND deleted = 0 AND sender_id = ? ORDER BY time DESC LIMIT ? OFFSET ?",
             arrayOf(roomId.toString(), senderId.toString(), limit.toString(), offset.coerceAtLeast(0).toString()),
         ).use { cursor ->
             while (cursor.moveToNext()) {
-                LocalCacheCodec.decodeMessage(cursor.getString(0))?.let(list::add)
+                LocalCacheCodec.decodeMessage(cursor.getString(0), interner)?.let(list::add)
             }
         }
         list
@@ -1883,6 +2036,29 @@ class LocalCacheStore(
         }
     }
 
+    fun getMediaProbe(identity: String): RemoteImageProbeInfo? {
+        if (identity.isBlank()) return null
+        return runCatching {
+            readableDatabase.rawQuery(
+                "SELECT identity, is_gif, content_length, exceeds_limit, updated_at FROM media_probe_cache WHERE identity = ? LIMIT 1",
+                arrayOf(identity),
+            ).use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val rawLen = cursor.getLong(2)
+                    RemoteImageProbeInfo(
+                        identity = cursor.getString(0),
+                        isGif = cursor.getInt(1) != 0,
+                        contentLengthBytes = rawLen.takeIf { it > 0L },
+                        exceedsAutoDownloadGifLimit = cursor.getInt(3) != 0,
+                        updatedAtMs = cursor.getLong(4),
+                    )
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
+    }
+
     fun listAllMediaProbes(limit: Int = MAX_MEDIA_PROBE_ROWS): List<RemoteImageProbeInfo> = runCatching {
         val list = ArrayList<RemoteImageProbeInfo>()
         readableDatabase.rawQuery(
@@ -2026,6 +2202,8 @@ class LocalCacheStore(
     companion object {
         const val DB_NAME = "hikaria_cache.db"
         private const val DB_VERSION = 8
+        private const val DEFAULT_MMAP_SIZE_BYTES = 8L * 1024L * 1024L
+        internal const val MAX_RANGE_MESSAGES = 5_000
         private const val MAX_MEDIA_PROBE_ROWS = 4096
         private const val MAX_MESSAGE_PAYLOAD_LENGTH = 524_288
         private const val KEY_ROOMS = "rooms"
@@ -2035,7 +2213,7 @@ class LocalCacheStore(
         private const val KEY_DRAFT_RECORDS = "draft_records"
         private const val KEY_ROAMING_STAMPS = "roaming_stamps"
         private const val KEY_AI_ASSISTANT_SNAPSHOT = "ai_assistant_snapshot"
-        private const val INITIAL_HYDRATE_ROOMS = 20
-        private const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 40
+        private const val INITIAL_HYDRATE_ROOMS = 8
+        private const val INITIAL_MEMORY_MESSAGES_PER_ROOM = 30
     }
 }

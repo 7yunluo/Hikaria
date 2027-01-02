@@ -102,8 +102,93 @@ data class LocalGallerySnapshot(
     val allMedia: List<LocalGalleryImage> = emptyList(),
     val albums: List<LocalImageAlbum> = emptyList(),
     val mediaByBucket: Map<Long, List<LocalGalleryImage>> = emptyMap(),
-    val mediaByKey: Map<String, LocalGalleryImage> = emptyMap(),
-)
+) {
+    private val mediaByKeyLazy = lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (allMedia.isEmpty()) {
+            emptyMap()
+        } else {
+            HashMap<String, LocalGalleryImage>((allMedia.size * 4) / 3 + 1).apply {
+                for (i in allMedia.indices) {
+                    val image = allMedia[i]
+                    put(image.uriString, image)
+                }
+            }
+        }
+    }
+
+    /**
+     * On-demand full key map for callers needing arbitrary random-access lookups.
+     * Prefer [findMediaByKey] / [resolveMediaByKeys] for small selections so 30k-item galleries
+     * never eagerly allocate a 65k-bucket [HashMap].
+     */
+    val mediaByKey: Map<String, LocalGalleryImage>
+        get() = mediaByKeyLazy.value
+
+    internal fun isMediaByKeyMaterializedForTest(): Boolean = mediaByKeyLazy.isInitialized()
+
+    fun findMediaByKey(key: String): LocalGalleryImage? {
+        if (key.isEmpty() || allMedia.isEmpty()) return null
+        if (mediaByKeyLazy.isInitialized()) return mediaByKeyLazy.value[key]
+        for (i in allMedia.indices) {
+            val item = allMedia[i]
+            if (item.uriString == key) return item
+        }
+        return null
+    }
+
+    fun resolveMediaByKeys(keys: Collection<String>): Map<String, LocalGalleryImage> {
+        if (keys.isEmpty() || allMedia.isEmpty()) return emptyMap()
+        if (mediaByKeyLazy.isInitialized()) {
+            val map = mediaByKeyLazy.value
+            val out = HashMap<String, LocalGalleryImage>(keys.size * 2)
+            for (k in keys) {
+                map[k]?.let { out[k] = it }
+            }
+            return out
+        }
+        val keySet = if (keys is Set<String>) keys else HashSet(keys)
+        val out = HashMap<String, LocalGalleryImage>(keySet.size * 2)
+        for (i in allMedia.indices) {
+            val item = allMedia[i]
+            if (item.uriString in keySet) {
+                out[item.uriString] = item
+                if (out.size == keySet.size) break
+            }
+        }
+        return out
+    }
+}
+
+/**
+ * Deduplicates common MediaStore MIME strings so 30k-photo galleries share canonical `String`
+ * instances instead of allocating tens of thousands of identical heap copies.
+ */
+internal fun internGalleryMimeType(
+    raw: String?,
+    defaultMime: String,
+    extraInternCache: MutableMap<String, String>? = null,
+): String {
+    if (raw.isNullOrBlank()) return defaultMime
+    val trimmed = if (raw[0] <= ' ' || raw[raw.lastIndex] <= ' ') raw.trim() else raw
+    if (trimmed.isEmpty()) return defaultMime
+    return when (trimmed) {
+        "image/jpeg" -> "image/jpeg"
+        "image/jpg" -> "image/jpg"
+        "image/png" -> "image/png"
+        "image/webp" -> "image/webp"
+        "image/gif" -> "image/gif"
+        "image/heic" -> "image/heic"
+        "image/heif" -> "image/heif"
+        "image/avif" -> "image/avif"
+        "image/bmp" -> "image/bmp"
+        "video/mp4" -> "video/mp4"
+        "video/quicktime" -> "video/quicktime"
+        "video/webm" -> "video/webm"
+        "video/3gpp" -> "video/3gpp"
+        "video/x-matroska" -> "video/x-matroska"
+        else -> extraInternCache?.getOrPut(trimmed) { trimmed } ?: trimmed
+    }
+}
 
 data class GalleryVisibleGridItemBounds(
     val gridIndex: Int,
@@ -454,13 +539,18 @@ suspend fun loadLocalGalleryImages(
             result = ArrayList(if (safeLimit != null) minOf(expectedCount, safeLimit) else expectedCount)
             val bucketNameCache = HashMap<Long, String>()
             val bucketPathCache = HashMap<Long, String>()
+            val mimeCache = HashMap<String, String>(8)
 
             while (c.moveToNext() && (safeLimit == null || result.size < safeLimit)) {
                 val id = c.getLong(idCol)
                 val uriString = "$baseUriPrefix$id"
                 val displayName = if (nameCol >= 0) c.getString(nameCol).orEmpty().ifBlank { "image_$id.jpg" } else "image_$id.jpg"
                 val sizeBytes = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
-                val mimeType = if (mimeCol >= 0) c.getString(mimeCol).orEmpty().ifBlank { "image/jpeg" } else "image/jpeg"
+                val mimeType = internGalleryMimeType(
+                    raw = if (mimeCol >= 0) c.getString(mimeCol) else null,
+                    defaultMime = "image/jpeg",
+                    extraInternCache = mimeCache,
+                )
                 val bucketId = if (bucketIdCol >= 0) c.getLong(bucketIdCol) else 0L
                 val relativePath = bucketPathCache[bucketId] ?: run {
                     val rawPath = if (relativePathCol >= 0) c.getString(relativePathCol) else null
@@ -566,13 +656,18 @@ suspend fun loadLocalGalleryVideos(
             result = ArrayList(if (safeLimit != null) minOf(expectedCount, safeLimit) else expectedCount)
             val bucketNameCache = HashMap<Long, String>()
             val bucketPathCache = HashMap<Long, String>()
+            val mimeCache = HashMap<String, String>(8)
 
             while (c.moveToNext() && (safeLimit == null || result.size < safeLimit)) {
                 val id = c.getLong(idCol)
                 val uriString = "$baseUriPrefix$id"
                 val displayName = if (nameCol >= 0) c.getString(nameCol).orEmpty().ifBlank { "video_$id.mp4" } else "video_$id.mp4"
                 val sizeBytes = if (sizeCol >= 0) c.getLong(sizeCol).coerceAtLeast(0L) else 0L
-                val mimeType = if (mimeCol >= 0) c.getString(mimeCol).orEmpty().ifBlank { "video/mp4" } else "video/mp4"
+                val mimeType = internGalleryMimeType(
+                    raw = if (mimeCol >= 0) c.getString(mimeCol) else null,
+                    defaultMime = "video/mp4",
+                    extraInternCache = mimeCache,
+                )
                 val bucketId = if (bucketIdCol >= 0) c.getLong(bucketIdCol) else 0L
                 val relativePath = bucketPathCache[bucketId] ?: run {
                     val rawPath = if (relativePathCol >= 0) c.getString(relativePathCol) else null
@@ -733,21 +828,25 @@ fun buildGallerySnapshot(
             allMedia = emptyList(),
             albums = buildAlbumsFromImages(emptyList(), allAlbumName = allAlbumName),
             mediaByBucket = emptyMap(),
-            mediaByKey = emptyMap(),
         )
     }
     val albums = buildAlbumsFromImages(images, allAlbumName = allAlbumName)
-    val mediaByBucket = LinkedHashMap<Long, MutableList<LocalGalleryImage>>()
-    val mediaByKey = HashMap<String, LocalGalleryImage>(images.size * 2)
+    val bucketCounts = HashMap<Long, Int>(albums.size * 2)
+    for (album in albums) {
+        val bid = album.bucketId ?: continue
+        bucketCounts[bid] = album.count
+    }
+    val mediaByBucket = LinkedHashMap<Long, MutableList<LocalGalleryImage>>(bucketCounts.size * 2)
     for (image in images) {
-        mediaByBucket.getOrPut(image.bucketId) { ArrayList() }.add(image)
-        mediaByKey[image.uriString] = image
+        val list = mediaByBucket.getOrPut(image.bucketId) {
+            ArrayList(bucketCounts[image.bucketId] ?: 4)
+        }
+        list.add(image)
     }
     return LocalGallerySnapshot(
         allMedia = images,
         albums = albums,
         mediaByBucket = mediaByBucket,
-        mediaByKey = mediaByKey,
     )
 }
 

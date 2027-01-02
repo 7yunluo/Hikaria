@@ -17,8 +17,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * 定时 AI 早报/晚报后台兜底检查 Worker（每 15 分钟唤醒检查一次到点任务，
@@ -58,17 +58,14 @@ class AiBriefingWorker(
     companion object {
         private const val PERIODIC_WORK_NAME = "hikaria_ai_briefing_periodic"
 
-        private val schedExecutor = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "hikaria-ai-briefing-wm").apply {
-                isDaemon = true
-                priority = Thread.NORM_PRIORITY - 1
-            }
-        }
-
         private fun runOffMain(block: () -> Unit) {
             val onMain = runCatching { Looper.myLooper() != null && Looper.myLooper() == Looper.getMainLooper() }
                 .getOrDefault(false)
-            if (onMain) schedExecutor.execute(block) else block()
+            if (onMain) {
+                Dispatchers.IO.dispatch(EmptyCoroutineContext, Runnable { runCatching(block) })
+            } else {
+                block()
+            }
         }
 
         fun syncSchedule(context: Context, hasEnabledTasks: Boolean) {

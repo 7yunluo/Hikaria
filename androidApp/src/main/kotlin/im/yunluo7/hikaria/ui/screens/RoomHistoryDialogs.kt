@@ -60,6 +60,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +71,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.DrawableImage
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.model.Message
@@ -95,6 +99,7 @@ import im.yunluo7.hikaria.ui.media.computeRoomMediaWallLayout
 import im.yunluo7.hikaria.ui.media.isAnimatedMediaFile
 import im.yunluo7.hikaria.ui.media.mergeRoomMediaMessages
 import im.yunluo7.hikaria.ui.media.reduceRoomMediaWallPageSuccess
+import im.yunluo7.hikaria.ui.media.resolveGridTilePhysicalPx
 import im.yunluo7.hikaria.ui.media.shouldAutoLoadNextRoomMediaPage
 import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
@@ -157,6 +162,7 @@ fun RoomMediaGalleryDialog(
     onPreviewMedia: (items: List<GalleryImageItem>, index: Int, isSticker: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -308,6 +314,15 @@ fun RoomMediaGalleryDialog(
                 computeRoomMediaWallLayout(
                     availableWidthDp = effectiveWidthDp,
                     isStickerMode = activeMode == RoomMediaWallMode.STICKERS,
+                )
+            }
+            val tilePx = remember(effectiveWidthDp, layoutMetrics, density.density) {
+                resolveGridTilePhysicalPx(
+                    availableWidthDp = effectiveWidthDp,
+                    columns = layoutMetrics.columns,
+                    horizontalPaddingDp = layoutMetrics.horizontalPaddingDp.toFloat(),
+                    spacingDp = layoutMetrics.spacingDp.toFloat(),
+                    density = density.density,
                 )
             }
 
@@ -604,19 +619,45 @@ fun RoomMediaGalleryDialog(
                                                 fileSizeBytes = file.size,
                                                 maxAutoDownloadGifBytes = autoGifLimit,
                                             )
+                                            val fileCategory = MediaCacheKey.categoryForFile(file)
+                                            val autoGifLimitArg = if (isSticker || !preferThumb) autoGifLimit else null
+                                            val tileRequest = remember(
+                                                context,
+                                                cacheKey,
+                                                effectiveRoomId,
+                                                msg.id,
+                                                fileCategory,
+                                                file.url,
+                                                file.name,
+                                                file.type,
+                                                preferThumb,
+                                                autoGifLimitArg,
+                                                file.size,
+                                                tilePx,
+                                                isSticker,
+                                            ) {
+                                                ImageRequest.Builder(context)
+                                                    .data(
+                                                        CachedMediaImage(
+                                                            cacheKey = cacheKey,
+                                                            roomId = effectiveRoomId,
+                                                            messageId = msg.id,
+                                                            category = fileCategory,
+                                                            url = file.url,
+                                                            fileName = file.name,
+                                                            mimeType = file.type,
+                                                            preferThumbnail = preferThumb,
+                                                            autoDownloadGifMaxBytes = autoGifLimitArg,
+                                                            fileSizeBytes = file.size,
+                                                        ),
+                                                    )
+                                                    .size(tilePx, tilePx)
+                                                    .scale(if (isSticker) Scale.FIT else Scale.FILL)
+                                                    .precision(Precision.INEXACT)
+                                                    .build()
+                                            }
                                             AsyncImage(
-                                                model = CachedMediaImage(
-                                                    cacheKey = cacheKey,
-                                                    roomId = effectiveRoomId,
-                                                    messageId = msg.id,
-                                                    category = MediaCacheKey.categoryForFile(file),
-                                                    url = file.url,
-                                                    fileName = file.name,
-                                                    mimeType = file.type,
-                                                    preferThumbnail = preferThumb,
-                                                    autoDownloadGifMaxBytes = if (isSticker || !preferThumb) autoGifLimit else null,
-                                                    fileSizeBytes = file.size,
-                                                ),
+                                                model = tileRequest,
                                                 contentDescription = file.name ?: if (isSticker) "表情" else "图片",
                                                 contentScale = if (isSticker) ContentScale.Fit else ContentScale.Crop,
                                                 onLoading = { thumbLoading = true },
@@ -628,19 +669,29 @@ fun RoomMediaGalleryDialog(
                                                     val isAnim = (loadedImage as? DrawableImage)?.drawable is PlatformAnimatable
                                                     if (decodedW != null && decodedH != null) {
                                                         val existingMeta = MediaVisualMetaCache.get(cacheKey, file.url)
+                                                        val effectiveW = if (state.result.isSampled) {
+                                                            existingMeta?.width ?: file.width?.takeIf { it > 0 } ?: decodedW
+                                                        } else {
+                                                            decodedW
+                                                        }
+                                                        val effectiveH = if (state.result.isSampled) {
+                                                            existingMeta?.height ?: file.height?.takeIf { it > 0 } ?: decodedH
+                                                        } else {
+                                                            decodedH
+                                                        }
                                                         val mergedAnim = existingMeta?.isAnimated == true || isAnim
                                                         val classifiedKind = MessageVisualClassifier.classifyMessageFile(
                                                             file = file,
-                                                            decodedWidth = decodedW,
-                                                            decodedHeight = decodedH,
+                                                            decodedWidth = effectiveW,
+                                                            decodedHeight = effectiveH,
                                                             isAnimated = mergedAnim,
                                                         )
                                                         val mergedSticker = isSticker ||
                                                             existingMeta?.isSticker == true ||
                                                             classifiedKind == ImageVisualKind.STICKER
                                                         if (existingMeta == null ||
-                                                            existingMeta.width != decodedW ||
-                                                            existingMeta.height != decodedH ||
+                                                            existingMeta.width != effectiveW ||
+                                                            existingMeta.height != effectiveH ||
                                                             existingMeta.isAnimated != mergedAnim ||
                                                             existingMeta.isSticker != mergedSticker
                                                         ) {
@@ -648,8 +699,8 @@ fun RoomMediaGalleryDialog(
                                                                 cacheKey = cacheKey,
                                                                 url = file.url,
                                                                 meta = DecodedMediaMeta(
-                                                                    width = decodedW,
-                                                                    height = decodedH,
+                                                                    width = effectiveW,
+                                                                    height = effectiveH,
                                                                     isAnimated = mergedAnim,
                                                                     isSticker = mergedSticker,
                                                                 ),
@@ -660,8 +711,8 @@ fun RoomMediaGalleryDialog(
                                                                 roomId = effectiveRoomId,
                                                                 message = msg,
                                                                 file = file,
-                                                                decodedWidth = decodedW,
-                                                                decodedHeight = decodedH,
+                                                                decodedWidth = effectiveW,
+                                                                decodedHeight = effectiveH,
                                                             )
                                                             decodedClassificationEpoch += 1
                                                         } else if (mergedAnim && !isAnimated) {

@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -49,11 +50,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.readBoundedBytesOrThrow
@@ -68,6 +73,8 @@ import im.yunluo7.hikaria.ui.components.GlassSwitch
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
+import im.yunluo7.hikaria.ui.media.resolvePhysicalDecodePx
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,6 +98,7 @@ fun GroupAnnouncementsDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val selfUin = store.selfAccount?.uin ?: 0L
 
@@ -357,16 +365,37 @@ fun GroupAnnouncementsDialog(
 
                             if (item.images.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(8.dp))
+                                val listThumbWpx = resolvePhysicalDecodePx(112f, density.density)
+                                val listThumbHpx = resolvePhysicalDecodePx(80f, density.density)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     item.images.take(3).forEachIndexed { idx, img ->
+                                        val thumbRequest = remember(
+                                            context,
+                                            roomId,
+                                            item.fid,
+                                            img.id,
+                                            img.previewUrl,
+                                            listThumbWpx,
+                                            listThumbHpx,
+                                        ) {
+                                            ImageRequest.Builder(context)
+                                                .data(
+                                                    CachedMediaImage(
+                                                        cacheKey = "announce_${roomId}_${item.fid}_${img.id}",
+                                                        roomId = roomId,
+                                                        messageId = item.fid,
+                                                        category = MediaCacheCategory.PHOTOS,
+                                                        url = img.previewUrl,
+                                                    ),
+                                                )
+                                                .size(listThumbWpx, listThumbHpx)
+                                                .scale(Scale.FILL)
+                                                .precision(Precision.INEXACT)
+                                                .decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = CachedMediaImage(
-                                                cacheKey = "announce_${roomId}_${item.fid}_${img.id}",
-                                                roomId = roomId,
-                                                messageId = item.fid,
-                                                category = MediaCacheCategory.PHOTOS,
-                                                url = img.previewUrl,
-                                            ),
+                                            model = thumbRequest,
                                             contentDescription = "公告配图",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
@@ -524,26 +553,51 @@ fun GroupAnnouncementsDialog(
 
             if (activeDetail.images.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(12.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    activeDetail.images.forEachIndexed { idx, img ->
-                        AsyncImage(
-                            model = CachedMediaImage(
-                                cacheKey = "announce_${roomId}_${activeDetail.fid}_${img.id}",
-                                roomId = roomId,
-                                messageId = activeDetail.fid,
-                                category = MediaCacheCategory.PHOTOS,
-                                url = img.previewUrl,
-                            ),
-                            contentDescription = "公告配图",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 120.dp, max = 280.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    onPreviewImage(activeDetail.images.map { it.originalUrl }, idx)
-                                },
-                        )
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val detailMaxWpx = resolvePhysicalDecodePx(maxWidth.value, density.density)
+                    val detailMaxHpx = resolvePhysicalDecodePx(280f, density.density)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        activeDetail.images.forEachIndexed { idx, img ->
+                            val detailRequest = remember(
+                                context,
+                                roomId,
+                                activeDetail.fid,
+                                img.id,
+                                img.previewUrl,
+                                detailMaxWpx,
+                                detailMaxHpx,
+                            ) {
+                                ImageRequest.Builder(context)
+                                    .data(
+                                        CachedMediaImage(
+                                            cacheKey = "announce_${roomId}_${activeDetail.fid}_${img.id}",
+                                            roomId = roomId,
+                                            messageId = activeDetail.fid,
+                                            category = MediaCacheCategory.PHOTOS,
+                                            url = img.previewUrl,
+                                        ),
+                                    )
+                                    .size(detailMaxWpx, detailMaxHpx)
+                                    .scale(Scale.FIT)
+                                    .precision(Precision.INEXACT)
+                                    .build()
+                            }
+                            AsyncImage(
+                                model = detailRequest,
+                                contentDescription = "公告配图",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 120.dp, max = 280.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onPreviewImage(activeDetail.images.map { it.originalUrl }, idx)
+                                    },
+                            )
+                        }
                     }
                 }
             }
@@ -690,6 +744,7 @@ private fun AndroidAnnouncementEditorDialog(
     onSaved: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val isEditing = original != null
 
@@ -842,32 +897,68 @@ private fun AndroidAnnouncementEditorDialog(
                 }
             }
 
-            if (newImageBytes != null) {
-                AsyncImage(
-                    model = newImageBytes,
-                    contentDescription = "公告配图预览",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 160.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
-            } else if (!removedExistingImage && existingImage != null) {
-                AsyncImage(
-                    model = CachedMediaImage(
-                        cacheKey = "announce_${roomId}_${original?.fid.orEmpty()}_${existingImage.id}",
-                        roomId = roomId,
-                        messageId = original?.fid.orEmpty(),
-                        category = MediaCacheCategory.PHOTOS,
-                        url = existingImage.previewUrl,
-                    ),
-                    contentDescription = "公告配图预览",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 160.dp)
-                        .clip(RoundedCornerShape(10.dp)),
-                )
+            val localNewBytes = newImageBytes
+            if (localNewBytes != null || (!removedExistingImage && existingImage != null)) {
+                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                    val previewMaxWpx = resolvePhysicalDecodePx(maxWidth.value, density.density)
+                    val previewMaxHpx = resolvePhysicalDecodePx(160f, density.density)
+                    if (localNewBytes != null) {
+                        val previewRequest = remember(context, localNewBytes, previewMaxWpx, previewMaxHpx) {
+                            ImageRequest.Builder(context)
+                                .data(localNewBytes)
+                                .size(previewMaxWpx, previewMaxHpx)
+                                .scale(Scale.FIT)
+                                .precision(Precision.INEXACT)
+                                .decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = previewRequest,
+                            contentDescription = "公告配图预览",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 160.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                        )
+                    } else if (!removedExistingImage && existingImage != null) {
+                        val existingFid = original?.fid.orEmpty()
+                        val previewRequest = remember(
+                            context,
+                            roomId,
+                            existingFid,
+                            existingImage.id,
+                            existingImage.previewUrl,
+                            previewMaxWpx,
+                            previewMaxHpx,
+                        ) {
+                            ImageRequest.Builder(context)
+                                .data(
+                                    CachedMediaImage(
+                                        cacheKey = "announce_${roomId}_${existingFid}_${existingImage.id}",
+                                        roomId = roomId,
+                                        messageId = existingFid,
+                                        category = MediaCacheCategory.PHOTOS,
+                                        url = existingImage.previewUrl,
+                                    ),
+                                )
+                                .size(previewMaxWpx, previewMaxHpx)
+                                .scale(Scale.FIT)
+                                .precision(Precision.INEXACT)
+                                .decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = previewRequest,
+                            contentDescription = "公告配图预览",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 160.dp)
+                                .clip(RoundedCornerShape(10.dp)),
+                        )
+                    }
+                }
             }
 
             Column(

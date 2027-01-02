@@ -52,10 +52,31 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import java.net.URI
+import java.util.Collections
+import java.util.WeakHashMap
 
 private const val QQ_DEFAULT_WEBAPP_UA =
     "Mozilla/5.0 (Linux; Android 14; Hikaria; wv) AppleWebKit/537.36 (KHTML, like Gecko) " +
         "Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36 QQ/9.0.0"
+
+private val destroyedWebViews = Collections.newSetFromMap(WeakHashMap<WebView, Boolean>())
+
+internal fun destroyWebViewSafely(webView: WebView?) {
+    if (webView == null) return
+    val firstDestroy = synchronized(destroyedWebViews) { destroyedWebViews.add(webView) }
+    if (!firstDestroy) return
+    runCatching {
+        webView.stopLoading()
+        webView.webViewClient = WebViewClient()
+        webView.webChromeClient = null
+        webView.loadUrl("about:blank")
+        webView.clearHistory()
+        webView.onPause()
+        webView.removeAllViews()
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.destroy()
+    }
+}
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -90,11 +111,9 @@ fun QqWebAppDialog(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
+            val existing = webViewRef
             webViewRef = null
+            destroyWebViewSafely(existing)
         }
     }
 
@@ -231,6 +250,12 @@ fun QqWebAppDialog(
                                     loadUrl(target.url)
                                     webViewRef = this
                                 }
+                            },
+                            onRelease = { view ->
+                                if (webViewRef === view) {
+                                    webViewRef = null
+                                }
+                                destroyWebViewSafely(view)
                             },
                         )
                     }

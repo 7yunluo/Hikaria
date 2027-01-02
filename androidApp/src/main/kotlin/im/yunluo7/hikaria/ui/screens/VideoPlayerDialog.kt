@@ -91,6 +91,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
@@ -138,6 +139,42 @@ private val VideoTopScrimBrush = Brush.verticalGradient(
 private val VideoBottomScrimBrush = Brush.verticalGradient(
     colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
 )
+
+internal const val VIDEO_STREAMING_MIN_BUFFER_MS = 10_000
+internal const val VIDEO_STREAMING_MAX_BUFFER_MS = 30_000
+internal const val VIDEO_STREAMING_BUFFER_FOR_PLAYBACK_MS = 1_000
+internal const val VIDEO_STREAMING_BUFFER_AFTER_REBUFFER_MS = 2_000
+internal const val VIDEO_LOCAL_MIN_BUFFER_MS = 2_000
+internal const val VIDEO_LOCAL_MAX_BUFFER_MS = 15_000
+internal const val VIDEO_LOCAL_BUFFER_FOR_PLAYBACK_MS = 500
+internal const val VIDEO_LOCAL_BUFFER_AFTER_REBUFFER_MS = 1_000
+internal const val VIDEO_TARGET_BUFFER_BYTES = 32 * 1024 * 1024
+internal const val VIDEO_BACK_BUFFER_MS = 12_000
+internal const val VIDEO_RETAIN_BACK_BUFFER_FROM_KEYFRAME = true
+
+@OptIn(UnstableApi::class)
+internal fun buildVideoPlayerLoadControl(): DefaultLoadControl =
+    DefaultLoadControl.Builder()
+        .setBufferDurationsMsForStreaming(
+            /* minBufferMs = */ VIDEO_STREAMING_MIN_BUFFER_MS,
+            /* maxBufferMs = */ VIDEO_STREAMING_MAX_BUFFER_MS,
+            /* bufferForPlaybackMs = */ VIDEO_STREAMING_BUFFER_FOR_PLAYBACK_MS,
+            /* bufferForPlaybackAfterRebufferMs = */ VIDEO_STREAMING_BUFFER_AFTER_REBUFFER_MS,
+        )
+        .setBufferDurationsMsForLocalPlayback(
+            /* minBufferMs = */ VIDEO_LOCAL_MIN_BUFFER_MS,
+            /* maxBufferMs = */ VIDEO_LOCAL_MAX_BUFFER_MS,
+            /* bufferForPlaybackMs = */ VIDEO_LOCAL_BUFFER_FOR_PLAYBACK_MS,
+            /* bufferForPlaybackAfterRebufferMs = */ VIDEO_LOCAL_BUFFER_AFTER_REBUFFER_MS,
+        )
+        .setPrioritizeTimeOverSizeThresholdsForStreaming(false)
+        .setPrioritizeTimeOverSizeThresholdsForLocalPlayback(true)
+        .setTargetBufferBytes(VIDEO_TARGET_BUFFER_BYTES)
+        .setBackBuffer(
+            /* backBufferDurationMs = */ VIDEO_BACK_BUFFER_MS,
+            /* retainBackBufferFromKeyframe = */ VIDEO_RETAIN_BACK_BUFFER_FROM_KEYFRAME,
+        )
+        .build()
 
 internal fun clampSeekTargetMs(targetMs: Long, durationMs: Long): Long {
     val safeDuration = durationMs.coerceAtLeast(0L)
@@ -450,7 +487,9 @@ fun VideoPlayerDialog(
             .setUserAgent(MediaCacheManager.BROWSER_USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
         val dataSourceFactory = DefaultDataSource.Factory(context.applicationContext, httpFactory)
+        val loadControl = buildVideoPlayerLoadControl()
         ExoPlayer.Builder(context.applicationContext)
+            .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -502,6 +541,8 @@ fun VideoPlayerDialog(
         exoPlayer.addListener(listener)
         onDispose {
             exoPlayer.removeListener(listener)
+            runCatching { exoPlayer.stop() }
+            runCatching { exoPlayer.clearVideoSurface() }
             runCatching { exoPlayer.release() }
         }
     }

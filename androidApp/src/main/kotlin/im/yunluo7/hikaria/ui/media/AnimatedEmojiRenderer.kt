@@ -57,7 +57,7 @@ private sealed interface AnimatedEmojiLoadOutcome {
     data object Cancelled : AnimatedEmojiLoadOutcome
 }
 
-private val androidAnimatedEmojiCache = LruCache<String, LottieComposition>(96)
+private val androidAnimatedEmojiCache = LruCache<String, LottieComposition>(36)
 private val missingAnimatedEmojiCodepoints = ConcurrentHashMap.newKeySet<String>()
 private val inFlightAnimatedEmojiLoads = ConcurrentHashMap<String, CompletableDeferred<AnimatedEmojiLoadOutcome>>()
 private val EmojiBounceSpring = spring<Float>(
@@ -68,6 +68,14 @@ private val EmojiBounceSpring = spring<Float>(
 internal fun clearAnimatedEmojiCache() {
     androidAnimatedEmojiCache.evictAll()
     missingAnimatedEmojiCodepoints.clear()
+}
+
+internal fun trimAnimatedEmojiCache(aggressive: Boolean) {
+    if (aggressive) {
+        clearAnimatedEmojiCache()
+    } else {
+        androidAnimatedEmojiCache.trimToSize(12)
+    }
 }
 
 private fun readAndroidAnimatedEmojiJson(
@@ -103,7 +111,8 @@ internal fun loadAndroidAnimatedEmojiComposition(
         return null
     }
     val composition = runCatching {
-        LottieCompositionFactory.fromJsonStringSync(json, "uemoji_$codepoint").value
+        // Pass null cacheKey so Lottie does not double-cache in its internal static LottieCompositionCache.
+        LottieCompositionFactory.fromJsonStringSync(json, null).value
     }.getOrNull()
     if (composition == null) {
         if (missingAnimatedEmojiCodepoints.size < 512) {

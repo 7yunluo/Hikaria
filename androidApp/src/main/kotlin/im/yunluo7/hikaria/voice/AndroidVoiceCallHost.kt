@@ -400,29 +400,35 @@ fun AndroidVoiceCallHost(
 private fun saveVoiceQrBase64ToGallery(context: Context, base64: String): Boolean = runCatching {
     val bytes = Base64.decode(base64.substringAfter("base64,"), Base64.DEFAULT)
     val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return false
-    val quietMargin = (maxOf(decoded.width, decoded.height) / 10).coerceAtLeast(24)
-    val padded = Bitmap.createBitmap(
-        decoded.width + quietMargin * 2,
-        decoded.height + quietMargin * 2,
-        Bitmap.Config.ARGB_8888,
-    )
-    val canvas = AndroidCanvas(padded)
-    canvas.drawColor(AndroidColor.WHITE)
-    canvas.drawBitmap(decoded, quietMargin.toFloat(), quietMargin.toFloat(), null)
-    val fileName = "hikaria_voice_qr_${System.currentTimeMillis()}.png"
-    val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-        put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Hikaria")
-        put(MediaStore.Images.Media.IS_PENDING, 1)
+    var padded: Bitmap? = null
+    try {
+        val quietMargin = (maxOf(decoded.width, decoded.height) / 10).coerceAtLeast(24)
+        padded = Bitmap.createBitmap(
+            decoded.width + quietMargin * 2,
+            decoded.height + quietMargin * 2,
+            Bitmap.Config.ARGB_8888,
+        )
+        val canvas = AndroidCanvas(padded)
+        canvas.drawColor(AndroidColor.WHITE)
+        canvas.drawBitmap(decoded, quietMargin.toFloat(), quietMargin.toFloat(), null)
+        val fileName = "hikaria_voice_qr_${System.currentTimeMillis()}.png"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Hikaria")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        resolver.openOutputStream(uri)?.use { out ->
+            padded.compress(Bitmap.CompressFormat.PNG, 100, out)
+        } ?: return false
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        true
+    } finally {
+        if (padded != null && !padded.isRecycled) padded.recycle()
+        if (!decoded.isRecycled) decoded.recycle()
     }
-    val resolver = context.contentResolver
-    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
-    resolver.openOutputStream(uri)?.use { out ->
-        padded.compress(Bitmap.CompressFormat.PNG, 100, out)
-    } ?: return false
-    values.clear()
-    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-    resolver.update(uri, values, null, null)
-    true
 }.getOrDefault(false)

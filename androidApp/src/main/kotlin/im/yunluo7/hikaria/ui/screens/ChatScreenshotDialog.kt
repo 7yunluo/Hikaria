@@ -108,6 +108,7 @@ private fun Modifier.screenshotCaptureBlock(
     captureRevision: Int,
     registry: MutableMap<String, GraphicsLayer>,
 ): Modifier {
+    if (!capturing) return this
     val layer = rememberGraphicsLayer()
     DisposableEffect(blockKey, layer, registry) {
         registry[blockKey] = layer
@@ -120,14 +121,10 @@ private fun Modifier.screenshotCaptureBlock(
     return this.drawWithContent {
         @Suppress("UNUSED_VARIABLE")
         val rev = captureRevision
-        if (capturing) {
-            layer.record {
-                this@drawWithContent.drawContent()
-            }
-            drawLayer(layer)
-        } else {
+        layer.record {
             this@drawWithContent.drawContent()
         }
+        drawLayer(layer)
     }
 }
 
@@ -137,41 +134,55 @@ private suspend fun stitchAndroidSlicesToPng(
     topPaddingPx: Int,
     bottomPaddingPx: Int,
 ): ByteArray? = withContext(Dispatchers.Default) {
-    val plan = ChatScreenshotFormatter.computeStitchPlan(
-        slices = slices.map { ScreenshotSliceSize(it.width, it.height) },
-        topPaddingPx = topPaddingPx,
-        bottomPaddingPx = bottomPaddingPx,
-    ) ?: return@withContext null
-
-    val stitched = Bitmap.createBitmap(plan.outputWidth, plan.outputHeight, Bitmap.Config.ARGB_8888)
     try {
-        val canvas = Canvas(stitched)
-        canvas.drawColor(backgroundColorArgb)
-        for (rect in plan.sliceRects) {
-            val raw = slices.getOrNull(rect.sourceIndex)?.asAndroidBitmap() ?: continue
-            val softwareBmp = if (raw.config == Bitmap.Config.HARDWARE || raw.config == null) {
-                raw.copy(Bitmap.Config.ARGB_8888, false)
-            } else {
-                raw
-            }
-            if (softwareBmp == null) continue
-            try {
-                val srcRect = Rect(0, 0, softwareBmp.width, softwareBmp.height)
-                val dstRect = Rect(rect.left, rect.top, rect.left + rect.width, rect.top + rect.height)
-                canvas.drawBitmap(softwareBmp, srcRect, dstRect, null)
-            } finally {
-                if (softwareBmp !== raw) {
-                    softwareBmp.recycle()
+        val plan = ChatScreenshotFormatter.computeStitchPlan(
+            slices = slices.map { ScreenshotSliceSize(it.width, it.height) },
+            topPaddingPx = topPaddingPx,
+            bottomPaddingPx = bottomPaddingPx,
+        ) ?: return@withContext null
+
+        val stitched = Bitmap.createBitmap(plan.outputWidth, plan.outputHeight, Bitmap.Config.ARGB_8888)
+        try {
+            val canvas = Canvas(stitched)
+            canvas.drawColor(backgroundColorArgb)
+            for (rect in plan.sliceRects) {
+                val raw = slices.getOrNull(rect.sourceIndex)?.asAndroidBitmap() ?: continue
+                if (raw.isRecycled) continue
+                val softwareBmp = if (raw.config == Bitmap.Config.HARDWARE || raw.config == null) {
+                    raw.copy(Bitmap.Config.ARGB_8888, false)
+                } else {
+                    raw
+                }
+                if (softwareBmp == null) continue
+                try {
+                    val srcRect = Rect(0, 0, softwareBmp.width, softwareBmp.height)
+                    val dstRect = Rect(rect.left, rect.top, rect.left + rect.width, rect.top + rect.height)
+                    canvas.drawBitmap(softwareBmp, srcRect, dstRect, null)
+                } finally {
+                    if (softwareBmp !== raw && !softwareBmp.isRecycled) {
+                        softwareBmp.recycle()
+                    }
+                    // Each slice is a private offscreen capture from GraphicsLayer.toImageBitmap(), never rendered by Compose.
+                    if (!raw.isRecycled) {
+                        raw.recycle()
+                    }
                 }
             }
+            val out = ByteArrayOutputStream(256 * 1024)
+            if (!stitched.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                return@withContext null
+            }
+            out.toByteArray()
+        } finally {
+            if (!stitched.isRecycled) stitched.recycle()
         }
-        val out = ByteArrayOutputStream()
-        if (!stitched.compress(Bitmap.CompressFormat.PNG, 100, out)) {
-            return@withContext null
-        }
-        out.toByteArray()
     } finally {
-        stitched.recycle()
+        for (slice in slices) {
+            runCatching {
+                val bmp = slice.asAndroidBitmap()
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
     }
 }
 

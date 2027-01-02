@@ -64,6 +64,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
@@ -81,6 +84,8 @@ import im.yunluo7.hikaria.ui.components.horizontalScrollbar
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
+import im.yunluo7.hikaria.ui.media.resolvePhysicalDecodePx
 import im.yunluo7.hikaria.ui.theme.DialogSystemBarAppearance
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
@@ -580,6 +585,9 @@ private fun AndroidCalendarDayCellView(
         when (cell.state) {
             ChatCalendarDayState.ACTIVE_WITH_MEDIA -> {
                 if (previewUrl != null) {
+                    val context = LocalContext.current
+                    val density = LocalDensity.current
+                    val cellPx = resolvePhysicalDecodePx(44f, density.density)
                     val previewMsgId = summary.previewMessageId?.takeIf { it.isNotBlank() } ?: summary.firstMessageId
                     val previewFile = remember(previewUrl, summary.previewFileId) {
                         MessageFile(
@@ -591,16 +599,24 @@ private fun AndroidCalendarDayCellView(
                     val cacheKey = remember(roomId, previewMsgId, previewFile) {
                         MediaCacheKey.forMessageFile(roomId, previewMsgId, previewFile)
                     }
-                    val model = remember(cacheKey, roomId, previewMsgId, previewUrl) {
-                        CachedMediaImage(
-                            cacheKey = cacheKey,
-                            roomId = roomId,
-                            messageId = previewMsgId,
-                            category = MediaCacheCategory.PHOTOS,
-                            url = previewUrl,
-                            mimeType = "image/jpeg",
-                            preferThumbnail = true,
-                        )
+                    val request = remember(context, cacheKey, roomId, previewMsgId, previewUrl, cellPx) {
+                        ImageRequest.Builder(context)
+                            .data(
+                                CachedMediaImage(
+                                    cacheKey = cacheKey,
+                                    roomId = roomId,
+                                    messageId = previewMsgId,
+                                    category = MediaCacheCategory.PHOTOS,
+                                    url = previewUrl,
+                                    mimeType = "image/jpeg",
+                                    preferThumbnail = true,
+                                ),
+                            )
+                            .size(cellPx, cellPx)
+                            .scale(Scale.FILL)
+                            .precision(Precision.INEXACT)
+                            .decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
+                            .build()
                     }
                     Box(
                         modifier = Modifier
@@ -610,7 +626,7 @@ private fun AndroidCalendarDayCellView(
                         contentAlignment = Alignment.Center,
                     ) {
                         AsyncImage(
-                            model = model,
+                            model = request,
                             contentDescription = ChatDateFormatter.formatFullDate(cell.epochDay),
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),

@@ -46,11 +46,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.UserSearchMatcher
@@ -64,6 +68,8 @@ import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.ChatAvatar
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
+import im.yunluo7.hikaria.ui.media.resolvePhysicalDecodePx
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
@@ -87,7 +93,12 @@ fun GroupEssenceDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
+    val facePx = resolvePhysicalDecodePx(20f, density.density)
+    val essenceImgWpx = resolvePhysicalDecodePx(112f, density.density)
+    val essenceImgHpx = resolvePhysicalDecodePx(84f, density.density)
+    val cardThumbPx = resolvePhysicalDecodePx(40f, density.density)
     val rawGroupId = abs(roomId)
 
     var items by remember(roomId) { mutableStateOf<List<GroupEssenceMessage>>(emptyList()) }
@@ -341,8 +352,17 @@ fun GroupEssenceDialog(
                                                 GroupEssenceSegmentKind.FACE -> {
                                                     val assetUri = seg.faceId?.let { QqFaceCatalog.assetUri(it) }
                                                     if (assetUri != null) {
+                                                        val faceRequest = remember(context, assetUri, facePx) {
+                                                            ImageRequest.Builder(context)
+                                                                .data(assetUri)
+                                                                .size(facePx, facePx)
+                                                                .scale(Scale.FIT)
+                                                                .precision(Precision.INEXACT)
+                                                                .decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
+                                                                .build()
+                                                        }
                                                         AsyncImage(
-                                                            model = assetUri,
+                                                            model = faceRequest,
                                                             contentDescription = seg.text.ifBlank { null },
                                                             modifier = Modifier.size(20.dp),
                                                         )
@@ -382,14 +402,33 @@ fun GroupEssenceDialog(
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     imageUrls.forEachIndexed { idx, imgUrl ->
+                                        val essenceImgRequest = remember(
+                                            context,
+                                            roomId,
+                                            item.id,
+                                            idx,
+                                            imgUrl,
+                                            essenceImgWpx,
+                                            essenceImgHpx,
+                                        ) {
+                                            ImageRequest.Builder(context)
+                                                .data(
+                                                    CachedMediaImage(
+                                                        cacheKey = "essence_${roomId}_${item.id}_$idx",
+                                                        roomId = roomId,
+                                                        messageId = item.id,
+                                                        category = MediaCacheCategory.PHOTOS,
+                                                        url = imgUrl,
+                                                        preferThumbnail = true,
+                                                    ),
+                                                )
+                                                .size(essenceImgWpx, essenceImgHpx)
+                                                .scale(Scale.FILL)
+                                                .precision(Precision.INEXACT)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = CachedMediaImage(
-                                                cacheKey = "essence_${roomId}_${item.id}_$idx",
-                                                roomId = roomId,
-                                                messageId = item.id,
-                                                category = MediaCacheCategory.PHOTOS,
-                                                url = imgUrl,
-                                            ),
+                                            model = essenceImgRequest,
                                             contentDescription = "精华消息图片",
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
@@ -425,14 +464,33 @@ fun GroupEssenceDialog(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     if (seg.imageUrl.isNotBlank()) {
+                                        val cardImgHash = seg.imageUrl.hashCode()
+                                        val cardThumbRequest = remember(
+                                            context,
+                                            roomId,
+                                            item.id,
+                                            seg.imageUrl,
+                                            cardImgHash,
+                                            cardThumbPx,
+                                        ) {
+                                            ImageRequest.Builder(context)
+                                                .data(
+                                                    CachedMediaImage(
+                                                        cacheKey = "essence_card_${roomId}_${item.id}_$cardImgHash",
+                                                        roomId = roomId,
+                                                        messageId = item.id,
+                                                        category = MediaCacheCategory.PHOTOS,
+                                                        url = seg.imageUrl,
+                                                    ),
+                                                )
+                                                .size(cardThumbPx, cardThumbPx)
+                                                .scale(Scale.FILL)
+                                                .precision(Precision.INEXACT)
+                                                .decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
+                                                .build()
+                                        }
                                         AsyncImage(
-                                            model = CachedMediaImage(
-                                                cacheKey = "essence_card_${roomId}_${item.id}_${seg.imageUrl.hashCode()}",
-                                                roomId = roomId,
-                                                messageId = item.id,
-                                                category = MediaCacheCategory.PHOTOS,
-                                                url = seg.imageUrl,
-                                            ),
+                                            model = cardThumbRequest,
                                             contentDescription = seg.title.ifBlank { null },
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)),

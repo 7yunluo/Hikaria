@@ -46,14 +46,21 @@ private sealed interface SuperEmojiLottieLoadOutcome {
     data object Cancelled : SuperEmojiLottieLoadOutcome
 }
 
-private val superEmojiLottieCache = LruCache<String, LottieComposition>(32)
+private val superEmojiLottieCache = LruCache<String, LottieComposition>(16)
 private val missingSuperEmojiPaths = ConcurrentHashMap.newKeySet<String>()
 private val inFlightSuperEmojiLoads = ConcurrentHashMap<String, CompletableDeferred<SuperEmojiLottieLoadOutcome>>()
 
 internal fun clearQqLottieCache() {
     superEmojiLottieCache.evictAll()
     missingSuperEmojiPaths.clear()
-    clearApngFrameCache()
+}
+
+internal fun trimQqLottieCache(aggressive: Boolean) {
+    if (aggressive) {
+        clearQqLottieCache()
+    } else {
+        superEmojiLottieCache.trimToSize(8)
+    }
 }
 
 internal fun loadAndroidLottieComposition(
@@ -68,7 +75,8 @@ internal fun loadAndroidLottieComposition(
                 gz.bufferedReader(Charsets.UTF_8).readText()
             }
         }
-        LottieCompositionFactory.fromJsonStringSync(json, "asset_$assetPath").value
+        // Pass null cacheKey so Lottie does not double-cache in its internal static LottieCompositionCache.
+        LottieCompositionFactory.fromJsonStringSync(json, null).value
     }.getOrNull()
     if (comp != null) {
         superEmojiLottieCache.put(assetPath, comp)

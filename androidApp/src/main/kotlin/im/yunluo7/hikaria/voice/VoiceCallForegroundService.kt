@@ -27,7 +27,7 @@ class VoiceCallForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
         val app = application as? HikariaApplication
-        val controller = app?.activeAccountContext?.store?.voiceCallController
+        val controller = app?.activeAccountContext?.store?.initializedVoiceCallController
         when (intent?.action) {
             ACTION_HANGUP -> {
                 controller?.hangup()

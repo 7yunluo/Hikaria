@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
 import top.yukonga.miuix.kmp.blur.blur
 import top.yukonga.miuix.kmp.blur.drawBackdrop
 import top.yukonga.miuix.kmp.blur.highlight.Highlight
@@ -47,43 +48,60 @@ internal fun GlassSurface(
     content: @Composable BoxScope.() -> Unit = {},
 ) {
     val isDark = isInDarkTheme()
-    val backdrop = rememberLayerBackdrop()
-    val tilt = rememberTiltState(active = isRuntimeShaderSupported())
-    val dynamicHighlight = rememberGravityRotatedHighlight(
-        base = highlight,
-        extraDegrees = -45f,
-        tiltState = tilt,
-    )
+    val blurActive = LocalBackdropBlurSupported.current && isRuntimeShaderSupported()
+    val backdrop = if (blurActive) rememberLayerBackdrop() else null
+    val tilt = rememberTiltState(active = blurActive)
+    val dynamicHighlight = if (blurActive) {
+        rememberGravityRotatedHighlight(
+            base = highlight,
+            extraDegrees = -45f,
+            tiltState = tilt,
+        )
+    } else {
+        null
+    }
     Box(modifier = modifier) {
-        // 采样层：只有自己的底色，玻璃折射的就是这一层
-        Box(
-            Modifier
-                .matchParentSize()
-                .layerBackdrop(backdrop)
-                .background(tint, shape),
-        )
-        Box(
-            Modifier
-                .matchParentSize()
-                .dropShadow(
-                    shape = shape,
-                    shadow = if (isDark) GlassSurfaceDarkShadow else GlassSurfaceLightShadow,
-                )
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { shape },
-                    effects = {
-                        downscaleFactor = 2
-                        if (vibrant) vibrancy()
-                        blur(blurRadius.toPx(), blurRadius.toPx())
-                        lens(
-                            refractionHeight = refractionHeight.toPx(),
-                            refractionAmount = refractionAmount.toPx(),
-                        )
-                    },
-                    highlight = { dynamicHighlight.value },
-                ),
-        )
+        if (backdrop != null && dynamicHighlight != null) {
+            // 采样层：只有自己的底色，玻璃折射的就是这一层
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .layerBackdrop(backdrop)
+                    .background(tint, shape),
+            )
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .dropShadow(
+                        shape = shape,
+                        shadow = if (isDark) GlassSurfaceDarkShadow else GlassSurfaceLightShadow,
+                    )
+                    .drawBackdrop(
+                        backdrop = backdrop,
+                        shape = { shape },
+                        effects = {
+                            downscaleFactor = 2
+                            if (vibrant) vibrancy()
+                            blur(blurRadius.toPx(), blurRadius.toPx())
+                            lens(
+                                refractionHeight = refractionHeight.toPx(),
+                                refractionAmount = refractionAmount.toPx(),
+                            )
+                        },
+                        highlight = { dynamicHighlight.value },
+                    ),
+            )
+        } else {
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .dropShadow(
+                        shape = shape,
+                        shadow = if (isDark) GlassSurfaceDarkShadow else GlassSurfaceLightShadow,
+                    )
+                    .background(tint, shape),
+            )
+        }
         content()
     }
 }

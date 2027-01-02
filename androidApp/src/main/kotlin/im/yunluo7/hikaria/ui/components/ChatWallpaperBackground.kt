@@ -69,6 +69,11 @@ private data class WallpaperFileMeta(
 private val wallpaperImageMetricsCache = ConcurrentHashMap<String, WallpaperImageMetrics>()
 private val wallpaperFileMetaCache = ConcurrentHashMap<String, WallpaperFileMeta>()
 
+internal fun clearWallpaperMetaCaches() {
+    wallpaperImageMetricsCache.clear()
+    wallpaperFileMetaCache.clear()
+}
+
 @Composable
 private fun rememberWallpaperFileMeta(path: String?): WallpaperFileMeta? {
     val cleanPath = path?.takeIf { it.isNotBlank() } ?: return null

@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val initialCtx = app.ensureAccountContextInitialized()
+        app.onUiForegroundStarted(initialCtx.store)
         val initialPrefs = initialCtx.store.prefsState
         val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -116,11 +117,12 @@ class MainActivity : ComponentActivity() {
         } else {
             activeCtx.store
         }
+        app.onUiForegroundStarted(store)
         store.setAppInForeground(true)
         registerForegroundNetworkMonitor()
         VoiceSystemFloatingWindow.dismiss()
         if (intent?.getBooleanExtra(VoiceCallForegroundService.EXTRA_EXPAND_VOICE_CALL, false) == true) {
-            store.voiceCallController?.expandFromFloating()
+            store.initializedVoiceCallController?.expandFromFloating()
             intent.removeExtra(VoiceCallForegroundService.EXTRA_EXPAND_VOICE_CALL)
         }
     }
@@ -129,7 +131,7 @@ class MainActivity : ComponentActivity() {
         unregisterForegroundNetworkMonitor()
         AnimatedDrawableLifecycle.setAppResumed(false)
         currentStore.setAppInForeground(false)
-        val vc = currentStore.voiceCallController
+        val vc = currentStore.initializedVoiceCallController
         val phase = vc?.state?.value?.phase
         if (vc != null &&
             (phase == VoiceCallPhase.DIALING ||
@@ -140,7 +142,16 @@ class MainActivity : ComponentActivity() {
         ) {
             VoiceSystemFloatingWindow.show(this, vc)
         }
+        app.scheduleBackgroundDeepTrim()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        unregisterForegroundNetworkMonitor()
+        if (!isChangingConfigurations && app.activeAccountContext?.store?.appForegroundState != true) {
+            app.performBackgroundDeepTrim(uiDestroyed = true, keepActiveRoomTail = true)
+        }
+        super.onDestroy()
     }
 
     private fun scheduleForegroundNetworkUpdate(delayMs: Long, action: () -> Unit) {
@@ -243,7 +254,7 @@ class MainActivity : ComponentActivity() {
 
         val store = currentStore
         if (intent.getBooleanExtra(VoiceCallForegroundService.EXTRA_EXPAND_VOICE_CALL, false)) {
-            store.voiceCallController?.expandFromFloating()
+            store.initializedVoiceCallController?.expandFromFloating()
             intent.removeExtra(VoiceCallForegroundService.EXTRA_EXPAND_VOICE_CALL)
         }
         if (intent.getBooleanExtra(BridgeNotificationManager.EXTRA_OPEN_SYSTEM_REQUESTS, false)) {

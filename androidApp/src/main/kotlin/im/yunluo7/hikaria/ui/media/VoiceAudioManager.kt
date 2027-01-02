@@ -38,10 +38,10 @@ import im.yunluo7.hikaria.data.BridgeHealthClient
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.data.SharedHttpClients
 import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.MessageFile
 import im.yunluo7.hikaria.protocol.BridgeJsonMapper
-import im.yunluo7.hikaria.protocol.DecodedPcm
 import im.yunluo7.hikaria.protocol.MAX_VOICE_RECORD_MS
 import im.yunluo7.hikaria.protocol.MIN_VOICE_RECORD_MS
 import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
@@ -59,16 +59,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.Proxy
+import java.io.PushbackInputStream
 import java.nio.ByteOrder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
 import kotlin.math.min
@@ -109,10 +107,7 @@ object AndroidAudioDecoder {
         val head = ByteArray(12)
         val readHead = runCatching { file.inputStream().use { it.read(head) } }.getOrDefault(0)
         if (readHead >= 12 && VoiceWaveformCodec.isWavHeader(head)) {
-            val wavBytes = runCatching { file.readBytes() }.getOrNull() ?: return null
-            val parsed = VoiceWaveformCodec.parseWavPcm16(wavBytes) ?: return null
-            val waveform = VoiceWaveformCodec.computeWaveformFromPcm16(parsed.samples, barCount = 100)
-            return VoiceAnalysisResult(durationMs = parsed.durationMs, waveform = waveform)
+            return VoiceWaveformCodec.analyzeWavFile(file, barCount = 100) ?: decodeCompressedAudio(file)
         }
         return decodeCompressedAudio(file)
     }
@@ -963,7 +958,8 @@ class VoicePlayerController(context: Context) {
 }
 
 @Stable
-class VoiceRecorderController(private val context: Context) {
+class VoiceRecorderController(context: Context) {
+    private val appContext: Context = context.applicationContext
     var mode by mutableStateOf(VoiceRecordingMode.IDLE)
         private set
     val isRecording: Boolean
@@ -983,7 +979,7 @@ class VoiceRecorderController(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pcmLock = Any()
-    private val pcmBuffer = ByteArrayOutputStream()
+    private var pcmBuffer = ByteArrayOutputStream()
     private var pcmBufferGeneration = 0L
     private val stopFlag = AtomicBoolean(false)
     private val captureLock = Any()
@@ -1008,7 +1004,7 @@ class VoiceRecorderController(private val context: Context) {
     ): Result<Unit> = runCatching {
         stopCaptureLoop()
         synchronized(pcmLock) {
-            pcmBuffer.reset()
+            pcmBuffer = ByteArrayOutputStream()
             pcmBufferGeneration++
         }
         deletePreviewFile()
@@ -1034,12 +1030,12 @@ class VoiceRecorderController(private val context: Context) {
         if (mode != VoiceRecordingMode.LOCKED && mode != VoiceRecordingMode.HOLD_RECORDING) return
         stopCaptureLoop()
         val rawPcm = synchronized(pcmLock) { pcmBuffer.toByteArray() }
-        val shorts = VoiceWaveformCodec.pcm16BytesToShorts(rawPcm)
-        val durMs = (shorts.size.toLong() * 1000L) / VOICE_SAMPLE_RATE
-        val wave = VoiceWaveformCodec.computeWaveformFromPcm16(shorts, barCount = 100)
+        val sampleCount = rawPcm.size / 2
+        val durMs = (sampleCount.toLong() * 1000L) / VOICE_SAMPLE_RATE
+        val wave = VoiceWaveformCodec.computeWaveformFromPcm16Bytes(rawPcm, barCount = 100)
         val wavBytes = VoiceWaveformCodec.encodePcm16MonoWav(rawPcm, VOICE_SAMPLE_RATE)
         deletePreviewFile()
-        val tempFile = File(context.cacheDir, "voice_preview_${System.currentTimeMillis()}.wav").apply {
+        val tempFile = File(appContext.cacheDir, "voice_preview_${System.currentTimeMillis()}.wav").apply {
             writeBytes(wavBytes)
         }
         previewFile = tempFile
@@ -1066,22 +1062,20 @@ class VoiceRecorderController(private val context: Context) {
     fun finishForSend(): Result<RecordedVoicePayload> = runCatching {
         stopCaptureLoop()
         val rawPcm = synchronized(pcmLock) { pcmBuffer.toByteArray() }
-        val shorts = VoiceWaveformCodec.pcm16BytesToShorts(rawPcm)
-        val durMs = (shorts.size.toLong() * 1000L) / VOICE_SAMPLE_RATE
-        if (durMs < MIN_VOICE_RECORD_MS || shorts.isEmpty()) {
+        val sampleCount = rawPcm.size / 2
+        val durMs = (sampleCount.toLong() * 1000L) / VOICE_SAMPLE_RATE
+        if (durMs < MIN_VOICE_RECORD_MS || sampleCount <= 0) {
             resetStateTo(VoiceRecordingMode.READY)
             error("录音时间太短")
         }
         resetStateTo(VoiceRecordingMode.IDLE)
         val wavBytes = VoiceWaveformCodec.encodePcm16MonoWav(rawPcm, VOICE_SAMPLE_RATE)
-        val waveform = VoiceWaveformCodec.computeWaveformFromPcm16(shorts, barCount = 100)
-        val pcm = DecodedPcm(shorts, VOICE_SAMPLE_RATE, durMs)
+        val waveform = VoiceWaveformCodec.computeWaveformFromPcm16Bytes(rawPcm, barCount = 100)
         RecordedVoicePayload(
             wavBytes = wavBytes,
             mimeType = "audio/wav",
             durationMs = durMs,
             waveform = waveform,
-            pcm = pcm,
         )
     }
 
@@ -1092,7 +1086,7 @@ class VoiceRecorderController(private val context: Context) {
 
     private fun resetStateTo(targetMode: VoiceRecordingMode) {
         synchronized(pcmLock) {
-            pcmBuffer.reset()
+            pcmBuffer = ByteArrayOutputStream()
             pcmBufferGeneration++
         }
         deletePreviewFile()
@@ -1248,21 +1242,6 @@ class VoiceRecorderController(private val context: Context) {
     }
 }
 
-private val defaultImageClient by lazy {
-    OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
-}
-
-private val localImageClient by lazy {
-    OkHttpClient.Builder()
-        .proxy(Proxy.NO_PROXY)
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
-}
-
 suspend fun saveImageUrlToGallery(
     context: Context,
     url: String,
@@ -1270,76 +1249,107 @@ suspend fun saveImageUrlToGallery(
     cachedFile: File? = null,
 ): Result<String> = withContext(Dispatchers.IO) {
     runCatching {
-        val localFile = cachedFile?.takeIf { it.exists() && it.length() > 0L }
-        val contentType: String
-        var downloadedBytes: ByteArray? = null
-        if (localFile != null) {
-            val head = ByteArray(16)
-            val headLen = localFile.inputStream().use { it.read(head) }.coerceAtLeast(0)
-            contentType = detectImageMime(
-                if (headLen == head.size) head else head.copyOf(headLen),
-                localFile.extension,
-            )
-        } else {
-            require(url.isNotBlank()) { "图片地址为空" }
-            fun executeRequest(targetUrl: String): Response {
-                val client = if (BridgeHealthClient.isLocalAddress(targetUrl)) localImageClient else defaultImageClient
-                val requestBuilder = Request.Builder()
-                    .url(targetUrl)
-                    .header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
-                    .header("Accept", "image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8")
-                    .get()
-                QqImageUrlPolicy.resolveImageReferer(targetUrl)?.let { referer ->
-                    requestBuilder.header("Referer", referer)
-                }
-                return client.newCall(requestBuilder.build()).execute()
-            }
-            val response = try {
-                executeRequest(url)
-            } catch (sslErr: SSLException) {
-                val fallbackUrl = QqImageUrlPolicy.toHttpFallbackOnSslError(url) ?: throw sslErr
-                executeRequest(fallbackUrl)
-            }
-            val (bodyBytes, mime) = response.use { resp ->
-                if (!resp.isSuccessful) error("下载图片失败 (HTTP ${resp.code})")
-                val bytes = resp.body?.bytes() ?: error("图片内容为空")
-                val headerMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
-                bytes to headerMime
-            }
-            downloadedBytes = bodyBytes
-            contentType = mime
-        }
-        val (mimeType, ext) = when (contentType) {
+        val resolver = context.applicationContext.contentResolver
+        val baseName = suggestedName
+            ?.substringBeforeLast('.')
+            ?.takeIf { it.isNotBlank() }
+            ?: "hikaria_${System.currentTimeMillis()}"
+
+        fun resolveImageMimeAndExt(contentType: String): Pair<String, String> = when (contentType) {
             "image/png" -> "image/png" to "png"
             "image/webp" -> "image/webp" to "webp"
             "image/gif" -> "image/gif" to "gif"
             else -> "image/jpeg" to "jpg"
         }
-        val baseName = suggestedName
-            ?.substringBeforeLast('.')
-            ?.takeIf { it.isNotBlank() }
-            ?: "hikaria_${System.currentTimeMillis()}"
-        val fileName = "$baseName.$ext"
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, mimeType)
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Hikaria")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
-        }
-        val resolver = context.contentResolver
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: error("无法创建相册图片记录")
-        resolver.openOutputStream(uri)?.use { out ->
-            if (localFile != null) {
-                localFile.inputStream().use { input -> input.copyTo(out, 16 * 1024) }
-            } else {
-                out.write(downloadedBytes!!)
+
+        fun writeStreamToGallery(contentType: String, writer: (java.io.OutputStream) -> Unit): String {
+            val (mimeType, ext) = resolveImageMimeAndExt(contentType)
+            val fileName = "$baseName.$ext"
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Hikaria")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
             }
-        } ?: error("无法写入相册图片")
-        values.clear()
-        values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(uri, values, null, null)
-        "已保存到相册 Pictures/Hikaria/$fileName"
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: error("无法创建相册图片记录")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    writer(out)
+                } ?: error("无法写入相册图片")
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (error: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw error
+            }
+            return "已保存到相册 Pictures/Hikaria/$fileName"
+        }
+
+        val localFile = cachedFile?.takeIf { it.exists() && it.length() > 0L }
+        if (localFile != null) {
+            val head = ByteArray(16)
+            val headLen = localFile.inputStream().use { it.read(head) }.coerceAtLeast(0)
+            val contentType = detectImageMime(
+                if (headLen == head.size) head else head.copyOf(headLen),
+                localFile.extension,
+            )
+            return@runCatching writeStreamToGallery(contentType) { out ->
+                localFile.inputStream().use { input -> input.copyTo(out, 16 * 1024) }
+            }
+        }
+
+        require(url.isNotBlank()) { "图片地址为空" }
+        fun executeRequest(targetUrl: String): Response {
+            val client = if (BridgeHealthClient.isLocalAddress(targetUrl)) {
+                SharedHttpClients.localMediaClient
+            } else {
+                SharedHttpClients.mediaClient
+            }
+            val requestBuilder = Request.Builder()
+                .url(targetUrl)
+                .header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
+                .header("Accept", "image/webp,image/apng,image/png,image/jpeg,image/*,*/*;q=0.8")
+                .get()
+            QqImageUrlPolicy.resolveImageReferer(targetUrl)?.let { referer ->
+                requestBuilder.header("Referer", referer)
+            }
+            return client.newCall(requestBuilder.build()).execute()
+        }
+        val response = try {
+            executeRequest(url)
+        } catch (sslErr: SSLException) {
+            val fallbackUrl = QqImageUrlPolicy.toHttpFallbackOnSslError(url) ?: throw sslErr
+            executeRequest(fallbackUrl)
+        }
+        response.use { resp ->
+            if (!resp.isSuccessful) error("下载图片失败 (HTTP ${resp.code})")
+            val body = resp.body ?: error("图片内容为空")
+            val headerMime = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+            PushbackInputStream(body.byteStream(), 16).use { pushback ->
+                val head = ByteArray(16)
+                var headLen = 0
+                while (headLen < head.size) {
+                    val n = pushback.read(head, headLen, head.size - headLen)
+                    if (n <= 0) break
+                    headLen += n
+                }
+                if (headLen <= 0) error("图片内容为空")
+                pushback.unread(head, 0, headLen)
+                val sniffedMime = detectImageMime(
+                    if (headLen == head.size) head else head.copyOf(headLen),
+                    "",
+                )
+                val resolvedContentType = when (headerMime) {
+                    "image/png", "image/webp", "image/gif", "image/jpeg" -> headerMime
+                    else -> sniffedMime
+                }
+                writeStreamToGallery(resolvedContentType) { out ->
+                    pushback.copyTo(out, 16 * 1024)
+                }
+            }
+        }
     }
 }
 

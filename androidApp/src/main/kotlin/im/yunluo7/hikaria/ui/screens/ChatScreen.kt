@@ -197,6 +197,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
+import coil3.size.Scale
 import java.io.File
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.ChatWallpaperPresets
@@ -349,13 +350,17 @@ import im.yunluo7.hikaria.ui.media.AnimatedEmojiLottie
 import im.yunluo7.hikaria.ui.media.LocalVideoThumbnail
 import im.yunluo7.hikaria.ui.media.PhotoEditorTab
 import im.yunluo7.hikaria.ui.media.PickerMediaType
+import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
 import im.yunluo7.hikaria.ui.media.VoicePlayerController
 import im.yunluo7.hikaria.ui.media.VoiceRecorderController
 import im.yunluo7.hikaria.ui.media.formatVideoDuration
+import im.yunluo7.hikaria.ui.media.resolvePhysicalDecodePx
 import im.yunluo7.hikaria.ui.media.saveFileToDownloads
 import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
+import im.yunluo7.hikaria.ui.theme.LocalAnimationsActive
 import im.yunluo7.hikaria.ui.theme.LocalBackdropBlurSupported
+import im.yunluo7.hikaria.ui.theme.LocalWindowVisible
 import im.yunluo7.hikaria.ui.theme.LocalCacheRevisionProvider
 import im.yunluo7.hikaria.ui.theme.LocalChatColors
 import im.yunluo7.hikaria.ui.theme.LocalChatFontSizeSp
@@ -582,14 +587,7 @@ fun ChatScreen(
     val clipboard = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     val pageBg = MiuixTheme.colorScheme.background
     val blurSupported = LocalBackdropBlurSupported.current
-    val backdrop: LayerBackdrop? = if (blurSupported) {
-        rememberLayerBackdrop {
-            drawRect(pageBg)
-            drawContent()
-        }
-    } else {
-        null
-    }
+    val windowVisible = LocalWindowVisible.current
     val voicePlayer = remember(context) {
         VoicePlayerController(context.applicationContext).apply {
             initSpeed(store.prefsState.voicePlaybackSpeed)
@@ -607,7 +605,11 @@ fun ChatScreen(
     val showVoicePlayerBar by remember(voicePlayer) {
         derivedStateOf { voicePlayer.activeMessageId != null && !voicePlayer.isPreviewMode }
     }
-    val voiceState = store.voiceCallController?.state?.collectAsState()?.value
+    val voiceState = if (store.supportsVoiceCall) {
+        store.voiceCallController?.state?.collectAsState()?.value
+    } else {
+        null
+    }
     val groupCodeForVoice = if (room.isGroup && room.roomId < 0L) -room.roomId else 0L
     val ongoingGroupVoice = if (groupCodeForVoice > 0L) {
         voiceState?.groupCallStatuses?.get(groupCodeForVoice)?.takeIf { it.active && it.memberCount > 0 }
@@ -655,17 +657,6 @@ fun ChatScreen(
         derivedStateOf { store.prefsState.effectiveWallpaperFor(room.roomId) }
     }
     val wallpaperStyle = rememberChatWallpaperStyle(effectiveWallpaper)
-    val wallpaperBackdrop: LayerBackdrop? = if (
-        blurSupported &&
-        (effectiveWallpaper.type == ChatWallpaperType.IMAGE || effectiveWallpaper.type == ChatWallpaperType.GRADIENT)
-    ) {
-        rememberLayerBackdrop {
-            drawRect(pageBg)
-            drawContent()
-        }
-    } else {
-        null
-    }
     val chatFontSizeSp = LocalChatFontSizeSp.current
     var showSearch by remember(room.roomId) { mutableStateOf(false) }
     var searchQuery by remember(room.roomId) { mutableStateOf("") }
@@ -751,6 +742,7 @@ fun ChatScreen(
         cachedSenderHistoryTarget = senderHistoryTarget
     }
     val senderHistorySwipeState = rememberSwipeBackState()
+    var isSenderHistorySettled by remember(room.roomId) { mutableStateOf(false) }
     var skipNextSenderHistoryExitAnim by remember(room.roomId) { mutableStateOf(false) }
     var showDateCalendar by remember(room.roomId) { mutableStateOf(false) }
     var calendarInitialEpochDay by remember(room.roomId) { mutableStateOf<Long?>(null) }
@@ -763,6 +755,39 @@ fun ChatScreen(
     var showAppendImagePicker by remember(room.roomId) { mutableStateOf(false) }
     var pendingComposerMedia by remember(room.roomId) { mutableStateOf<List<PendingMediaPreviewItem>>(emptyList()) }
     var showMediaPreviewDialog by remember(room.roomId) { mutableStateOf(false) }
+    val chatBackdropActive by remember(room.roomId, blurSupported, windowVisible, senderHistorySwipeState) {
+        derivedStateOf {
+            isChatScreenBackdropActive(
+                blurSupported = blurSupported,
+                windowVisible = windowVisible,
+                roomMediaWallOpen = roomMediaWallMode != null,
+                dateCalendarOpen = showDateCalendar,
+                mediaPreviewOpen = showMediaPreviewDialog && pendingComposerMedia.isNotEmpty(),
+                senderHistoryOpen = senderHistoryTarget != null,
+                senderHistorySettled = isSenderHistorySettled,
+                senderHistorySwipeProgress = senderHistorySwipeState.progress,
+            )
+        }
+    }
+    val backdrop: LayerBackdrop? = if (chatBackdropActive) {
+        rememberLayerBackdrop {
+            drawRect(pageBg)
+            drawContent()
+        }
+    } else {
+        null
+    }
+    val wallpaperBackdrop: LayerBackdrop? = if (
+        chatBackdropActive &&
+        (effectiveWallpaper.type == ChatWallpaperType.IMAGE || effectiveWallpaper.type == ChatWallpaperType.GRADIENT)
+    ) {
+        rememberLayerBackdrop {
+            drawRect(pageBg)
+            drawContent()
+        }
+    } else {
+        null
+    }
     var mediaPreviewInitialPage by remember(room.roomId) { mutableIntStateOf(0) }
     var sendOriginalImages by remember(room.roomId) { mutableStateOf(false) }
     var sendOriginalVideos by remember(room.roomId) { mutableStateOf(false) }
@@ -6339,6 +6364,10 @@ fun ChatScreen(
             if (senderHistoryTarget != null) {
                 skipNextSenderHistoryExitAnim = false
                 dismissInputPanels()
+                delay(280L)
+                isSenderHistorySettled = true
+            } else {
+                isSenderHistorySettled = false
             }
         }
 
@@ -7921,107 +7950,109 @@ internal fun MessageRow(
                 }
             }
 
-            MessageVisualContent(
-                message = message,
-                forwardCard = forwardCard,
-                richCard = richCard,
-                displayBody = displayBody,
-                resolvedReplyTo = resolvedReplyTo,
-                isHighlighted = isHighlighted,
-                isRecalled = showAsRecalledBubble,
-                isSearchActive = isSearchActive,
-                multiSelectMode = multiSelectMode,
-                isVoicePreparing = isVoicePreparing,
-                isVoicePlaying = isVoicePlaying,
-                isVoicePaused = isVoicePaused,
-                voiceProgress = voiceProgress,
-                voicePositionMs = voicePositionMs,
-                isVoicePlayed = isVoicePlayed,
-                cacheRevision = cacheRevision,
-                fileDownloadProgressFor = fileDownloadProgressFor,
-                videoStageProgress = videoStageProgress,
-                fileUploadProgress = fileUploadProgress,
-                onResolveFileUrl = onResolveFileUrl,
-                isFileCached = isFileCached,
-                onToggleSelect = onToggleSelect,
-                onLocateInContext = onLocateInContext,
-                onToggleVoice = onToggleVoice,
-                onSeekVoice = onSeekVoice,
-                onPrefetchVoice = onPrefetchVoice,
-                onPreviewImage = onPreviewImage,
-                onOpenFile = onOpenFile,
-                onOpenForward = onOpenForward,
-                onOpenCardUrl = onOpenCardUrl,
-                onViewCardSource = onViewCardSource,
-                onButtonClick = onButtonClick,
-                onMarkdownLinkClick = onMarkdownLinkClick,
-                onAutoRenewImage = onAutoRenewImage,
-                onAutoRenewReplyImage = onAutoRenewReplyImage,
-                onJumpToReply = onJumpToReply,
-                onRetryPending = onRetryPending,
-                onLongClick = onBubbleLongClick,
-                isFocusedForTextSelection = isFocusedForTextSelection,
-                focusedTextSelectionHost = focusedTextSelectionHost,
-                showRawMarkdown = showRawMarkdown,
-                modifier = Modifier
-                    .then(bottomEnterModifier)
-                    .trackPressPositionInRoot(bubblePressTracker)
-                    .then(
-                        if (isFocusedForTextSelection && focusedTextSelectionHost != null) {
-                            Modifier.onGloballyPositioned { coords ->
-                                if (coords.isAttached) {
-                                    focusedTextSelectionHost.focusedBubbleCoords = coords
-                                }
-                            }
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .then(
-                        if (isTrackingGeometry) {
-                            Modifier
-                                .graphicsLayer {
-                                    alpha = if (transitionController.isBubbleHidden(stableKey)) 0f else 1f
-                                }
-                                .onGloballyPositioned { coords ->
-                                    transitionController.relativeRectOf(coords)?.let {
-                                        transitionController.reportTargetBubble(stableKey, it, grouping)
+            CompositionLocalProvider(LocalMarkdownMessageStreaming provides (aiMsgRow?.isStreaming == true)) {
+                MessageVisualContent(
+                    message = message,
+                    forwardCard = forwardCard,
+                    richCard = richCard,
+                    displayBody = displayBody,
+                    resolvedReplyTo = resolvedReplyTo,
+                    isHighlighted = isHighlighted,
+                    isRecalled = showAsRecalledBubble,
+                    isSearchActive = isSearchActive,
+                    multiSelectMode = multiSelectMode,
+                    isVoicePreparing = isVoicePreparing,
+                    isVoicePlaying = isVoicePlaying,
+                    isVoicePaused = isVoicePaused,
+                    voiceProgress = voiceProgress,
+                    voicePositionMs = voicePositionMs,
+                    isVoicePlayed = isVoicePlayed,
+                    cacheRevision = cacheRevision,
+                    fileDownloadProgressFor = fileDownloadProgressFor,
+                    videoStageProgress = videoStageProgress,
+                    fileUploadProgress = fileUploadProgress,
+                    onResolveFileUrl = onResolveFileUrl,
+                    isFileCached = isFileCached,
+                    onToggleSelect = onToggleSelect,
+                    onLocateInContext = onLocateInContext,
+                    onToggleVoice = onToggleVoice,
+                    onSeekVoice = onSeekVoice,
+                    onPrefetchVoice = onPrefetchVoice,
+                    onPreviewImage = onPreviewImage,
+                    onOpenFile = onOpenFile,
+                    onOpenForward = onOpenForward,
+                    onOpenCardUrl = onOpenCardUrl,
+                    onViewCardSource = onViewCardSource,
+                    onButtonClick = onButtonClick,
+                    onMarkdownLinkClick = onMarkdownLinkClick,
+                    onAutoRenewImage = onAutoRenewImage,
+                    onAutoRenewReplyImage = onAutoRenewReplyImage,
+                    onJumpToReply = onJumpToReply,
+                    onRetryPending = onRetryPending,
+                    onLongClick = onBubbleLongClick,
+                    isFocusedForTextSelection = isFocusedForTextSelection,
+                    focusedTextSelectionHost = focusedTextSelectionHost,
+                    showRawMarkdown = showRawMarkdown,
+                    modifier = Modifier
+                        .then(bottomEnterModifier)
+                        .trackPressPositionInRoot(bubblePressTracker)
+                        .then(
+                            if (isFocusedForTextSelection && focusedTextSelectionHost != null) {
+                                Modifier.onGloballyPositioned { coords ->
+                                    if (coords.isAttached) {
+                                        focusedTextSelectionHost.focusedBubbleCoords = coords
                                     }
                                 }
-                        } else {
-                            Modifier
-                        },
-                    ),
-                grouping = grouping,
-                senderHeader = bubbleSenderHeader,
-                onTextPositioned = if (isTrackingGeometry) {
-                    { coords ->
-                        transitionController.relativeRectOf(coords)?.let {
-                            transitionController.reportTargetText(stableKey, it)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .then(
+                            if (isTrackingGeometry) {
+                                Modifier
+                                    .graphicsLayer {
+                                        alpha = if (transitionController.isBubbleHidden(stableKey)) 0f else 1f
+                                    }
+                                    .onGloballyPositioned { coords ->
+                                        transitionController.relativeRectOf(coords)?.let {
+                                            transitionController.reportTargetBubble(stableKey, it, grouping)
+                                        }
+                                    }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                    grouping = grouping,
+                    senderHeader = bubbleSenderHeader,
+                    onTextPositioned = if (isTrackingGeometry) {
+                        { coords ->
+                            transitionController.relativeRectOf(coords)?.let {
+                                transitionController.reportTargetText(stableKey, it)
+                            }
                         }
-                    }
-                } else {
-                    null
-                },
-                onReplyPositioned = if (isTrackingGeometry) {
-                    { coords ->
-                        transitionController.relativeRectOf(coords)?.let {
-                            transitionController.reportTargetReply(stableKey, it)
+                    } else {
+                        null
+                    },
+                    onReplyPositioned = if (isTrackingGeometry) {
+                        { coords ->
+                            transitionController.relativeRectOf(coords)?.let {
+                                transitionController.reportTargetReply(stableKey, it)
+                            }
                         }
-                    }
-                } else {
-                    null
-                },
-                onVoicePlayButtonPositioned = if (isTrackingGeometry) {
-                    { coords ->
-                        transitionController.relativeRectOf(coords)?.let {
-                            transitionController.reportTargetVoicePlayCircle(stableKey, it)
+                    } else {
+                        null
+                    },
+                    onVoicePlayButtonPositioned = if (isTrackingGeometry) {
+                        { coords ->
+                            transitionController.relativeRectOf(coords)?.let {
+                                transitionController.reportTargetVoicePlayCircle(stableKey, it)
+                            }
                         }
-                    }
-                } else {
-                    null
-                },
-            )
+                    } else {
+                        null
+                    },
+                )
+            }
 
             val belowBubbleStart = if (message.isSelf) 0.dp else CHAT_BUBBLE_TAIL_WIDTH_DP.dp
             val belowBubbleEnd = if (message.isSelf) CHAT_BUBBLE_TAIL_WIDTH_DP.dp else 0.dp
@@ -8355,6 +8386,33 @@ private data class MentionPopupSnapshot(
     val isLoading: Boolean,
 )
 
+internal const val EMOJI_PANEL_IDLE_UNMOUNT_DELAY_MS: Long = 90_000L
+
+internal fun resolveEmojiPanelIdleUnmountDelayMs(
+    isHostActive: Boolean,
+    hasMounted: Boolean,
+    animationsActive: Boolean,
+): Long? {
+    if (isHostActive || !hasMounted) return null
+    return if (!animationsActive) 0L else EMOJI_PANEL_IDLE_UNMOUNT_DELAY_MS
+}
+
+internal fun isChatScreenBackdropActive(
+    blurSupported: Boolean,
+    windowVisible: Boolean,
+    roomMediaWallOpen: Boolean,
+    dateCalendarOpen: Boolean,
+    mediaPreviewOpen: Boolean,
+    senderHistoryOpen: Boolean,
+    senderHistorySettled: Boolean,
+    senderHistorySwipeProgress: Float,
+): Boolean {
+    if (!blurSupported || !windowVisible) return false
+    if (roomMediaWallOpen || dateCalendarOpen || mediaPreviewOpen) return false
+    if (senderHistoryOpen && senderHistorySettled && senderHistorySwipeProgress <= 0.001f) return false
+    return true
+}
+
 @Composable
 private fun WarmAnimatedEmojiPanelHost(
     roomId: Long,
@@ -8370,6 +8428,7 @@ private fun WarmAnimatedEmojiPanelHost(
     content: @Composable (isVisible: Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
+    val animationsActive = LocalAnimationsActive.current
     val currentOnLayoutHeightChanged by rememberUpdatedState(onLayoutHeightChanged)
     val lastReportedHeightPx = remember(roomId) { intArrayOf(-1) }
     val reportHeightPx: (Int) -> Unit = remember(roomId, density) {
@@ -8381,6 +8440,17 @@ private fun WarmAnimatedEmojiPanelHost(
         }
     }
     val effectiveInLayout = isInLayout || (visible && !dismissImmediately)
+    val isDropletMode = resolveAndroidEmojiPanelAnimationMode(dropletAnimationEnabled) ==
+        AndroidEmojiPanelAnimationMode.DROPLET_MORPH
+    val isHostActive = visible || premount || effectiveInLayout ||
+        (isDropletMode && emojiDropletState.isVisible)
+    var hasMounted by remember(roomId) { mutableStateOf(isHostActive) }
+    var dropletMountEpoch by remember(roomId) { mutableIntStateOf(0) }
+    SideEffect {
+        if (isHostActive && !hasMounted) {
+            hasMounted = true
+        }
+    }
 
     DisposableEffect(roomId) {
         onDispose {
@@ -8394,11 +8464,24 @@ private fun WarmAnimatedEmojiPanelHost(
         }
     }
 
-    if (resolveAndroidEmojiPanelAnimationMode(dropletAnimationEnabled) == AndroidEmojiPanelAnimationMode.DROPLET_MORPH) {
+    LaunchedEffect(roomId, isHostActive, hasMounted, animationsActive) {
+        val delayMs = resolveEmojiPanelIdleUnmountDelayMs(
+            isHostActive = isHostActive,
+            hasMounted = hasMounted,
+            animationsActive = animationsActive,
+        ) ?: return@LaunchedEffect
+        if (delayMs > 0L) {
+            delay(delayMs)
+        }
+        hasMounted = false
+        dropletMountEpoch += 1
+    }
+
+    if (isDropletMode) {
         // 置于 ComposerInputRowSection (.zIndex(2f)) 后一层，使向下液桥与按钮帽自然藏在真实表情按钮下方
         WarmDropletAdhesionPanelHost(
             state = emojiDropletState,
-            resetKey = roomId,
+            resetKey = roomId to dropletMountEpoch,
             premount = premount,
             dismissImmediately = dismissImmediately && !visible,
             externalInLayout = effectiveInLayout,
@@ -8415,13 +8498,7 @@ private fun WarmAnimatedEmojiPanelHost(
         return
     }
 
-    var hasMounted by remember(roomId) { mutableStateOf(visible || premount || isInLayout) }
-    val effectiveMounted = hasMounted || visible || premount || isInLayout
-    SideEffect {
-        if ((visible || premount || isInLayout) && !hasMounted) {
-            hasMounted = true
-        }
-    }
+    val effectiveMounted = hasMounted || isHostActive
 
     if (effectiveMounted) {
         Layout(
@@ -9215,6 +9292,8 @@ private fun ComposerPendingAttachmentsSection(
         modifier = Modifier.fillMaxWidth(),
     ) { items ->
         val stripContext = LocalContext.current
+        val stripDensity = LocalDensity.current
+        val stripThumbPx = resolvePhysicalDecodePx(58f, stripDensity.density)
         val stripRowState = rememberLazyListState()
         val hasStagedImages = remember(items) { items.any { !it.isVideo } }
         val hasStagedVideos = remember(items) { items.any { it.isVideo } }
@@ -9251,7 +9330,7 @@ private fun ComposerPendingAttachmentsSection(
                         key = { idx, item -> "${idx}_${item.uri}" },
                         contentType = { _, item -> if (item.isVideo) "pending_video" else "pending_image" },
                     ) { idx, item ->
-                        val thumbRequest = remember(stripContext, item.uri, item.isVideo) {
+                        val thumbRequest = remember(stripContext, item.uri, item.isVideo, stripThumbPx) {
                             val data: Any = if (item.isVideo) {
                                 LocalVideoThumbnail(item.uri)
                             } else {
@@ -9259,9 +9338,15 @@ private fun ComposerPendingAttachmentsSection(
                             }
                             ImageRequest.Builder(stripContext)
                                 .data(data)
-                                .size(180)
+                                .size(stripThumbPx, stripThumbPx)
+                                .scale(Scale.FILL)
                                 .precision(Precision.INEXACT)
                                 .crossfade(false)
+                                .apply {
+                                    if (!item.isVideo) {
+                                        decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
+                                    }
+                                }
                                 .build()
                         }
                         Box(

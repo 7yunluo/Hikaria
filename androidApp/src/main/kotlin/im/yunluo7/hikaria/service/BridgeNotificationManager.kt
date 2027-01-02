@@ -27,6 +27,7 @@ import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import coil3.imageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.allowHardware
@@ -36,11 +37,14 @@ import im.yunluo7.hikaria.HikariaApplication
 import im.yunluo7.hikaria.MainActivity
 import im.yunluo7.hikaria.R
 import im.yunluo7.hikaria.data.AppPreferencesState
+import im.yunluo7.hikaria.data.BridgeHealthClient
 import im.yunluo7.hikaria.data.LEGACY_ACCOUNT_ID
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.data.MediaCacheKey
 import im.yunluo7.hikaria.data.MediaCacheManager
+import im.yunluo7.hikaria.data.SharedHttpClients
 import im.yunluo7.hikaria.data.isValidAccountId
+import im.yunluo7.hikaria.data.readBoundedBytesOrThrow
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
 import im.yunluo7.hikaria.model.MentionType
 import im.yunluo7.hikaria.model.Message
@@ -52,6 +56,7 @@ import im.yunluo7.hikaria.model.SystemRequest
 import im.yunluo7.hikaria.model.buildQqAvatarUrl
 import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.QqImageUrlPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -60,7 +65,9 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Request
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
@@ -87,6 +94,7 @@ object BridgeNotificationManager {
     private const val DELETE_ACTION_REQ_BASE = 800_000
     private const val AVATAR_TARGET_PX = 128
     private const val AVATAR_CACHE_MAX_BYTES = 4 * 1024 * 1024
+    private const val MAX_AVATAR_DOWNLOAD_BYTES = 2L * 1024L * 1024L
     private const val AVATAR_LOAD_TIMEOUT_MS = 2_000L
     private const val IMAGE_LOAD_TIMEOUT_MS = 3_000L
     private const val IMAGE_BACKGROUND_TIMEOUT_MS = 12_000L
@@ -166,6 +174,9 @@ object BridgeNotificationManager {
         }
         if (aggressive) {
             pushedShortcuts.clear()
+            canonicalDirPathCache.clear()
+            val activeKeys = conversationBuffer.activeKeys()
+            roomMetaById.keys.removeIf { it !in activeKeys }
         }
     }
 
@@ -1152,20 +1163,74 @@ object BridgeNotificationManager {
     private suspend fun loadCircularAvatar(context: Context, url: String): Bitmap? {
         if (url.isBlank()) return null
         getCachedAvatar(url)?.let { return it }
+        val app = context.applicationContext as? HikariaApplication
         return withTimeoutOrNull(AVATAR_LOAD_TIMEOUT_MS) {
             runCatching {
-                val request = ImageRequest.Builder(context)
-                    .data(url)
-                    .size(AVATAR_TARGET_PX, AVATAR_TARGET_PX)
-                    .precision(Precision.EXACT)
-                    .allowHardware(false)
-                    .build()
-                val result = context.imageLoader.execute(request)
-                val raw = (result as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
-                val circular = toCircularBitmap(raw, AVATAR_TARGET_PX)
+                val circular = if (app != null && !app.isImageLoaderCreated) {
+                    // Avoid cold-booting Coil's ImageLoader + MemoryCache in headless FGS mode.
+                    loadCircularAvatarHeadless(url)
+                } else {
+                    val request = ImageRequest.Builder(context)
+                        .data(url)
+                        .size(AVATAR_TARGET_PX, AVATAR_TARGET_PX)
+                        .precision(Precision.EXACT)
+                        .memoryCachePolicy(CachePolicy.DISABLED)
+                        .allowHardware(false)
+                        .build()
+                    val result = context.imageLoader.execute(request)
+                    val raw = (result as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
+                    toCircularBitmap(raw, AVATAR_TARGET_PX)
+                } ?: return@runCatching null
                 synchronized(avatarCache) { avatarCache.put(url, circular) }
                 circular
             }.getOrNull()
+        }
+    }
+
+    private suspend fun loadCircularAvatarHeadless(url: String): Bitmap? = withContext(Dispatchers.IO) {
+        val client = if (BridgeHealthClient.isLocalAddress(url)) {
+            SharedHttpClients.localMediaClient
+        } else {
+            SharedHttpClients.mediaClient
+        }
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", MediaCacheManager.BROWSER_USER_AGENT)
+            .get()
+        QqImageUrlPolicy.resolveImageReferer(url)?.let { referer ->
+            reqBuilder.header("Referer", referer)
+        }
+        val bytes = client.newCall(reqBuilder.build()).execute().use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            val body = resp.body ?: return@withContext null
+            readBoundedBytesOrThrow(
+                input = body.byteStream(),
+                maxBytes = MAX_AVATAR_DOWNLOAD_BYTES,
+                tooLargeMessage = "通知头像超出大小限制",
+                expectedBytes = body.contentLength(),
+            )
+        }
+        if (bytes.isEmpty()) return@withContext null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return@withContext null
+        var sampleSize = 1
+        val minSide = minOf(rawW, rawH)
+        while (minSide / (sampleSize * 2) >= AVATAR_TARGET_PX) {
+            sampleSize *= 2
+        }
+        val decoded = BitmapFactory.decodeByteArray(
+            bytes,
+            0,
+            bytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sampleSize },
+        ) ?: return@withContext null
+        try {
+            toCircularBitmap(decoded, AVATAR_TARGET_PX)
+        } finally {
+            decoded.recycle()
         }
     }
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -48,11 +49,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import im.yunluo7.hikaria.data.AppStore
 import im.yunluo7.hikaria.data.MediaCacheCategory
 import im.yunluo7.hikaria.model.GroupAlbum
@@ -65,6 +70,8 @@ import im.yunluo7.hikaria.ui.components.CenteredDialog
 import im.yunluo7.hikaria.ui.components.GroupDivider
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
+import im.yunluo7.hikaria.ui.media.ResilientStaticImageDecoder
+import im.yunluo7.hikaria.ui.media.resolveGridTilePhysicalPx
 import im.yunluo7.hikaria.ui.media.saveImageUrlToGallery
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -77,6 +84,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -89,6 +97,7 @@ fun GroupAlbumDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val rawGroupId = abs(roomId)
     val selfUin = store.selfAccount?.uin ?: 0L
@@ -277,103 +286,139 @@ fun GroupAlbumDialog(
                 }
                 else -> {
                     val albumGridState = rememberLazyGridState()
-                    LazyVerticalGrid(
-                        state = albumGridState,
-                        columns = GridCells.Fixed(2),
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .heightIn(max = 460.dp)
-                            .verticalScrollbar(albumGridState, compact = true),
-                        contentPadding = PaddingValues(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .weight(1f, fill = false),
                     ) {
-                        itemsIndexed(
-                            items = albums,
-                            key = { idx, album -> album.id.ifBlank { "album_blank_$idx" } },
-                        ) { _, album ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MiuixTheme.colorScheme.surfaceContainerHigh)
-                                    .border(0.5.dp, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        selectedAlbum = album
-                                        scope.launch { loadPhotos(album, 0, "", false) }
-                                    },
-                            ) {
-                                Box(
+                        val coverWidthPx = remember(maxWidth, density.density) {
+                            resolveGridTilePhysicalPx(
+                                availableWidthDp = maxWidth.value,
+                                columns = 2,
+                                horizontalPaddingDp = 2f,
+                                spacingDp = 8f,
+                                density = density.density,
+                            )
+                        }
+                        val coverHeightPx = remember(coverWidthPx) {
+                            (coverWidthPx / 1.3f).roundToInt().coerceAtLeast(1)
+                        }
+                        LazyVerticalGrid(
+                            state = albumGridState,
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 460.dp)
+                                .verticalScrollbar(albumGridState, compact = true),
+                            contentPadding = PaddingValues(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            itemsIndexed(
+                                items = albums,
+                                key = { idx, album -> album.id.ifBlank { "album_blank_$idx" } },
+                            ) { _, album ->
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .aspectRatio(1.3f)
-                                        .background(MiuixTheme.colorScheme.surface),
-                                    contentAlignment = Alignment.Center,
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MiuixTheme.colorScheme.surfaceContainerHigh)
+                                        .border(0.5.dp, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            selectedAlbum = album
+                                            scope.launch { loadPhotos(album, 0, "", false) }
+                                        },
                                 ) {
-                                    if (album.coverUrl.isNotBlank()) {
-                                        val coverHash = album.coverUrl.hashCode().toUInt().toString(16)
-                                        AsyncImage(
-                                            model = CachedMediaImage(
-                                                cacheKey = "album_cover_${roomId}_${album.id}_$coverHash",
-                                                roomId = roomId,
-                                                messageId = album.id,
-                                                category = MediaCacheCategory.PHOTOS,
-                                                url = album.coverUrl,
-                                            ),
-                                            contentDescription = album.name,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    } else {
-                                        Text("暂无封面", fontSize = 11.sp, color = MiuixTheme.colorScheme.onBackgroundVariant)
-                                    }
                                     Box(
                                         modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .padding(6.dp)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(Color.Black.copy(alpha = 0.55f))
-                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            .fillMaxWidth()
+                                            .aspectRatio(1.3f)
+                                            .background(MiuixTheme.colorScheme.surface),
+                                        contentAlignment = Alignment.Center,
                                     ) {
-                                        Text("${album.photoCount} 张", fontSize = 10.sp, color = Color.White)
+                                        if (album.coverUrl.isNotBlank()) {
+                                            val coverHash = album.coverUrl.hashCode().toUInt().toString(16)
+                                            val coverRequest = remember(
+                                                context,
+                                                roomId,
+                                                album.id,
+                                                album.coverUrl,
+                                                coverHash,
+                                                coverWidthPx,
+                                                coverHeightPx,
+                                            ) {
+                                                ImageRequest.Builder(context)
+                                                    .data(
+                                                        CachedMediaImage(
+                                                            cacheKey = "album_cover_${roomId}_${album.id}_$coverHash",
+                                                            roomId = roomId,
+                                                            messageId = album.id,
+                                                            category = MediaCacheCategory.PHOTOS,
+                                                            url = album.coverUrl,
+                                                        ),
+                                                    )
+                                                    .size(coverWidthPx, coverHeightPx)
+                                                    .scale(Scale.FILL)
+                                                    .precision(Precision.INEXACT)
+                                                    .decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
+                                                    .build()
+                                            }
+                                            AsyncImage(
+                                                model = coverRequest,
+                                                contentDescription = album.name,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize(),
+                                            )
+                                        } else {
+                                            Text("暂无封面", fontSize = 11.sp, color = MiuixTheme.colorScheme.onBackgroundVariant)
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(6.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(Color.Black.copy(alpha = 0.55f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text("${album.photoCount} 张", fontSize = 10.sp, color = Color.White)
+                                        }
                                     }
-                                }
-                                Column(modifier = Modifier.padding(9.dp)) {
-                                    Text(
-                                        text = album.name,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MiuixTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    val sub = album.description.ifBlank {
-                                        val time = formatAndroidAlbumTime(album.modifyTimeSec.takeIf { it > 0L } ?: album.createTimeSec)
-                                        if (album.creatorName.isNotBlank()) "${album.creatorName} · $time" else time
+                                    Column(modifier = Modifier.padding(9.dp)) {
+                                        Text(
+                                            text = album.name,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MiuixTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        val sub = album.description.ifBlank {
+                                            val time = formatAndroidAlbumTime(album.modifyTimeSec.takeIf { it > 0L } ?: album.createTimeSec)
+                                            if (album.creatorName.isNotBlank()) "${album.creatorName} · $time" else time
+                                        }
+                                        Text(
+                                            text = sub,
+                                            fontSize = 11.sp,
+                                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
                                     }
-                                    Text(
-                                        text = sub,
-                                        fontSize = 11.sp,
-                                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
                                 }
                             }
-                        }
 
-                        if (albumHasMore && albumNextStart != null) {
-                            item(span = { GridItemSpan(2) }, key = "load-more-albums") {
-                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                                    TextButton(
-                                        text = if (isLoadingMoreAlbums) "正在加载更多…" else "加载更多相册",
-                                        enabled = !isLoadingMoreAlbums,
-                                        onClick = {
-                                            val next = albumNextStart ?: return@TextButton
-                                            scope.launch { loadAlbums(next, true) }
-                                        },
-                                    )
+                            if (albumHasMore && albumNextStart != null) {
+                                item(span = { GridItemSpan(2) }, key = "load-more-albums") {
+                                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                                        TextButton(
+                                            text = if (isLoadingMoreAlbums) "正在加载更多…" else "加载更多相册",
+                                            enabled = !isLoadingMoreAlbums,
+                                            onClick = {
+                                                val next = albumNextStart ?: return@TextButton
+                                                scope.launch { loadAlbums(next, true) }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -413,93 +458,126 @@ fun GroupAlbumDialog(
                         currentPhotos.map { it.originalUrl.ifBlank { it.previewUrl } }
                     }
                     val photoGridState = rememberLazyGridState()
-                    LazyVerticalGrid(
-                        state = photoGridState,
-                        columns = GridCells.Fixed(3),
+                    BoxWithConstraints(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .heightIn(max = 460.dp)
-                            .verticalScrollbar(photoGridState, compact = true),
-                        contentPadding = PaddingValues(2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                            .weight(1f, fill = false),
                     ) {
-                        itemsIndexed(
-                            items = currentPhotos,
-                            key = { idx, p -> p.id.ifBlank { "photo_blank_$idx" } },
-                        ) { idx, photo ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MiuixTheme.colorScheme.surface)
-                                    .border(0.5.dp, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(10.dp))
-                                    .combinedClickable(
-                                        onClick = {
-                                            if (photo.isVideo && photo.videoUrl.isNotBlank()) {
-                                                runCatching {
-                                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(photo.videoUrl)))
-                                                }.onFailure {
-                                                    Toast.makeText(context, "无法播放该视频", Toast.LENGTH_SHORT).show()
+                        val photoTilePx = remember(maxWidth, density.density) {
+                            resolveGridTilePhysicalPx(
+                                availableWidthDp = maxWidth.value,
+                                columns = 3,
+                                horizontalPaddingDp = 2f,
+                                spacingDp = 6f,
+                                density = density.density,
+                            )
+                        }
+                        LazyVerticalGrid(
+                            state = photoGridState,
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 460.dp)
+                                .verticalScrollbar(photoGridState, compact = true),
+                            contentPadding = PaddingValues(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            itemsIndexed(
+                                items = currentPhotos,
+                                key = { idx, p -> p.id.ifBlank { "photo_blank_$idx" } },
+                            ) { idx, photo ->
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MiuixTheme.colorScheme.surface)
+                                        .border(0.5.dp, MiuixTheme.colorScheme.dividerLine, RoundedCornerShape(10.dp))
+                                        .combinedClickable(
+                                            onClick = {
+                                                if (photo.isVideo && photo.videoUrl.isNotBlank()) {
+                                                    runCatching {
+                                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(photo.videoUrl)))
+                                                    }.onFailure {
+                                                        Toast.makeText(context, "无法播放该视频", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                } else {
+                                                    onPreviewImage(viewerUrls, idx)
                                                 }
-                                            } else {
-                                                onPreviewImage(viewerUrls, idx)
-                                            }
-                                        },
-                                        onLongClick = { actionPhoto = idx to photo },
-                                    ),
-                            ) {
-                                val photoUrl = photo.previewUrl.ifBlank { photo.originalUrl }
-                                if (photoUrl.isNotBlank()) {
-                                    val photoHash = photoUrl.hashCode().toUInt().toString(16)
-                                    AsyncImage(
-                                        model = CachedMediaImage(
-                                            cacheKey = "album_photo_${roomId}_${activeAlbum.id}_${photo.id}_$photoHash",
-                                            roomId = roomId,
-                                            messageId = photo.id,
-                                            category = MediaCacheCategory.PHOTOS,
-                                            url = photoUrl,
+                                            },
+                                            onLongClick = { actionPhoto = idx to photo },
                                         ),
-                                        contentDescription = photo.name.ifBlank { "群相册照片" },
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                } else {
-                                    Text(
-                                        text = "暂无图片",
-                                        fontSize = 11.sp,
-                                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                                        modifier = Modifier.align(Alignment.Center),
-                                    )
-                                }
-                                if (photo.isVideo) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(4.dp)
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(Color.Black.copy(alpha = 0.65f))
-                                            .padding(horizontal = 5.dp, vertical = 2.dp),
-                                    ) {
-                                        Text("视频", fontSize = 9.5.sp, color = Color.White)
+                                ) {
+                                    val photoUrl = photo.previewUrl.ifBlank { photo.originalUrl }
+                                    if (photoUrl.isNotBlank()) {
+                                        val photoHash = photoUrl.hashCode().toUInt().toString(16)
+                                        val photoRequest = remember(
+                                            context,
+                                            roomId,
+                                            activeAlbum.id,
+                                            photo.id,
+                                            photoUrl,
+                                            photoHash,
+                                            photoTilePx,
+                                        ) {
+                                            ImageRequest.Builder(context)
+                                                .data(
+                                                    CachedMediaImage(
+                                                        cacheKey = "album_photo_${roomId}_${activeAlbum.id}_${photo.id}_$photoHash",
+                                                        roomId = roomId,
+                                                        messageId = photo.id,
+                                                        category = MediaCacheCategory.PHOTOS,
+                                                        url = photoUrl,
+                                                    ),
+                                                )
+                                                .size(photoTilePx, photoTilePx)
+                                                .scale(Scale.FILL)
+                                                .precision(Precision.INEXACT)
+                                                .decoderFactory(ResilientStaticImageDecoder.Factory.SharedFactory)
+                                                .build()
+                                        }
+                                        AsyncImage(
+                                            model = photoRequest,
+                                            contentDescription = photo.name.ifBlank { "群相册照片" },
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "暂无图片",
+                                            fontSize = 11.sp,
+                                            color = MiuixTheme.colorScheme.onBackgroundVariant,
+                                            modifier = Modifier.align(Alignment.Center),
+                                        )
+                                    }
+                                    if (photo.isVideo) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(4.dp)
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(Color.Black.copy(alpha = 0.65f))
+                                                .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        ) {
+                                            Text("视频", fontSize = 9.5.sp, color = Color.White)
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        if (photoHasMore && photoNextStart != null) {
-                            item(span = { GridItemSpan(3) }, key = "load-more-photos") {
-                                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                                    TextButton(
-                                        text = if (isLoadingMorePhotos) "正在加载更多…" else "加载更多照片",
-                                        enabled = !isLoadingMorePhotos,
-                                        onClick = {
-                                            val next = photoNextStart ?: return@TextButton
-                                            scope.launch { loadPhotos(activeAlbum, next, photoAttachInfo, true) }
-                                        },
-                                    )
+                            if (photoHasMore && photoNextStart != null) {
+                                item(span = { GridItemSpan(3) }, key = "load-more-photos") {
+                                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
+                                        TextButton(
+                                            text = if (isLoadingMorePhotos) "正在加载更多…" else "加载更多照片",
+                                            enabled = !isLoadingMorePhotos,
+                                            onClick = {
+                                                val next = photoNextStart ?: return@TextButton
+                                                scope.launch { loadPhotos(activeAlbum, next, photoAttachInfo, true) }
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }

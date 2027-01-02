@@ -61,10 +61,9 @@ fun SliderCaptchaDialog(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
+            val existing = webViewRef
+            webViewRef = null
+            destroyWebViewSafely(existing)
         }
     }
 
@@ -194,6 +193,12 @@ fun SliderCaptchaDialog(
                             webViewRef = this
                         }
                     },
+                    onRelease = { view ->
+                        if (webViewRef === view) {
+                            webViewRef = null
+                        }
+                        destroyWebViewSafely(view)
+                    },
                 )
             }
         }
@@ -215,10 +220,9 @@ fun DeviceVerifyDialog(
 
     DisposableEffect(Unit) {
         onDispose {
-            webViewRef?.apply {
-                stopLoading()
-                destroy()
-            }
+            val existing = webViewRef
+            webViewRef = null
+            destroyWebViewSafely(existing)
         }
     }
 
@@ -299,6 +303,12 @@ fun DeviceVerifyDialog(
                             loadUrl(url)
                             webViewRef = this
                         }
+                    },
+                    onRelease = { view ->
+                        if (webViewRef === view) {
+                            webViewRef = null
+                        }
+                        destroyWebViewSafely(view)
                     },
                 )
 

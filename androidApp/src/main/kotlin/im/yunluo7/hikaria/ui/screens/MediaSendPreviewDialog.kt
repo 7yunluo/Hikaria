@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -190,11 +191,19 @@ fun MediaSendPreviewDialog(
     }
 
     LaunchedEffect(items) {
+        val activeVideoUris = items.asSequence().filter { it.isVideo }.map { it.uri }.toHashSet()
+        videoMetaMap.keys.retainAll(activeVideoUris)
         items.filter { it.isVideo && !videoMetaMap.containsKey(it.uri) }.forEach { videoItem ->
             val meta = withContext(Dispatchers.IO) {
                 OutgoingImageOptimizer.probeVideoMeta(context, videoItem.uri)
             }
             videoMetaMap[videoItem.uri] = meta
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            videoMetaMap.clear()
         }
     }
 
