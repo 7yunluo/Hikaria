@@ -2075,6 +2075,9 @@ fun main() {
                                     onOpenAddAccount = { showAddAccountDialog = true },
                                     onOpenManageAccounts = { showSettingsTab = SETTINGS_TAB_ACCOUNTS },
                                     onFilterSelected = { showGroupAssistant = false },
+                                    hasAvailableUpdateProvider = {
+                                        desktopUpdateController.hasAvailableUpdate || store.hasServerUpdateAvailable
+                                    },
                                     modifier = Modifier.padding(top = islandTopInset, bottom = islandBottomInset),
                                 )
                                 Box(modifier = Modifier.width(8.dp))
@@ -2260,6 +2263,9 @@ fun main() {
                             onOpenAddAccount = { showAddAccountDialog = true },
                             onOpenManageAccounts = { showSettingsTab = SETTINGS_TAB_ACCOUNTS },
                             onFilterSelected = { showGroupAssistant = false },
+                            hasAvailableUpdateProvider = {
+                                desktopUpdateController.hasAvailableUpdate || store.hasServerUpdateAvailable
+                            },
                         )
 
                         // 无边框模式 / macOS 融合标题栏顶部外边距条支持拖动与双击缩放

@@ -82,7 +82,12 @@ import im.yunluo7.hikaria.model.AtMention
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
+import im.yunluo7.hikaria.model.BridgeServerUpdateApplyResult
+import im.yunluo7.hikaria.model.BridgeServerUpdateInfo
+import im.yunluo7.hikaria.model.BridgeServerUpdateLog
+import im.yunluo7.hikaria.model.BridgeServerUpdateUiState
 import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.BridgeUpdateChannel
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.data.BridgeEndpointPolicy
@@ -867,6 +872,33 @@ class AppStore(
 
     var supportsVoiceCall by mutableStateOf(false)
         private set
+
+    internal var serverUpdateClockMs: () -> Long = { System.currentTimeMillis() }
+    internal var serverUpdateReconnectTickIntervalMs: Long = SERVER_UPDATE_RECONNECT_TICK_MS
+    internal var serverUpdateReconnectTimeoutMs: Long = BridgeUpdateTracker.DEFAULT_RECONNECT_TIMEOUT_MS
+    internal var serverUpdateFetchOverride: (suspend () -> Result<BridgeServerUpdateInfo>)? = null
+    internal var serverUpdateCheckOverride: (suspend (Boolean) -> Result<BridgeServerUpdateInfo>)? = null
+    internal var serverUpdateConfigOverride: (suspend (Boolean?, Int?, Int?, BridgeUpdateChannel?) -> Result<BridgeServerUpdateInfo>)? = null
+    internal var serverUpdateApplyOverride: (suspend (String?, String?) -> Result<BridgeServerUpdateApplyResult>)? = null
+    internal var serverUpdateLogOverride: (suspend (String?, Int) -> Result<BridgeServerUpdateLog>)? = null
+
+    private val serverUpdateTracker = BridgeUpdateTracker(clock = { serverUpdateClockMs() })
+    private val serverUpdateResetEpoch = AtomicLong(0L)
+    private var serverUpdateReconnectTickJob: Job? = null
+    private var serverUpdateFetchJob: Job? = null
+    private var serverUpdateFetchIsReconnect: Boolean = false
+    private var serverUpdateCheckJob: Job? = null
+    private var serverUpdateConfigJob: Job? = null
+    private var serverUpdateApplyJob: Job? = null
+
+    val serverUpdateState: BridgeServerUpdateUiState
+        get() = serverUpdateTracker.state
+
+    val supportsServerUpdate: Boolean
+        get() = serverUpdateTracker.state.supported
+
+    val hasServerUpdateAvailable: Boolean
+        get() = serverUpdateTracker.state.hasAvailableUpdate
 
     private var androidVoiceCallEngine: AndroidVoiceCallEngine? = null
 
@@ -2437,7 +2469,16 @@ class AppStore(
                         protocolVersion = protocolVersion,
                         searchCursor = searchCursor,
                         historyCursor = historyCursor,
+                        commitSha = bridgeClient.currentBridgeCommitSha,
+                        shortSha = bridgeClient.currentBridgeShortSha,
+                        branch = bridgeClient.currentBridgeBranch,
+                        deploymentMode = bridgeClient.currentBridgeDeploymentMode,
                     )
+                    if (bridgeClient.supportsServerUpdate &&
+                        (serverUpdateState.info == null || serverUpdateState.isAwaitingReconnectAfterRestart)
+                    ) {
+                        refreshServerUpdateInfo(isReconnect = serverUpdateState.isAwaitingReconnectAfterRestart)
+                    }
                     lastKnownAccount = account
                     onAccountIdentityChanged?.invoke(
                         accountId,
@@ -2670,17 +2711,7 @@ class AppStore(
                 }
 
                 override fun onReconnecting(attempt: Int) = onMain {
-                    if (sessionState !is BridgeSessionState.Connected && sessionState !is BridgeSessionState.AuthFailed) {
-                        sessionState = BridgeSessionState.Connecting
-                        syncForegroundService()
-                    }
-                    if (attempt >= FALLBACK_RECONNECT_ATTEMPTS) {
-                        if (fallbackEndpoints.isNotEmpty()) {
-                            tryNextEndpoint()
-                        } else {
-                            restartEndpointSelection()
-                        }
-                    }
+                    handleBridgeReconnecting(attempt)
                 }
 
                 override fun onAuthFailed(reason: String) = onMain {
@@ -2701,7 +2732,7 @@ class AppStore(
                         sessionState = BridgeSessionState.Error(reason)
                         syncForegroundService()
                     }
-                    if (!socketConnectedInAttempt) {
+                    if (!socketConnectedInAttempt && !serverUpdateTracker.shouldPauseEndpointOptimization) {
                         tryNextEndpoint()
                     }
                 }
@@ -2873,6 +2904,14 @@ class AppStore(
                     voiceCallController?.onParticipantsUpdated(event)
                 }
 
+                override fun onServerUpdateCapabilityChanged(supported: Boolean) = onMain {
+                    handleServerUpdateCapabilityChanged(supported)
+                }
+
+                override fun onServerUpdateStatus(info: BridgeServerUpdateInfo) = onMain {
+                    handleServerUpdateStatusPush(info)
+                }
+
                 override fun onDisconnected() = enqueueOrderedBridgeEvent(
                     QueuedBridgeEvent.Action {
                         cachedCookiesByDomain.clear()
@@ -2927,6 +2966,7 @@ class AppStore(
                         }
                         supportsVoiceCall = false
                         initializedVoiceCallController?.onBridgeDisconnected()
+                        handleServerUpdateDisconnected()
                         syncEndpointMonitorLoop()
                         syncForegroundService()
                     },
@@ -3664,6 +3704,7 @@ class AppStore(
     }
 
     private fun canSafelyOptimizeLiveEndpoint(force: Boolean): Boolean {
+        if (serverUpdateTracker.shouldPauseEndpointOptimization) return false
         if (hasActiveVoiceCall()) return false
         if (sessionState is BridgeSessionState.NeedSetup || showLoginDialog || manualLoginDialogState != null) {
             return false
@@ -3713,6 +3754,7 @@ class AppStore(
         val cfg = prefsState.bridgeConfig
         if (closed ||
             manuallyDisconnected ||
+            serverUpdateTracker.shouldPauseEndpointOptimization ||
             !cfg.autoSelectEndpoint ||
             cfg.serverUrls.size <= 1 ||
             !Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey) ||
@@ -3739,6 +3781,7 @@ class AppStore(
         val cfg = prefsState.bridgeConfig
         if (closed ||
             manuallyDisconnected ||
+            serverUpdateTracker.shouldPauseEndpointOptimization ||
             !cfg.autoSelectEndpoint ||
             cfg.serverUrls.size <= 1 ||
             !Ed25519Auth.isValidPrivateKeyHex(cfg.privateKey) ||
@@ -3766,6 +3809,7 @@ class AppStore(
                 val liveCfg = prefsState.bridgeConfig
                 if (closed ||
                     manuallyDisconnected ||
+                    serverUpdateTracker.shouldPauseEndpointOptimization ||
                     seq != endpointProbeSeq ||
                     !liveCfg.autoSelectEndpoint ||
                     liveCfg.serverUrls != cfg.serverUrls ||
@@ -3806,6 +3850,7 @@ class AppStore(
         aggressive: Boolean,
     ): Boolean {
         val cfg = prefsState.bridgeConfig
+        if (serverUpdateTracker.shouldPauseEndpointOptimization) return false
         val target = BridgeEndpointPolicy.selectAutoSwitchTarget(
             endpoints = endpoints,
             activeEndpoint = activeEndpoint,
@@ -3963,6 +4008,7 @@ class AppStore(
         scheduledMessagesRefreshJob = null
         scheduledMessagesByRoom = emptyMap()
         supportsBridgeHistorySyncProgress = false
+        resetServerUpdateState()
         bridgeClient.disconnect()
         sessionState = BridgeSessionState.Disconnected
         lastKnownAccount = null
@@ -3973,6 +4019,354 @@ class AppStore(
         isReLoggingInQq = false
         showLoginDialog = false
         syncForegroundService()
+    }
+
+    internal fun handleBridgeReconnecting(attempt: Int) {
+        if (sessionState !is BridgeSessionState.Connected && sessionState !is BridgeSessionState.AuthFailed) {
+            sessionState = BridgeSessionState.Connecting
+            syncForegroundService()
+        }
+        if (serverUpdateTracker.shouldPauseEndpointOptimization) {
+            return
+        }
+        if (attempt >= FALLBACK_RECONNECT_ATTEMPTS) {
+            if (fallbackEndpoints.isNotEmpty()) {
+                tryNextEndpoint()
+            } else {
+                restartEndpointSelection()
+            }
+        }
+    }
+
+    internal fun handleServerUpdateCapabilityChanged(supported: Boolean) {
+        val prevAwaiting = serverUpdateTracker.state.isAwaitingReconnectAfterRestart
+        val next = serverUpdateTracker.onCapabilityChanged(supported)
+        if (!supported) {
+            stopServerUpdateReconnectTicker()
+            if (prevAwaiting && next.lastActionNotice.isNotBlank()) {
+                emitToast(next.lastActionNotice)
+            }
+        } else {
+            refreshServerUpdateInfo(isReconnect = true)
+        }
+    }
+
+    internal fun handleServerUpdateStatusPush(info: BridgeServerUpdateInfo) {
+        val prevNotice = serverUpdateTracker.state.lastActionNotice
+        val next = serverUpdateTracker.onServerPushStatus(info)
+        if (!next.isAwaitingReconnectAfterRestart) {
+            stopServerUpdateReconnectTicker()
+        }
+        if (next.lastActionNotice.isNotBlank() && next.lastActionNotice != prevNotice) {
+            emitToast(next.lastActionNotice)
+        }
+    }
+
+    internal fun handleServerUpdateDisconnected() {
+        serverUpdateFetchJob?.cancel()
+        serverUpdateFetchJob = null
+        serverUpdateFetchIsReconnect = false
+        serverUpdateCheckJob?.cancel()
+        serverUpdateCheckJob = null
+        serverUpdateConfigJob?.cancel()
+        serverUpdateConfigJob = null
+        val next = serverUpdateTracker.onDisconnected()
+        if (next.isAwaitingReconnectAfterRestart) {
+            startServerUpdateReconnectTicker()
+        } else {
+            stopServerUpdateReconnectTicker()
+        }
+    }
+
+    private fun startServerUpdateReconnectTicker() {
+        if (closed || serverUpdateReconnectTickJob?.isActive == true) return
+        serverUpdateReconnectTickJob = ioScope.launch {
+            while (isActive) {
+                delay(serverUpdateReconnectTickIntervalMs.coerceAtLeast(10L))
+                val shouldContinue = CompletableDeferred<Boolean>()
+                onMain {
+                    val keepGoing = runCatching {
+                        if (closed || !serverUpdateTracker.state.isAwaitingReconnectAfterRestart) {
+                            false
+                        } else {
+                            val wasTimedOut = serverUpdateTracker.state.reconnectTimedOut
+                            val next = serverUpdateTracker.onReconnectWaitTick(
+                                timeoutMs = serverUpdateReconnectTimeoutMs,
+                            )
+                            if (!wasTimedOut && next.reconnectTimedOut) {
+                                emitToast("等待 Bifröst 重启超时，若新版本启动异常将自动回滚")
+                            }
+                            next.isAwaitingReconnectAfterRestart && !next.reconnectTimedOut
+                        }
+                    }.getOrDefault(false)
+                    shouldContinue.complete(keepGoing)
+                }
+                if (!shouldContinue.await()) break
+            }
+            onMain {
+                serverUpdateReconnectTickJob = null
+            }
+        }
+    }
+
+    private fun stopServerUpdateReconnectTicker() {
+        serverUpdateReconnectTickJob?.cancel()
+        serverUpdateReconnectTickJob = null
+    }
+
+    private fun resetServerUpdateState() {
+        serverUpdateResetEpoch.incrementAndGet()
+        serverUpdateFetchJob?.cancel()
+        serverUpdateFetchJob = null
+        serverUpdateFetchIsReconnect = false
+        serverUpdateCheckJob?.cancel()
+        serverUpdateCheckJob = null
+        serverUpdateConfigJob?.cancel()
+        serverUpdateConfigJob = null
+        serverUpdateApplyJob?.cancel()
+        serverUpdateApplyJob = null
+        stopServerUpdateReconnectTicker()
+        serverUpdateTracker.reset()
+    }
+
+    fun refreshServerUpdateInfo(isReconnect: Boolean = false) {
+        if (closed || manuallyDisconnected) return
+        if (serverUpdateFetchJob?.isActive == true) {
+            if (!isReconnect || serverUpdateFetchIsReconnect) return
+            serverUpdateFetchJob?.cancel()
+        }
+        val epoch = serverUpdateResetEpoch.get()
+        serverUpdateFetchIsReconnect = isReconnect
+        onMain {
+            if (!closed && !manuallyDisconnected && serverUpdateResetEpoch.get() == epoch) {
+                serverUpdateTracker.onLoadInfoStarted()
+            }
+        }
+        var launchedJob: Job? = null
+        launchedJob = ioScope.launch(start = CoroutineStart.LAZY) {
+            val myJob = launchedJob
+            try {
+                val res = serverUpdateFetchOverride?.invoke() ?: bridgeClient.fetchServerUpdateInfo()
+                onMain {
+                    if (closed ||
+                        manuallyDisconnected ||
+                        serverUpdateResetEpoch.get() != epoch ||
+                        myJob?.isCancelled == true ||
+                        serverUpdateFetchJob !== myJob
+                    ) {
+                        return@onMain
+                    }
+                    res.onSuccess { info ->
+                        val prevNotice = serverUpdateTracker.state.lastActionNotice
+                        val next = if (isReconnect) {
+                            serverUpdateTracker.onReconnected(supported = true, freshInfo = info)
+                        } else {
+                            serverUpdateTracker.onInfoLoaded(info)
+                        }
+                        if (!next.isAwaitingReconnectAfterRestart) {
+                            stopServerUpdateReconnectTicker()
+                        }
+                        if (next.lastActionNotice.isNotBlank() && next.lastActionNotice != prevNotice) {
+                            emitToast(next.lastActionNotice)
+                        }
+                    }.onFailure { err ->
+                        if (err !is CancellationException) {
+                            serverUpdateTracker.onLoadInfoFailed(err.message ?: "获取 Bifröst 更新信息失败")
+                        }
+                    }
+                }
+            } finally {
+                onMain {
+                    if (serverUpdateFetchJob === myJob) {
+                        serverUpdateFetchJob = null
+                        serverUpdateFetchIsReconnect = false
+                    }
+                }
+            }
+        }
+        serverUpdateFetchJob = launchedJob
+        launchedJob.start()
+    }
+
+    fun checkServerUpdate(force: Boolean = true) {
+        if (closed || manuallyDisconnected || serverUpdateCheckJob?.isActive == true) return
+        val epoch = serverUpdateResetEpoch.get()
+        onMain {
+            if (!closed && !manuallyDisconnected && serverUpdateResetEpoch.get() == epoch) {
+                serverUpdateTracker.onCheckStarted()
+            }
+        }
+        var launchedJob: Job? = null
+        launchedJob = ioScope.launch(start = CoroutineStart.LAZY) {
+            val myJob = launchedJob
+            try {
+                val res = serverUpdateCheckOverride?.invoke(force) ?: bridgeClient.checkServerUpdate(force = force)
+                onMain {
+                    if (closed ||
+                        manuallyDisconnected ||
+                        serverUpdateResetEpoch.get() != epoch ||
+                        myJob?.isCancelled == true ||
+                        serverUpdateCheckJob !== myJob
+                    ) {
+                        return@onMain
+                    }
+                    res.onSuccess { info ->
+                        serverUpdateTracker.onCheckCompleted(info)
+                        val checkErr = info.check.error
+                        if (force && checkErr.isNotBlank()) {
+                            emitToast("检查服务端更新失败：$checkErr")
+                        }
+                    }.onFailure { err ->
+                        if (err !is CancellationException) {
+                            val msg = err.message ?: "检查 Bifröst 更新失败"
+                            serverUpdateTracker.onCheckFailed(msg)
+                            emitToast(msg)
+                        }
+                    }
+                }
+            } finally {
+                onMain {
+                    if (serverUpdateCheckJob === myJob) {
+                        serverUpdateCheckJob = null
+                    }
+                }
+            }
+        }
+        serverUpdateCheckJob = launchedJob
+        launchedJob.start()
+    }
+
+    fun saveServerUpdateConfig(
+        autoCheckEnabled: Boolean? = null,
+        checkIntervalHours: Int? = null,
+        checkIntervalMinutes: Int? = null,
+        channel: BridgeUpdateChannel? = null,
+    ) {
+        if (closed || manuallyDisconnected) return
+        serverUpdateConfigJob?.cancel()
+        val epoch = serverUpdateResetEpoch.get()
+        onMain {
+            if (!closed && !manuallyDisconnected && serverUpdateResetEpoch.get() == epoch) {
+                serverUpdateTracker.onConfigSaveStarted()
+            }
+        }
+        var launchedJob: Job? = null
+        launchedJob = ioScope.launch(start = CoroutineStart.LAZY) {
+            val myJob = launchedJob
+            try {
+                val res = serverUpdateConfigOverride?.invoke(
+                    autoCheckEnabled,
+                    checkIntervalHours,
+                    checkIntervalMinutes,
+                    channel,
+                )
+                    ?: bridgeClient.saveServerUpdateConfig(
+                        autoCheckEnabled = autoCheckEnabled,
+                        checkIntervalHours = checkIntervalHours,
+                        checkIntervalMinutes = checkIntervalMinutes,
+                        channel = channel,
+                    )
+                onMain {
+                    if (closed ||
+                        manuallyDisconnected ||
+                        serverUpdateResetEpoch.get() != epoch ||
+                        myJob?.isCancelled == true ||
+                        serverUpdateConfigJob !== myJob
+                    ) {
+                        return@onMain
+                    }
+                    res.onSuccess { info ->
+                        serverUpdateTracker.onConfigSaveCompleted(info)
+                        emitToast("已保存 Bifröst 更新设置")
+                    }.onFailure { err ->
+                        if (err !is CancellationException) {
+                            val msg = err.message ?: "保存 Bifröst 更新设置失败"
+                            serverUpdateTracker.onConfigSaveFailed(msg)
+                            emitToast(msg)
+                        }
+                    }
+                }
+            } finally {
+                onMain {
+                    if (serverUpdateConfigJob === myJob) {
+                        serverUpdateConfigJob = null
+                    }
+                }
+            }
+        }
+        serverUpdateConfigJob = launchedJob
+        launchedJob.start()
+    }
+
+    fun applyServerUpdate(
+        targetCommitSha: String? = null,
+        targetVersion: String? = null,
+    ) {
+        if (closed || manuallyDisconnected || serverUpdateApplyJob?.isActive == true || serverUpdateTracker.isUpdateInFlight) {
+            return
+        }
+        val epoch = serverUpdateResetEpoch.get()
+        onMain {
+            if (!closed && !manuallyDisconnected && serverUpdateResetEpoch.get() == epoch) {
+                serverUpdateTracker.onApplyStarted()
+            }
+        }
+        var launchedJob: Job? = null
+        launchedJob = ioScope.launch(start = CoroutineStart.LAZY) {
+            val myJob = launchedJob
+            try {
+                val res = serverUpdateApplyOverride?.invoke(targetCommitSha, targetVersion)
+                    ?: bridgeClient.applyServerUpdate(
+                        targetCommitSha = targetCommitSha,
+                        targetVersion = targetVersion,
+                    )
+                onMain {
+                    if (closed ||
+                        manuallyDisconnected ||
+                        serverUpdateResetEpoch.get() != epoch ||
+                        myJob?.isCancelled == true ||
+                        serverUpdateApplyJob !== myJob
+                    ) {
+                        return@onMain
+                    }
+                    res.onSuccess { applyResult ->
+                        val next = serverUpdateTracker.onApplyAccepted(applyResult)
+                        if (next.isAwaitingReconnectAfterRestart) {
+                            startServerUpdateReconnectTicker()
+                        }
+                    }.onFailure { err ->
+                        if (err !is CancellationException) {
+                            val msg = err.message ?: "启动 Bifröst 更新失败"
+                            val next = serverUpdateTracker.onApplyFailed(msg)
+                            if (!next.isAwaitingReconnectAfterRestart && next.transientError.isNotBlank()) {
+                                emitToast(next.transientError)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                onMain {
+                    if (serverUpdateApplyJob === myJob) {
+                        serverUpdateApplyJob = null
+                    }
+                }
+            }
+        }
+        serverUpdateApplyJob = launchedJob
+        launchedJob.start()
+    }
+
+    suspend fun fetchServerUpdateLog(
+        updateId: String? = null,
+        maxLines: Int = 200,
+    ): Result<BridgeServerUpdateLog> {
+        if (closed) return Result.failure(IllegalStateException("会话已关闭"))
+        return serverUpdateLogOverride?.invoke(updateId, maxLines)
+            ?: bridgeClient.fetchServerUpdateLog(updateId = updateId, maxLines = maxLines)
+    }
+
+    fun clearServerUpdateFeedback() = onMain {
+        serverUpdateTracker.clearTransientMessages()
     }
 
     private fun currentSetupStateOrDefault(): BridgeSessionState.NeedSetup {
@@ -22173,6 +22567,7 @@ class AppStore(
         scheduledMessagesByRoom = emptyMap()
         supportsBridgeHistorySyncProgress = false
         supportsBridgeDraftSync = false
+        resetServerUpdateState()
         _bridgeConnectedFlow.value = false
         backgroundTrimIoJob.getAndSet(null)?.cancel()
         aiImageOffloadPending.set(false)
@@ -22245,6 +22640,7 @@ class AppStore(
         const val MAX_CACHED_GROUP_MEMBER_ROOMS = 8
         const val MAX_DEFERRED_INCOMING_PER_ROOM = 200
         const val FALLBACK_RECONNECT_ATTEMPTS = 2
+        const val SERVER_UPDATE_RECONNECT_TICK_MS = 1_500L
         const val ENDPOINT_MONITOR_FOREGROUND_INTERVAL_MS = 45_000L
         const val ENDPOINT_MONITOR_BACKGROUND_INTERVAL_MS = 180_000L
         const val ENDPOINT_PROBE_MIN_INTERVAL_MS = 15_000L

@@ -1502,8 +1502,8 @@ private fun MainNavBarHost(
     val notifyUnreadSessions by remember(store) {
         derivedStateOf { store.notifyUnreadSessionCount() }
     }
-    val hasAvailableUpdate by remember {
-        derivedStateOf { androidUpdateController.hasAvailableUpdate }
+    val hasAvailableUpdate by remember(store) {
+        derivedStateOf { androidUpdateController.hasAvailableUpdate || store.hasServerUpdateAvailable }
     }
     val chatColors = LocalChatColors.current
     val onItemClick = remember(store, tabs) {

@@ -81,6 +81,7 @@ import im.yunluo7.hikaria.ui.components.SectionGroup
 import im.yunluo7.hikaria.ui.components.SettingIcon
 import im.yunluo7.hikaria.ui.components.TitleCollapse
 import im.yunluo7.hikaria.ui.components.UPDATE_ALERT_BADGE_COLOR
+import im.yunluo7.hikaria.ui.components.UpdateAlertBadge
 import im.yunluo7.hikaria.ui.components.ValueText
 import im.yunluo7.hikaria.ui.components.verticalScrollbar
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
@@ -413,7 +414,20 @@ fun SettingsScreen(
                             color = Color(0xFF0088CC),
                         )
                     },
-                    endActions = { ValueText(bridgeStatusBadge) },
+                    endActions = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (store.hasServerUpdateAvailable) {
+                                UpdateAlertBadge(
+                                    size = 15.dp,
+                                    contentDescription = "Bifröst 服务端有可用更新",
+                                )
+                            }
+                            ValueText(bridgeStatusBadge)
+                        }
+                    },
                     onClick = { onOpenDestination(SettingsDestination.Bridge) },
                 )
             }

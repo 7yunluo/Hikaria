@@ -57,6 +57,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -106,11 +107,19 @@ import im.yunluo7.hikaria.data.directAssetFormatLabel
 import im.yunluo7.hikaria.data.formatStorageSize
 import im.yunluo7.hikaria.data.formatUpdateEpochSeconds
 import im.yunluo7.hikaria.model.BridgeConfig
+import im.yunluo7.hikaria.model.BridgeDeploymentMode
+import im.yunluo7.hikaria.model.BridgeServerUpdateInfo
 import im.yunluo7.hikaria.model.BridgeSessionState
+import im.yunluo7.hikaria.model.BridgeUpdateChannel
+import im.yunluo7.hikaria.model.BridgeUpdatePhase
+import im.yunluo7.hikaria.model.BridgeUpdateSourceType
 import im.yunluo7.hikaria.model.ConnectionState
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.QqOnlineStatus
 import im.yunluo7.hikaria.model.VoiceCallPhase
+import im.yunluo7.hikaria.model.formatBridgeUpdateEpochMillis
+import im.yunluo7.hikaria.model.formatBridgeUpdateInterval
+import im.yunluo7.hikaria.model.formatBridgeVersionLabel
 import im.yunluo7.hikaria.platform.DesktopPaths
 import im.yunluo7.hikaria.platform.DesktopPlatform
 import im.yunluo7.hikaria.platform.DesktopVideoEngine
@@ -137,6 +146,7 @@ import im.yunluo7.hikaria.ui.components.DesktopCompactTextField
 import im.yunluo7.hikaria.ui.components.DesktopSearchField
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.QuoteIcon
+import im.yunluo7.hikaria.ui.components.SafeSelectionContainer
 import im.yunluo7.hikaria.ui.components.UPDATE_ALERT_BADGE_COLOR
 import im.yunluo7.hikaria.ui.components.UpdateAlertBadge
 import im.yunluo7.hikaria.ui.components.blurImageBitmapOnce
@@ -353,6 +363,9 @@ fun SettingsDialog(
                 val hasAvailableUpdate by remember {
                     derivedStateOf { desktopUpdateController.hasAvailableUpdate }
                 }
+                val hasServerUpdateAvailable by remember(store) {
+                    derivedStateOf { store.hasServerUpdateAvailable }
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -391,6 +404,9 @@ fun SettingsDialog(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (category == SettingsCategory.BRIDGE && hasServerUpdateAvailable) {
+                                UpdateAlertBadge(size = 16.dp, contentDescription = "Bifröst 服务端有可用更新")
+                            }
                             if (category == SettingsCategory.ABOUT && hasAvailableUpdate) {
                                 UpdateAlertBadge(size = 16.dp)
                             }
@@ -548,6 +564,16 @@ private fun BridgeSettingsTab(
             store.voiceCallController.refreshStatus()
         } else {
             confirmVoiceRelogin = false
+        }
+    }
+
+    LaunchedEffect(store.supportsServerUpdate) {
+        val serverUpdateState = store.serverUpdateState
+        if (store.supportsServerUpdate &&
+            !serverUpdateState.isUpdateInFlight &&
+            !serverUpdateState.isAwaitingReconnectAfterRestart
+        ) {
+            store.refreshServerUpdateInfo(isReconnect = false)
         }
     }
 
@@ -806,18 +832,32 @@ private fun BridgeSettingsTab(
     }
 
     SettingsSectionGroup("账号与登录状态") {
-        val statusLabel = when (val ss = store.sessionState) {
+        val sessionSnapshot = store.sessionState
+        val statusLabel = when (sessionSnapshot) {
             BridgeSessionState.Disconnected -> "未连接"
             BridgeSessionState.Connecting -> "正在连接 Bifröst…"
             is BridgeSessionState.Authenticating -> "正在 Ed25519 鉴权…"
-            is BridgeSessionState.NeedSetup -> "等待登录 QQ (${ss.errorMessage ?: "扫码/密码"})"
-            is BridgeSessionState.Connected -> "已在线：${ss.account.nick} (${ss.account.uin}) · 状态：${store.currentOnlineStatus.label}"
-            is BridgeSessionState.AuthFailed -> "鉴权失败：${ss.reason}"
-            is BridgeSessionState.Error -> "连接异常：${ss.reason}"
+            is BridgeSessionState.NeedSetup -> "等待登录 QQ (${sessionSnapshot.errorMessage ?: "扫码/密码"})"
+            is BridgeSessionState.Connected -> "已在线：${sessionSnapshot.account.nick} (${sessionSnapshot.account.uin}) · 状态：${store.currentOnlineStatus.label}"
+            is BridgeSessionState.AuthFailed -> "鉴权失败：${sessionSnapshot.reason}"
+            is BridgeSessionState.Error -> "连接异常：${sessionSnapshot.reason}"
         }
         Text(text = statusLabel, fontSize = 13.sp, color = liuli.onGlass)
 
-        if (store.sessionState is BridgeSessionState.Connected) {
+        if (sessionSnapshot is BridgeSessionState.Connected) {
+            val versionTag = formatBridgeVersionLabel(sessionSnapshot.bridgeVersion, sessionSnapshot.shortSha)
+            val metaLine = buildList {
+                if (versionTag.isNotEmpty()) add("Bifröst $versionTag")
+                if (sessionSnapshot.branch.isNotBlank()) add("分支 ${sessionSnapshot.branch}")
+                if (sessionSnapshot.protocolVersion.isNotBlank()) add("协议 ${sessionSnapshot.protocolVersion}")
+            }.joinToString(" · ")
+            if (metaLine.isNotEmpty()) {
+                Text(
+                    text = metaLine,
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                )
+            }
             SettingsGroupDivider()
             SettingsLabelRow("QQ 在线状态")
             Row(
@@ -866,6 +906,15 @@ private fun BridgeSettingsTab(
                 }
             }
         }
+    }
+
+    val serverUpdateState = store.serverUpdateState
+    val showServerUpdateSection = store.sessionState is BridgeSessionState.Connected ||
+        serverUpdateState.info != null ||
+        serverUpdateState.isUpdateInFlight ||
+        serverUpdateState.isAwaitingReconnectAfterRestart
+    if (showServerUpdateSection) {
+        BridgeServerUpdateSection(store = store)
     }
 
     if (store.supportsVoiceCall) {
@@ -994,6 +1043,1120 @@ private fun BridgeSettingsTab(
                     enabled = !store.isSyncingStickers,
                 ) {
                     store.syncLocalStickersWithBridge(manual = true)
+                }
+            }
+        }
+    }
+}
+
+private const val BIFROST_REPO_WEB_URL = "https://github.com/7yunluo/Hikaria-Bifrost"
+internal val SERVER_UPDATE_INTERVAL_MINUTES = listOf(10, 15, 30, 60, 360)
+private val SAFE_GITHUB_REPO_REGEX = Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+
+internal fun buildServerUpdateIntervalOptions(effectiveMinutes: Int): List<Int> {
+    return if (effectiveMinutes > 0 && effectiveMinutes !in SERVER_UPDATE_INTERVAL_MINUTES) {
+        (SERVER_UPDATE_INTERVAL_MINUTES + effectiveMinutes).sorted()
+    } else {
+        SERVER_UPDATE_INTERVAL_MINUTES
+    }
+}
+
+internal fun buildServerUpdateSafetyGuaranteeText(mode: BridgeDeploymentMode): String {
+    return if (mode == BridgeDeploymentMode.PREBUILT_BUNDLE) {
+        "• 下载预编译产物后先执行 SHA-256 完整性校验、安全解压与 --verify-only 干跑校验，未通过前绝不触动当前运行服务。\n" +
+            "• 切换前自动备份当前版本与关键数据，再重启并通过独立看门狗校验健康状态。\n" +
+            "• 若重启后健康校验失败，将自动回滚至原可用版本，重启期间连接会短暂断开并自动恢复。"
+    } else {
+        "• 先在隔离工作区拉取代码、构建产物并完成冒烟验证，未通过前绝不触动当前运行服务。\n" +
+            "• 切换前自动备份当前版本与关键数据，再重启并通过独立看门狗校验健康状态。\n" +
+            "• 若重启后健康校验失败，将自动回滚至原可用版本，重启期间连接会短暂断开并自动恢复。"
+    }
+}
+
+private fun resolveBifrostRepoUrl(repo: String): String {
+    val clean = repo.trim().trimStart('/')
+    return if (SAFE_GITHUB_REPO_REGEX.matches(clean)) {
+        "https://github.com/$clean"
+    } else {
+        BIFROST_REPO_WEB_URL
+    }
+}
+
+private fun serverUpdateChannelShortLabel(channel: BridgeUpdateChannel): String = when (channel) {
+    BridgeUpdateChannel.AUTO -> "自动"
+    BridgeUpdateChannel.RELEASE -> "正式发布"
+    BridgeUpdateChannel.BRANCH -> "开发分支"
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BridgeServerUpdateSection(
+    store: AppStore,
+) {
+    val liuli = LocalLiuliPalette.current
+    val updateState = store.serverUpdateState
+    val info = updateState.info
+    val connected = store.sessionState as? BridgeSessionState.Connected
+
+    var showConfirmDialog by remember { mutableStateOf(false) }
+    var showLogDialog by remember { mutableStateOf(false) }
+    var logDialogUpdateId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(info?.canApplyNow) {
+        if (info?.canApplyNow != true) {
+            showConfirmDialog = false
+        }
+    }
+
+    val sectionHint = when {
+        info != null -> info.current.displayLabel.ifBlank { info.deployment.effectiveModeLabel }
+        connected != null -> formatBridgeVersionLabel(connected.bridgeVersion, connected.shortSha)
+            .ifBlank { connected.protocolVersion }
+        else -> null
+    }
+
+    SettingsSectionGroup(
+        title = "服务端版本与更新",
+        hint = sectionHint,
+    ) {
+        if (!updateState.supported && info == null) {
+            val versionLabel = connected?.let {
+                formatBridgeVersionLabel(it.bridgeVersion, it.shortSha)
+            }.orEmpty()
+            val protocolLabel = connected?.protocolVersion.orEmpty()
+            val sysInfoLabel = connected?.account?.sysInfo.orEmpty()
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val infoLine = buildList {
+                    if (versionLabel.isNotEmpty()) add("当前版本：$versionLabel")
+                    if (protocolLabel.isNotEmpty()) add("协议 $protocolLabel")
+                }.joinToString(" · ")
+                if (infoLine.isNotEmpty()) {
+                    Text(
+                        text = infoLine,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.onGlass,
+                    )
+                }
+                if (sysInfoLabel.isNotBlank()) {
+                    Text(
+                        text = "运行环境：$sysInfoLabel",
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                }
+                Text(
+                    text = "当前连接的 Bifröst 服务端暂不支持远程一键更新，请手动升级至支持在线自更新的新版本。",
+                    fontSize = 12.sp,
+                    color = liuli.onGlassSecondary,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SettingsActionBtn("打开 GitHub") {
+                        DesktopPlatform.openUrlInBrowser(BIFROST_REPO_WEB_URL)
+                    }
+                    SettingsActionBtn("复制仓库地址") {
+                        DesktopPlatform.copyTextToClipboard(BIFROST_REPO_WEB_URL)
+                        store.emitLocalToast("已复制 Bifröst 仓库地址")
+                    }
+                }
+            }
+            return@SettingsSectionGroup
+        }
+
+        if (info == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (updateState.isLoadingInfo) {
+                    MediaLoadingSpinner(
+                        size = 16.dp,
+                        strokeWidth = 2.dp,
+                        showBackdrop = false,
+                        ringColor = liuli.brand,
+                    )
+                    Text(
+                        text = "正在获取 Bifröst 版本与部署信息…",
+                        fontSize = 12.sp,
+                        color = liuli.onGlassSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Text(
+                        text = updateState.transientError.ifBlank { "未能获取 Bifröst 更新信息" },
+                        fontSize = 12.sp,
+                        color = if (updateState.transientError.isNotBlank()) Color(0xFFDC2626) else liuli.onGlassSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    SettingsActionBtn("重试", primary = true) {
+                        store.refreshServerUpdateInfo(isReconnect = false)
+                    }
+                }
+            }
+            return@SettingsSectionGroup
+        }
+
+        val current = info.current
+        val deployment = info.deployment
+        val config = info.config
+        val check = info.check
+        val job = info.job
+        val repoUrl = resolveBifrostRepoUrl(deployment.repo)
+        val isBusy = updateState.isUpdateInFlight || updateState.isAwaitingReconnectAfterRestart
+
+        // 1) 当前版本与部署信息卡片
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(liuli.surfaceCardSubtle)
+                .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "Bifröst ${current.displayLabel.ifBlank { "未知版本" }}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = liuli.onGlass,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (current.branch.isNotBlank()) {
+                    DesktopEndpointPillTag(text = current.branch, color = liuli.brand)
+                }
+                when {
+                    updateState.isAwaitingReconnectAfterRestart -> DesktopEndpointPillTag(
+                        text = if (updateState.reconnectTimedOut) "重连超时" else "等待重启",
+                        color = Color(0xFFD97706),
+                    )
+                    updateState.isUpdateInFlight -> DesktopEndpointPillTag(
+                        text = "更新中",
+                        color = liuli.brand,
+                    )
+                    job.phase == BridgeUpdatePhase.ROLLED_BACK -> DesktopEndpointPillTag(
+                        text = "已自动回滚",
+                        color = Color(0xFFD97706),
+                    )
+                    job.phase == BridgeUpdatePhase.FAILED -> DesktopEndpointPillTag(
+                        text = "更新失败",
+                        color = Color(0xFFDC2626),
+                    )
+                    check.hasUpdate -> DesktopEndpointPillTag(
+                        text = "有新版本",
+                        color = UPDATE_ALERT_BADGE_COLOR,
+                    )
+                    check.error.isNotBlank() -> DesktopEndpointPillTag(
+                        text = "检查失败",
+                        color = Color(0xFFDC2626),
+                    )
+                    job.phase == BridgeUpdatePhase.SUCCEEDED -> DesktopEndpointPillTag(
+                        text = "已更新",
+                        color = Color(0xFF16A34A),
+                    )
+                    check.lastCheckedAt > 0L -> DesktopEndpointPillTag(
+                        text = "已是最新",
+                        color = Color(0xFF16A34A),
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                if (deployment.repo.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(liuli.brand.copy(alpha = 0.10f))
+                            .clickable { DesktopPlatform.openUrlInBrowser(repoUrl) }
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = deployment.repo,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = liuli.brand,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "部署方式：${deployment.effectiveModeLabel}",
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                )
+                Text(
+                    text = "进程管理：${deployment.supervisorDisplayLabel}",
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                )
+                val runtimeEnv = buildList {
+                    if (deployment.platform.isNotBlank()) add(deployment.platform)
+                    if (deployment.nodeVersion.isNotBlank()) add("Node ${deployment.nodeVersion}")
+                }.joinToString(" · ")
+                if (runtimeEnv.isNotEmpty()) {
+                    Text(
+                        text = "运行环境：$runtimeEnv",
+                        fontSize = 11.sp,
+                        color = liuli.onGlassSecondary,
+                    )
+                }
+            }
+        }
+
+        // 2) 进行中 / 等待重启与健康校验卡片
+        if (isBusy) {
+            val activeAccent = if (updateState.reconnectTimedOut) Color(0xFFD97706) else liuli.brand
+            val jobFraction = job.progressFraction
+            val displayFraction = when {
+                updateState.isAwaitingReconnectAfterRestart -> 0.90f
+                jobFraction != null -> jobFraction
+                else -> 0.20f
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(activeAccent.copy(alpha = 0.08f))
+                    .border(1.dp, activeAccent.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (!updateState.reconnectTimedOut) {
+                        MediaLoadingSpinner(
+                            size = 16.dp,
+                            strokeWidth = 2.dp,
+                            showBackdrop = false,
+                            ringColor = activeAccent,
+                        )
+                    }
+                    Text(
+                        text = updateState.effectivePhase.label,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = activeAccent,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!updateState.isAwaitingReconnectAfterRestart && job.progress in 1..100) {
+                        Text(
+                            text = "${job.progress}%",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = activeAccent,
+                        )
+                    }
+                }
+                Text(
+                    text = updateState.statusSummaryText,
+                    fontSize = 11.sp,
+                    color = liuli.onGlass,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(activeAccent.copy(alpha = 0.16f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(displayFraction.coerceIn(0.05f, 1f))
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(activeAccent),
+                    )
+                }
+                if (updateState.reconnectTimedOut) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsActionBtn("立即重连", primary = true) {
+                            store.connectBridge()
+                        }
+                        if (job.logAvailable && store.isBridgeConnected) {
+                            SettingsActionBtn("查看更新日志") {
+                                logDialogUpdateId = job.updateId.takeIf { it.isNotBlank() }
+                                showLogDialog = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3) 终态结果反馈横幅（成功 / 已自动回滚 / 失败）
+        if (!isBusy && job.isTerminal) {
+            val (bannerColor, bannerTitle, bannerDetail) = when (job.phase) {
+                BridgeUpdatePhase.SUCCEEDED -> Triple(
+                    Color(0xFF16A34A),
+                    "服务端更新成功",
+                    job.message.ifBlank {
+                        val ver = current.displayLabel.ifBlank { job.targetDisplayLabel }
+                        if (ver.isNotEmpty()) "当前已安全切换并运行 $ver" else "Bifröst 已完成更新并健康运行"
+                    },
+                )
+                BridgeUpdatePhase.ROLLED_BACK -> Triple(
+                    Color(0xFFD97706),
+                    "更新未通过健康检查，已自动回滚至原版本",
+                    buildString {
+                        val ver = current.displayLabel.ifBlank { job.previousDisplayLabel }
+                        if (ver.isNotEmpty()) append("当前仍稳定运行原版本 $ver。")
+                        else append("已恢复至更新前的可用版本。")
+                        if (job.error.isNotBlank()) {
+                            append("原因：").append(job.error)
+                        } else if (job.message.isNotBlank()) {
+                            append(job.message)
+                        }
+                    },
+                )
+                else -> Triple(
+                    Color(0xFFE53935),
+                    "更新失败（当前运行版本未受影响）",
+                    job.error.ifBlank { job.message.ifBlank { "更新在切换前已中止，当前运行的服务保持原状。" } },
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(bannerColor.copy(alpha = 0.10f))
+                    .border(1.dp, bannerColor.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = bannerTitle,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = bannerColor,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (job.logAvailable) {
+                        SettingsActionBtn("查看更新日志") {
+                            logDialogUpdateId = job.updateId.takeIf { it.isNotBlank() }
+                            showLogDialog = true
+                        }
+                    }
+                }
+                Text(
+                    text = bannerDetail,
+                    fontSize = 11.sp,
+                    color = liuli.onGlass,
+                )
+            }
+        }
+
+        // 4) 临时错误或操作提示
+        if (!isBusy && updateState.transientError.isNotBlank()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFFE53935).copy(alpha = 0.10f))
+                    .border(1.dp, Color(0xFFE53935).copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = updateState.transientError,
+                    fontSize = 11.sp,
+                    color = Color(0xFFDC2626),
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "关闭",
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { store.clearServerUpdateFeedback() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        } else if (updateState.lastActionNotice.isNotBlank() && !job.isTerminal) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(liuli.brand.copy(alpha = 0.08f))
+                    .border(1.dp, liuli.brand.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = updateState.lastActionNotice,
+                    fontSize = 11.sp,
+                    color = liuli.onGlass,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "关闭",
+                    fontSize = 11.sp,
+                    color = liuli.onGlassSecondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { store.clearServerUpdateFeedback() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+            }
+        }
+
+        // 5) 立即检查更新操作行
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            SettingsRowIcon(MiuixIcons.Refresh)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "检查 Bifröst 更新",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = liuli.onGlass,
+                )
+                val lastCheckedLabel = formatBridgeUpdateEpochMillis(check.lastCheckedAt)
+                val subline = when {
+                    updateState.isCheckingEffective -> "正在从 GitHub 获取最新版本信息…"
+                    check.error.isNotBlank() -> "上次检查失败：${check.error}"
+                    lastCheckedLabel.isNotEmpty() -> "上次检查：$lastCheckedLabel"
+                    else -> "点击查询 GitHub 最新版本与提交记录"
+                }
+                Text(
+                    text = subline,
+                    fontSize = 11.sp,
+                    color = if (check.error.isNotBlank()) Color(0xFFDC2626) else liuli.onGlassSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (updateState.isCheckingEffective) {
+                MediaLoadingSpinner(
+                    size = 16.dp,
+                    strokeWidth = 2.dp,
+                    showBackdrop = false,
+                    ringColor = liuli.brand,
+                )
+            }
+            SettingsActionBtn(
+                text = if (updateState.isCheckingEffective) "检查中…" else "立即检查更新",
+                primary = !check.hasUpdate && !isBusy,
+                enabled = !updateState.isCheckingEffective && !isBusy && store.isBridgeConnected,
+            ) {
+                store.checkServerUpdate(force = true)
+            }
+        }
+
+        // 6) 发现新版本详情与一键安全更新入口
+        if (check.hasUpdate) {
+            val aheadBy = check.aheadBy
+            val publishedLabel = formatBridgeUpdateEpochMillis(check.publishedAtMs)
+                .ifBlank { check.publishedAt.trim() }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(liuli.surfaceCardSubtle)
+                    .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "目标版本：${check.targetDisplayLabel.ifBlank { "最新版本" }}",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = liuli.onGlass,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (publishedLabel.isNotEmpty()) {
+                        Text(
+                            text = publishedLabel,
+                            fontSize = 11.sp,
+                            color = liuli.onGlassSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (check.sourceType != BridgeUpdateSourceType.NONE || (aheadBy != null && aheadBy > 0)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (check.sourceType != BridgeUpdateSourceType.NONE) {
+                            DesktopEndpointPillTag(text = check.sourceType.label, color = liuli.brand)
+                        }
+                        if (aheadBy != null && aheadBy > 0) {
+                            DesktopEndpointPillTag(text = "领先 $aheadBy 个提交", color = Color(0xFF16A34A))
+                        }
+                    }
+                }
+
+                if (check.migrationWarning.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(Color(0xFFD97706).copy(alpha = 0.12f))
+                            .border(1.dp, Color(0xFFD97706).copy(alpha = 0.34f), RoundedCornerShape(9.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "迁移与兼容性提醒",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFD97706),
+                        )
+                        Text(
+                            text = check.migrationWarning,
+                            fontSize = 11.sp,
+                            color = liuli.onGlass,
+                        )
+                    }
+                }
+
+                if (check.releaseNotes.isNotBlank()) {
+                    Text(
+                        text = check.releaseNotes.trim(),
+                        fontSize = 11.sp,
+                        color = liuli.onGlass,
+                        maxLines = 6,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                if (check.commits.isNotEmpty()) {
+                    Text(
+                        text = "近期提交记录",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.onGlassSecondary,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        check.commits.take(6).forEach { commit ->
+                            val line = buildString {
+                                append("• ")
+                                if (commit.effectiveShortSha.isNotEmpty()) {
+                                    append(commit.effectiveShortSha).append(' ')
+                                }
+                                append(commit.titleLine)
+                                if (commit.author.isNotBlank()) {
+                                    append("  (").append(commit.author).append(')')
+                                }
+                            }
+                            Text(
+                                text = line,
+                                fontSize = 11.sp,
+                                color = liuli.onGlass,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (info.canApplyNow) {
+                        SettingsActionBtn(
+                            text = "一键安全更新",
+                            primary = true,
+                            enabled = store.isBridgeConnected && !isBusy,
+                        ) {
+                            showConfirmDialog = true
+                        }
+                    }
+                    if (check.releaseUrl.isNotBlank()) {
+                        SettingsActionBtn("查看 GitHub") {
+                            DesktopPlatform.openUrlInBrowser(check.releaseUrl)
+                        }
+                    }
+                    if (job.logAvailable && !job.isTerminal && store.isBridgeConnected) {
+                        SettingsActionBtn("查看日志") {
+                            logDialogUpdateId = job.updateId.takeIf { it.isNotBlank() }
+                            showLogDialog = true
+                        }
+                    }
+                }
+            }
+        }
+
+        // 7) 不可在线自更新提示与手动命令
+        if (!deployment.canSelfUpdate || !config.allowRemoteApply) {
+            val reason = info.effectiveCantUpdateReason
+            val hint = deployment.manualUpdateHint.trim()
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFFD97706).copy(alpha = 0.08f))
+                    .border(1.dp, Color(0xFFD97706).copy(alpha = 0.26f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = reason.ifBlank { "当前部署方式暂不支持一键在线自更新" },
+                    fontSize = 11.sp,
+                    color = liuli.onGlass,
+                )
+                if (hint.isNotEmpty()) {
+                    SafeSelectionContainer {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(liuli.surfaceCard)
+                                .border(1.dp, liuli.hairline, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        ) {
+                            Text(
+                                text = hint,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = liuli.onGlass,
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SettingsActionBtn("复制更新命令") {
+                            DesktopPlatform.copyTextToClipboard(hint)
+                            store.emitLocalToast("已复制更新命令")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 8) 自动检测与更新渠道配置（服务端持久化）
+        SettingsGroupDivider()
+        val canEditConfig = store.isBridgeConnected && !updateState.isSavingConfig && !isBusy
+        SettingsSwitchRow(
+            title = "自动检测服务端更新",
+            summary = if (updateState.isSavingConfig) {
+                "正在保存服务端更新设置…"
+            } else {
+                "由 Bifröst 服务端后台定时检查 GitHub 新版本并同步推送通知"
+            },
+            icon = MiuixIcons.Refresh,
+            checked = config.autoCheckEnabled,
+            onCheckedChange = { enabled ->
+                if (canEditConfig) {
+                    store.saveServerUpdateConfig(autoCheckEnabled = enabled)
+                }
+            },
+        )
+        if (config.autoCheckEnabled) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "检查间隔",
+                    fontSize = 12.sp,
+                    color = liuli.onGlassSecondary,
+                )
+                val effectiveMinutes = config.effectiveIntervalMinutes
+                val intervalOptions = remember(effectiveMinutes) {
+                    buildServerUpdateIntervalOptions(effectiveMinutes)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    intervalOptions.forEach { minutes ->
+                        ChoiceChip(
+                            label = formatBridgeUpdateInterval(minutes),
+                            selected = effectiveMinutes == minutes,
+                            onClick = {
+                                if (canEditConfig && effectiveMinutes != minutes) {
+                                    store.saveServerUpdateConfig(checkIntervalMinutes = minutes)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "更新渠道",
+                fontSize = 12.sp,
+                color = liuli.onGlassSecondary,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                BridgeUpdateChannel.entries.forEach { channel ->
+                    ChoiceChip(
+                        label = serverUpdateChannelShortLabel(channel),
+                        selected = config.channel == channel,
+                        onClick = {
+                            if (canEditConfig && config.channel != channel) {
+                                store.saveServerUpdateConfig(channel = channel)
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showConfirmDialog && info != null) {
+        BridgeServerUpdateConfirmDialog(
+            info = info,
+            onConfirm = {
+                showConfirmDialog = false
+                val targetSha = info.check.latestCommitSha.takeIf { it.isNotBlank() }
+                val targetVer = info.check.latestVersion.takeIf { it.isNotBlank() }
+                store.applyServerUpdate(targetCommitSha = targetSha, targetVersion = targetVer)
+            },
+            onDismiss = { showConfirmDialog = false },
+        )
+    }
+
+    if (showLogDialog) {
+        BridgeServerUpdateLogDialog(
+            store = store,
+            updateId = logDialogUpdateId,
+            onDismiss = { showLogDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun BridgeServerUpdateConfirmDialog(
+    info: BridgeServerUpdateInfo,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    val current = info.current
+    val deployment = info.deployment
+    val check = info.check
+    val aheadBy = check.aheadBy
+    val scrollState = rememberScrollState()
+
+    DesktopModalDialog(
+        title = "确认更新 Bifröst 服务端",
+        subtitle = "当前 ${current.displayLabel.ifBlank { "未知" }} → 目标 ${check.targetDisplayLabel.ifBlank { "最新" }}",
+        onDismiss = onDismiss,
+        width = 560.dp,
+        maxHeight = 620.dp,
+        footer = {
+            SettingsActionBtn("取消") { onDismiss() }
+            SettingsActionBtn("确认并开始安全更新", primary = true) { onConfirm() }
+        },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 120.dp, max = 420.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(liuli.surfaceCardSubtle)
+                        .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "部署方式：${deployment.effectiveModeLabel}（${deployment.supervisorDisplayLabel}）",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = liuli.onGlass,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (check.sourceType != BridgeUpdateSourceType.NONE) {
+                            DesktopEndpointPillTag(
+                                text = check.sourceType.label,
+                                color = liuli.brand,
+                            )
+                        }
+                    }
+                    val versionSummary = buildString {
+                        append(current.displayLabel.ifBlank { "当前版本" })
+                        append("  →  ")
+                        append(check.targetDisplayLabel.ifBlank { "最新版本" })
+                        if (aheadBy != null && aheadBy > 0) {
+                            append("（领先 $aheadBy 个提交）")
+                        }
+                    }
+                    Text(
+                        text = versionSummary,
+                        fontSize = 12.sp,
+                        color = liuli.brand,
+                    )
+                }
+
+                if (check.migrationWarning.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFD97706).copy(alpha = 0.12f))
+                            .border(1.dp, Color(0xFFD97706).copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Text(
+                            text = "迁移与兼容性提醒",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFD97706),
+                        )
+                        Text(
+                            text = check.migrationWarning,
+                            fontSize = 12.sp,
+                            color = liuli.onGlass,
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color(0xFF16A34A).copy(alpha = 0.08f))
+                        .border(1.dp, Color(0xFF16A34A).copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "安全更新与自动回滚保障",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF16A34A),
+                    )
+                    Text(
+                        text = buildServerUpdateSafetyGuaranteeText(deployment.mode),
+                        fontSize = 11.sp,
+                        color = liuli.onGlass,
+                    )
+                }
+
+                if (check.releaseNotes.isNotBlank()) {
+                    Text(
+                        text = "更新说明",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.onGlassSecondary,
+                    )
+                    Text(
+                        text = check.releaseNotes.trim(),
+                        fontSize = 12.sp,
+                        color = liuli.onGlass,
+                    )
+                }
+
+                if (check.commits.isNotEmpty()) {
+                    Text(
+                        text = "包含提交（最近 ${minOf(check.commits.size, 8)} 条）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = liuli.onGlassSecondary,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        check.commits.take(8).forEach { commit ->
+                            val line = buildString {
+                                append("• ")
+                                if (commit.effectiveShortSha.isNotEmpty()) {
+                                    append(commit.effectiveShortSha).append(' ')
+                                }
+                                append(commit.titleLine)
+                                if (commit.author.isNotBlank()) {
+                                    append("  (").append(commit.author).append(')')
+                                }
+                            }
+                            Text(
+                                text = line,
+                                fontSize = 11.sp,
+                                color = liuli.onGlass,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+            DesktopVerticalScrollbarOverlay(scrollState = scrollState, compact = true)
+        }
+    }
+}
+
+@Composable
+private fun BridgeServerUpdateLogDialog(
+    store: AppStore,
+    updateId: String?,
+    onDismiss: () -> Unit,
+) {
+    val liuli = LocalLiuliPalette.current
+    var reloadSeq by remember { mutableIntStateOf(0) }
+    var isLoading by remember { mutableStateOf(true) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var logContent by remember { mutableStateOf("") }
+    var resolvedUpdateId by remember { mutableStateOf(updateId.orEmpty()) }
+    val scrollState = rememberScrollState()
+
+    LaunchedEffect(updateId, reloadSeq) {
+        isLoading = true
+        errorText = null
+        val res = store.fetchServerUpdateLog(updateId = updateId, maxLines = 200)
+        res.onSuccess { data ->
+            resolvedUpdateId = data.updateId.ifBlank { updateId.orEmpty() }
+            logContent = data.log
+            isLoading = false
+        }.onFailure { err ->
+            errorText = err.message ?: "获取更新日志失败"
+            isLoading = false
+        }
+    }
+
+    DesktopModalDialog(
+        title = "Bifröst 更新日志",
+        subtitle = resolvedUpdateId.takeIf { it.isNotBlank() }?.let { "任务 ID：$it" },
+        onDismiss = onDismiss,
+        width = 680.dp,
+        maxHeight = 600.dp,
+        footer = {
+            if (logContent.isNotBlank()) {
+                SettingsActionBtn("复制日志") {
+                    DesktopPlatform.copyTextToClipboard(logContent)
+                    store.emitLocalToast("已复制更新日志")
+                }
+            }
+            SettingsActionBtn("刷新", enabled = !isLoading) {
+                reloadSeq += 1
+            }
+            SettingsActionBtn("关闭", primary = true) { onDismiss() }
+        },
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 200.dp, max = 440.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(liuli.surfaceCardSubtle)
+                .border(1.dp, liuli.hairline, RoundedCornerShape(12.dp))
+                .padding(12.dp),
+        ) {
+            when {
+                isLoading -> {
+                    Row(
+                        modifier = Modifier.align(Alignment.Center),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        MediaLoadingSpinner(
+                            size = 18.dp,
+                            strokeWidth = 2.dp,
+                            showBackdrop = false,
+                            ringColor = liuli.brand,
+                        )
+                        Text(
+                            text = "正在加载更新日志…",
+                            fontSize = 12.sp,
+                            color = liuli.onGlassSecondary,
+                        )
+                    }
+                }
+                !errorText.isNullOrBlank() -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = errorText.orEmpty(),
+                            fontSize = 12.sp,
+                            color = Color(0xFFDC2626),
+                        )
+                        SettingsActionBtn("重试") { reloadSeq += 1 }
+                    }
+                }
+                logContent.isBlank() -> {
+                    Text(
+                        text = "暂无更新日志内容",
+                        fontSize = 12.sp,
+                        color = liuli.onGlassSecondary,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
+                else -> {
+                    SafeSelectionContainer {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(scrollState)
+                                .padding(end = 10.dp),
+                        ) {
+                            Text(
+                                text = logContent,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = liuli.onGlass,
+                            )
+                        }
+                    }
+                    DesktopVerticalScrollbarOverlay(scrollState = scrollState, compact = true)
                 }
             }
         }

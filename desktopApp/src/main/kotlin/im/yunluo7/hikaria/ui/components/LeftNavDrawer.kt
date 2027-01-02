@@ -99,7 +99,9 @@ fun LeftNavPinnedIsland(
     onOpenAddAccount: () -> Unit = {},
     onOpenManageAccounts: () -> Unit = {},
     onFilterSelected: () -> Unit = {},
-    hasAvailableUpdateProvider: () -> Boolean = { desktopUpdateController.hasAvailableUpdate },
+    hasAvailableUpdateProvider: () -> Boolean = {
+        desktopUpdateController.hasAvailableUpdate || store.hasServerUpdateAvailable
+    },
     modifier: Modifier = Modifier,
 ) {
     GlassPanel(
@@ -140,7 +142,9 @@ fun BoxScope.LeftNavAutoHideOverlay(
     onOpenAddAccount: () -> Unit = {},
     onOpenManageAccounts: () -> Unit = {},
     onFilterSelected: () -> Unit = {},
-    hasAvailableUpdateProvider: () -> Boolean = { desktopUpdateController.hasAvailableUpdate },
+    hasAvailableUpdateProvider: () -> Boolean = {
+        desktopUpdateController.hasAvailableUpdate || store.hasServerUpdateAvailable
+    },
 ) {
     if (mode != LeftNavMode.AUTO_HIDE) return
 
@@ -287,7 +291,9 @@ private fun LeftNavColumnContent(
     onOpenAddAccount: () -> Unit,
     onOpenManageAccounts: () -> Unit,
     onFilterSelected: () -> Unit = {},
-    hasAvailableUpdateProvider: () -> Boolean = { desktopUpdateController.hasAvailableUpdate },
+    hasAvailableUpdateProvider: () -> Boolean = {
+        desktopUpdateController.hasAvailableUpdate || store.hasServerUpdateAvailable
+    },
 ) {
     val liuli = LocalLiuliPalette.current
     val chatColors = LocalChatColors.current

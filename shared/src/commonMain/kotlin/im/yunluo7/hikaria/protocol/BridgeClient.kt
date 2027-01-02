@@ -40,6 +40,7 @@ import im.yunluo7.hikaria.ai.AiSummaryTaskPhase
 import im.yunluo7.hikaria.ai.AiMultiSearchBatchResult
 import im.yunluo7.hikaria.ai.AiSearchClusterCandidate
 import im.yunluo7.hikaria.data.BridgeHealthClient
+import im.yunluo7.hikaria.data.BridgeUpdateCodec
 import im.yunluo7.hikaria.data.ChatDraft
 import im.yunluo7.hikaria.data.ChatDraftCodec
 import im.yunluo7.hikaria.data.DownloadedStickerPayload
@@ -68,6 +69,10 @@ import im.yunluo7.hikaria.model.VoiceStateEvent
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeLoginForm
 import im.yunluo7.hikaria.model.BridgeNotifyEvent
+import im.yunluo7.hikaria.model.BridgeServerUpdateApplyResult
+import im.yunluo7.hikaria.model.BridgeServerUpdateInfo
+import im.yunluo7.hikaria.model.BridgeServerUpdateLog
+import im.yunluo7.hikaria.model.BridgeUpdateChannel
 import im.yunluo7.hikaria.model.ChatGroup
 import im.yunluo7.hikaria.model.ContactItem
 import im.yunluo7.hikaria.model.ForwardCardInfo
@@ -254,6 +259,8 @@ interface BridgeCallbacks {
     fun onVoiceGroupStatusesUpdated(statuses: List<VoiceGroupCallStatus>) = Unit
     fun onVoiceGroupCallStatusUpdated(status: VoiceGroupCallStatus) = Unit
     fun onVoiceParticipantsUpdated(event: VoiceParticipantsEvent) = Unit
+    fun onServerUpdateCapabilityChanged(supported: Boolean) = Unit
+    fun onServerUpdateStatus(info: BridgeServerUpdateInfo) = Unit
     fun onAuthFailed(reason: String)
     fun onConnectionError(reason: String)
     fun onDisconnected()
@@ -377,6 +384,18 @@ class BridgeClient(
     private var bridgeVersion: String = ""
 
     @Volatile
+    private var bridgeCommitSha: String = ""
+
+    @Volatile
+    private var bridgeShortSha: String = ""
+
+    @Volatile
+    private var bridgeBranch: String = ""
+
+    @Volatile
+    private var bridgeDeploymentMode: String = ""
+
+    @Volatile
     var messageSanitizer: ((Message) -> Message)? = null
 
     private fun sanitizeIncoming(message: Message): Message =
@@ -452,6 +471,9 @@ class BridgeClient(
     private var supportsHikariaPrivateProtocol: Boolean = false
 
     @Volatile
+    private var serverUpdate: Boolean = false
+
+    @Volatile
     private var authenticated: Boolean = false
 
     private val connectionEpoch = AtomicLong(0L)
@@ -465,6 +487,11 @@ class BridgeClient(
 
     val currentBaseUrl: String get() = baseUrl
     val currentSelfUin: Long get() = selfUin
+    val currentBridgeVersion: String get() = bridgeVersion
+    val currentBridgeCommitSha: String get() = bridgeCommitSha
+    val currentBridgeShortSha: String get() = bridgeShortSha
+    val currentBridgeBranch: String get() = bridgeBranch
+    val currentBridgeDeploymentMode: String get() = bridgeDeploymentMode
     val isConnected: Boolean get() = socket?.let(::isSocketConnected) == true
     val isAuthenticated: Boolean get() = authenticated && isConnected
     val currentConnectionEpoch: Long get() = connectionEpoch.get()
@@ -481,6 +508,7 @@ class BridgeClient(
     val supportsMessageReactionUsersCapability: Boolean get() = supportsMessageReactionUsers && isConnected
     val supportsSendMessageDedupCapability: Boolean get() = supportsSendMessageDedup && isConnected
     val supportsHikariaPrivateProtocolCapability: Boolean get() = supportsHikariaPrivateProtocol && isConnected
+    val supportsServerUpdate: Boolean get() = serverUpdate && isConnected
 
     internal fun setSocketAuthStateForTest(targetSocket: Socket?, isAuthed: Boolean) {
         socket = targetSocket
@@ -496,6 +524,10 @@ class BridgeClient(
 
     internal fun setHikariaPrivateProtocolForTest(supported: Boolean) {
         supportsHikariaPrivateProtocol = supported
+    }
+
+    internal fun setServerUpdateCapabilityForTest(supported: Boolean) {
+        serverUpdate = supported
     }
 
     /**
@@ -696,6 +728,11 @@ class BridgeClient(
         supportsMessageReactionUsers = false
         supportsSendMessageDedup = false
         supportsHikariaPrivateProtocol = false
+        serverUpdate = false
+        bridgeCommitSha = ""
+        bridgeShortSha = ""
+        bridgeBranch = ""
+        bridgeDeploymentMode = ""
         if (current != null && listener != null) {
             current.io()?.off(Manager.EVENT_RECONNECT_ATTEMPT, listener)
         }
@@ -740,8 +777,16 @@ class BridgeClient(
             val nextProtocolVersion = verObj?.optString("protocolVersion", BridgeConfig.PROTOCOL_VERSION)
                 .orEmpty()
                 .ifBlank { BridgeConfig.PROTOCOL_VERSION }
+            val nextCommitSha = verObj?.optCleanHeaderString("commitSha").orEmpty()
+            val nextShortSha = verObj?.optCleanHeaderString("shortSha").orEmpty().ifEmpty { nextCommitSha.take(7) }
+            val nextBranch = verObj?.optCleanHeaderString("branch").orEmpty()
+            val nextDeploymentMode = verObj?.optCleanHeaderString("deploymentMode").orEmpty()
             bridgeVersion = nextBridgeVersion
             protocolVersion = nextProtocolVersion
+            bridgeCommitSha = nextCommitSha
+            bridgeShortSha = nextShortSha
+            bridgeBranch = nextBranch
+            bridgeDeploymentMode = nextDeploymentMode
             dispatchInbound(s, gen) {
                 callbacks.onAuthenticating(nextProtocolVersion)
                 runCatching {
@@ -783,6 +828,7 @@ class BridgeClient(
             val nextSendMessageDedup = cap?.optBoolean("sendMessageDedup", false) == true
             val nextHikariaPrivateProtocol = cap?.optBoolean("hikariaPrivateProtocol", false) == true
             val nextVoiceCall = cap?.optBoolean("voiceCall", false) == true
+            val nextServerUpdate = cap?.optBoolean("serverUpdate", false) == true
             val disableIdLogin = if (cap?.has("disabledFeatures") == true) {
                 val features = cap.optJSONArray("disabledFeatures")
                 var disabled = false
@@ -817,6 +863,7 @@ class BridgeClient(
             supportsSendMessageDedup = nextSendMessageDedup
             supportsHikariaPrivateProtocol = nextHikariaPrivateProtocol
             voiceCall = nextVoiceCall
+            serverUpdate = nextServerUpdate
             dispatchInbound(s, gen) {
                 callbacks.onAuthSucceeded(disableIdLogin)
                 callbacks.onSendMessageDedupCapabilityChanged(nextSendMessageDedup)
@@ -830,6 +877,7 @@ class BridgeClient(
                 callbacks.onNotificationCapabilitiesChanged(nextNotifyMode, nextNotificationSync)
                 callbacks.onHistorySyncCapabilityChanged(nextHistorySyncProgress)
                 callbacks.onVoiceCallCapabilityChanged(nextVoiceCall)
+                callbacks.onServerUpdateCapabilityChanged(nextServerUpdate)
             }
         }
 
@@ -1329,6 +1377,16 @@ class BridgeClient(
             dispatchInbound(s, gen) {
                 VoiceCallJsonCodec.parseParticipantsEvent(obj)?.let { evt ->
                     callbacks.onVoiceParticipantsUpdated(evt)
+                }
+            }
+        }
+
+        s.on("serverUpdate:status") { args ->
+            if (socket !== s || sessionGeneration.get() != gen) return@on
+            val obj = args.firstOrNull() as? JSONObject ?: return@on
+            dispatchInbound(s, gen) {
+                BridgeUpdateCodec.parseUpdateInfo(obj)?.let { info ->
+                    callbacks.onServerUpdateStatus(info)
                 }
             }
         }
@@ -5870,6 +5928,124 @@ class BridgeClient(
                 Result.failure(IllegalStateException(obj.optString("error", "group_leave_failed")))
             }
         }
+    }
+
+    private suspend fun emitServerUpdateAck(
+        event: String,
+        payload: JSONObject,
+        timeoutMs: Long,
+        timeoutMessage: String,
+    ): Result<JSONObject> {
+        val s = socket?.takeIf { authenticated && isSocketConnected(it) }
+            ?: return Result.failure(IllegalStateException("Bifröst 未连接"))
+        if (!serverUpdate) {
+            return Result.failure(IllegalStateException("当前 Bifröst 服务端暂不支持远程更新"))
+        }
+        val response = withTimeoutOrNull(timeoutMs.coerceAtLeast(1_000L)) {
+            suspendCancellableCoroutine<JSONObject?> { cont ->
+                val ack = createCancellableAck(cont) { ackArgs ->
+                    if (cont.isActive) cont.resume(ackArgs.firstOrNull() as? JSONObject)
+                }
+                val accepted = emitVolatileIfAuthenticated(
+                    event = event,
+                    payload,
+                    ack,
+                    expectedSocket = s,
+                    onRejected = {
+                        if (cont.isActive) cont.resume(null)
+                    },
+                )
+                if (!accepted && cont.isActive) {
+                    cont.resume(null)
+                }
+            }
+        }
+        if (response == null) {
+            val stillConnected = socket === s && authenticated && isSocketConnected(s)
+            val errMsg = if (stillConnected) timeoutMessage else "与 Bifröst 的连接已断开"
+            return Result.failure(IllegalStateException(errMsg))
+        }
+        return Result.success(response)
+    }
+
+    suspend fun fetchServerUpdateInfo(): Result<BridgeServerUpdateInfo> {
+        val obj = emitServerUpdateAck(
+            event = "serverUpdate:getInfo",
+            payload = JSONObject(),
+            timeoutMs = 15_000L,
+            timeoutMessage = "获取 Bifröst 更新信息超时",
+        ).getOrElse { return Result.failure(it) }
+        return BridgeUpdateCodec.parseInfoEnvelope(obj)
+    }
+
+    suspend fun checkServerUpdate(force: Boolean = true): Result<BridgeServerUpdateInfo> {
+        val obj = emitServerUpdateAck(
+            event = "serverUpdate:check",
+            payload = BridgeUpdateCodec.buildCheckPayload(force = force),
+            timeoutMs = 25_000L,
+            timeoutMessage = "检查 Bifröst 更新超时",
+        ).getOrElse { return Result.failure(it) }
+        return BridgeUpdateCodec.parseInfoEnvelope(obj, defaultError = "检查 Bifröst 更新失败")
+    }
+
+    suspend fun saveServerUpdateConfig(
+        autoCheckEnabled: Boolean? = null,
+        checkIntervalHours: Int? = null,
+        checkIntervalMinutes: Int? = null,
+        channel: BridgeUpdateChannel? = null,
+    ): Result<BridgeServerUpdateInfo> {
+        val obj = emitServerUpdateAck(
+            event = "serverUpdate:updateConfig",
+            payload = BridgeUpdateCodec.buildUpdateConfigPayload(
+                autoCheckEnabled = autoCheckEnabled,
+                checkIntervalHours = checkIntervalHours,
+                checkIntervalMinutes = checkIntervalMinutes,
+                channel = channel,
+            ),
+            timeoutMs = 15_000L,
+            timeoutMessage = "保存 Bifröst 更新设置超时",
+        ).getOrElse { return Result.failure(it) }
+        return BridgeUpdateCodec.parseInfoEnvelope(obj, defaultError = "保存 Bifröst 更新设置失败")
+    }
+
+    suspend fun applyServerUpdate(
+        targetCommitSha: String? = null,
+        targetVersion: String? = null,
+    ): Result<BridgeServerUpdateApplyResult> {
+        val obj = emitServerUpdateAck(
+            event = "serverUpdate:apply",
+            payload = BridgeUpdateCodec.buildApplyPayload(
+                targetCommitSha = targetCommitSha,
+                targetVersion = targetVersion,
+            ),
+            timeoutMs = 30_000L,
+            timeoutMessage = "启动 Bifröst 更新超时",
+        ).getOrElse { return Result.failure(it) }
+        return BridgeUpdateCodec.parseApplyEnvelope(obj)
+    }
+
+    suspend fun fetchServerUpdateLog(
+        updateId: String? = null,
+        maxLines: Int = 200,
+    ): Result<BridgeServerUpdateLog> {
+        val obj = emitServerUpdateAck(
+            event = "serverUpdate:getLog",
+            payload = BridgeUpdateCodec.buildGetLogPayload(
+                updateId = updateId,
+                maxLines = maxLines,
+            ),
+            timeoutMs = 15_000L,
+            timeoutMessage = "获取 Bifröst 更新日志超时",
+        ).getOrElse { return Result.failure(it) }
+        return BridgeUpdateCodec.parseLogEnvelope(obj)
+    }
+
+    private fun JSONObject.optCleanHeaderString(key: String): String {
+        if (!has(key) || isNull(key)) return ""
+        val raw = opt(key) ?: return ""
+        if (raw == JSONObject.NULL) return ""
+        val str = raw.toString().trim()
+        return if (str.equals("null", ignoreCase = true)) "" else str
     }
 
     companion object {

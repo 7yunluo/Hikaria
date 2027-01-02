@@ -1059,6 +1059,10 @@ sealed interface BridgeSessionState {
         val protocolVersion: String = BridgeConfig.PROTOCOL_VERSION,
         val searchCursor: Boolean = false,
         val historyCursor: Boolean = false,
+        val commitSha: String = "",
+        val shortSha: String = "",
+        val branch: String = "",
+        val deploymentMode: String = "",
     ) : BridgeSessionState
 
     @Immutable
