@@ -41,7 +41,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -55,8 +57,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asSkiaBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.skiaCanvas
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -65,6 +70,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -87,6 +94,9 @@ import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.Rect as SkiaRect
+import org.jetbrains.skia.SamplingMode
 import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -328,14 +338,15 @@ fun VideoViewerDialog(
     }
 
     val viewerFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        runCatching { viewerFocusRequester.requestFocus() }
-    }
 
     Dialog(
         onDismissRequest = { dismissWithAnimation() },
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            runCatching { viewerFocusRequester.requestFocus() }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -751,30 +762,56 @@ private fun DesktopSeekBar(
     fraction: Float,
     enabled: Boolean,
     onSeekFraction: (Float) -> Unit,
+    onDragStart: ((Float) -> Unit)? = null,
+    onDragEnd: ((Float) -> Unit)? = null,
+    onDragCancel: (() -> Unit)? = null,
     trackHeightDp: Float = 4f,
     thumbRadiusDp: Float = 6f,
     modifier: Modifier = Modifier,
 ) {
-    var widthPx by remember { mutableIntStateOf(1) }
+    val widthPxState = remember { mutableIntStateOf(1) }
+    val currentOnSeekFraction by rememberUpdatedState(onSeekFraction)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val currentOnDragCancel by rememberUpdatedState(onDragCancel)
     val clamped = fraction.coerceIn(0f, 1f)
     Box(
         modifier = modifier
             .height(22.dp)
-            .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
-            .pointerInput(enabled, widthPx) {
+            .onSizeChanged { widthPxState.intValue = it.width.coerceAtLeast(1) }
+            .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
-                    val f = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                    onSeekFraction(f)
+                    val w = widthPxState.intValue.coerceAtLeast(1).toFloat()
+                    val f = (offset.x / w).coerceIn(0f, 1f)
+                    currentOnSeekFraction(f)
                 }
             }
-            .pointerInput(enabled, widthPx) {
+            .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    val f = (change.position.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                    onSeekFraction(f)
-                }
+                var lastDragFraction = clamped
+                detectHorizontalDragGestures(
+                    onDragStart = { startOffset ->
+                        val w = widthPxState.intValue.coerceAtLeast(1).toFloat()
+                        val f = (startOffset.x / w).coerceIn(0f, 1f)
+                        lastDragFraction = f
+                        currentOnDragStart?.invoke(f)
+                        currentOnSeekFraction(f)
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val w = widthPxState.intValue.coerceAtLeast(1).toFloat()
+                        val f = (change.position.x / w).coerceIn(0f, 1f)
+                        lastDragFraction = f
+                        currentOnSeekFraction(f)
+                    },
+                    onDragEnd = {
+                        currentOnDragEnd?.invoke(lastDragFraction)
+                    },
+                    onDragCancel = {
+                        currentOnDragCancel?.invoke()
+                    },
+                )
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -812,10 +849,49 @@ private fun VideoFrameStage(
     posterBitmap: ImageBitmap?,
     contentDescription: String,
 ) {
-    val backdrop = session?.currentFrame ?: posterBitmap
-    if (backdrop != null) {
+    if (session != null && session.hasFirstFrame) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .semantics { this.contentDescription = contentDescription },
+        ) {
+            // Read frameVersion strictly inside draw scope so 60fps video frames skip recomposition.
+            val ver = session.frameVersion
+            if (ver > 0L) {
+                drawIntoCanvas { composeCanvas ->
+                    val drew = session.drawCurrentFrame(
+                        skiaCanvas = composeCanvas.skiaCanvas,
+                        dstWidth = size.width,
+                        dstHeight = size.height,
+                    )
+                    if (!drew && posterBitmap != null) {
+                        val skBmp = posterBitmap.asSkiaBitmap()
+                        val srcW = skBmp.width.toFloat()
+                        val srcH = skBmp.height.toFloat()
+                        if (srcW > 0f && srcH > 0f && size.width > 0f && size.height > 0f) {
+                            val scale = minOf(size.width / srcW, size.height / srcH)
+                            val fittedW = srcW * scale
+                            val fittedH = srcH * scale
+                            val left = (size.width - fittedW) * 0.5f
+                            val top = (size.height - fittedH) * 0.5f
+                            SkiaImage.makeFromBitmap(skBmp).use { img ->
+                                composeCanvas.skiaCanvas.drawImageRect(
+                                    image = img,
+                                    src = SkiaRect.makeWH(srcW, srcH),
+                                    dst = SkiaRect.makeXYWH(left, top, fittedW, fittedH),
+                                    samplingMode = SamplingMode.LINEAR,
+                                    paint = null,
+                                    strict = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if (posterBitmap != null) {
         Image(
-            bitmap = backdrop,
+            bitmap = posterBitmap,
             contentDescription = contentDescription,
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxSize(),
@@ -831,22 +907,45 @@ private fun VideoProgressTimeline(
     val posMs = session.positionMs
     val totalMs = session.durationMs.coerceAtLeast(1L)
     val displayDurationMs = session.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
-    val fraction = (posMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    var isScrubbing by remember(session) { mutableStateOf(false) }
+    var scrubFraction by remember(session) { mutableFloatStateOf(0f) }
+    val playbackFraction = (posMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val displayFraction = if (isScrubbing) scrubFraction else playbackFraction
+    val displayPosMs = if (isScrubbing) (scrubFraction * totalMs).roundToLong() else posMs
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = OutgoingMediaPolicy.formatDurationClock(posMs),
+            text = OutgoingMediaPolicy.formatDurationClock(displayPosMs),
             fontSize = 11.sp,
             color = Color.White.copy(alpha = 0.84f),
         )
         DesktopSeekBar(
-            fraction = fraction,
+            fraction = displayFraction,
             enabled = displayDurationMs > 0L,
+            onDragStart = { f ->
+                isScrubbing = true
+                scrubFraction = f
+            },
             onSeekFraction = { f ->
+                if (isScrubbing) {
+                    scrubFraction = f
+                    session.scrubPreviewTo((f * totalMs).roundToLong())
+                } else {
+                    session.seekTo((f * totalMs).roundToLong())
+                }
+            },
+            onDragEnd = { f ->
+                scrubFraction = f
+                isScrubbing = false
                 session.seekTo((f * totalMs).roundToLong())
+            },
+            onDragCancel = {
+                val targetMs = (scrubFraction * totalMs).roundToLong()
+                isScrubbing = false
+                session.seekTo(targetMs)
             },
             modifier = Modifier.weight(1f),
         )

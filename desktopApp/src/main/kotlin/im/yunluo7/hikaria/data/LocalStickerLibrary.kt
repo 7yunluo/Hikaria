@@ -1025,7 +1025,7 @@ class LocalStickerLibrary(
             } else {
                 ""
             }
-            if (extensionlessMimeCache.size > 2048) {
+            if (extensionlessMimeCache.size > 512) {
                 extensionlessMimeCache.clear()
             }
             extensionlessMimeCache[cacheKey] = resolved

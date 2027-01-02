@@ -176,7 +176,6 @@ import im.yunluo7.hikaria.ui.media.LocalLoadOriginalImagesByDefault
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.chatMediaDisplaySize
-import im.yunluo7.hikaria.ui.media.desktopVideoPosterUiCache
 import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
 import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
@@ -869,6 +868,25 @@ private object RichTextSegmentLruCache {
         }
         return computed
     }
+
+    fun trim(aggressive: Boolean) {
+        synchronized(map) {
+            if (aggressive) {
+                map.clear()
+            } else {
+                val target = MAX_ENTRIES / 4
+                val it = map.entries.iterator()
+                while (map.size > target && it.hasNext()) {
+                    it.next()
+                    it.remove()
+                }
+            }
+        }
+    }
+}
+
+internal fun trimRichTextSegmentCache(aggressive: Boolean = false) {
+    RichTextSegmentLruCache.trim(aggressive)
 }
 
 internal enum class DesktopAvatarMenuAction {
@@ -2173,6 +2191,7 @@ private fun DesktopMessageVisualContent(
                                             faceId = face.id,
                                             contentDescription = face.label,
                                             animated = true,
+                                            targetSizeDp = faceSize,
                                             modifier = Modifier
                                                 .size(faceSize)
                                                 .then(singleFaceDrag),
@@ -3040,6 +3059,7 @@ private fun DesktopMessageVisualContent(
                                     textColor = fsBodyColor,
                                     selfUin = selfUin,
                                     roomId = message.roomId,
+                                    isStreaming = aiMsg.isStreaming,
                                     onOpenUserProfile = onOpenUserProfile,
                                     selectable = !selectionMode,
                                     selectionState = textSelectionState,
@@ -3176,6 +3196,7 @@ private fun DesktopMessageVisualContent(
                                             linkColor = linkColor,
                                             selfUin = selfUin,
                                             roomId = message.roomId,
+                                            isStreaming = aiMsg?.isStreaming == true,
                                             onOpenUserProfile = onOpenUserProfile,
                                             selectable = !selectionMode,
                                             selectionState = textSelectionState,
@@ -3920,6 +3941,7 @@ private fun buildBubbleRichText(
                                     faceId = seg.id,
                                     contentDescription = seg.label,
                                     animated = true,
+                                    targetSizeDp = with(LocalDensity.current) { faceSizeSp.toDp() },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }
@@ -4351,6 +4373,7 @@ private fun DesktopReplyThumbnailBox(
                         faceId = faceId,
                         contentDescription = displayInfo.text,
                         animated = false,
+                        targetSizeDp = (size - 6.dp).coerceAtLeast(16.dp),
                         modifier = Modifier.fillMaxSize().padding(3.dp),
                     )
                 } else {
@@ -4400,25 +4423,36 @@ private fun DesktopReplyThumbnailBox(
 
             ReplyMediaKind.VIDEO -> {
                 val mediaCache = LocalMediaCache.current
+                val scrollMotion = LocalChatScrollMotion.current
                 val videoFile = displayInfo.thumbnailFile
                 val posterUiKey = remember(roomId, replyMessageId, videoFile?.fid, videoFile?.url) {
                     videoFile?.let { MediaCacheKey.videoPosterKeyFor(MediaCacheKey.forMessageFile(roomId, replyMessageId, it)) }
                 }
-                var poster by remember(posterUiKey, cacheRevision) {
-                    mutableStateOf(posterUiKey?.let { desktopVideoPosterUiCache.get(it) })
+                // Preserve non-null poster across unrelated cacheRevision bumps.
+                var poster by remember(posterUiKey) {
+                    mutableStateOf(posterUiKey?.let { DesktopVideoPosterManager.peekCachedPosterByKey(it) })
                 }
-                LaunchedEffect(posterUiKey, cacheRevision) {
+                LaunchedEffect(posterUiKey, cacheRevision, scrollMotion) {
                     if (videoFile == null || poster != null || posterUiKey == null) return@LaunchedEffect
-                    val loaded = withContext(mediaFileIoDispatcher) {
-                        DesktopVideoPosterManager.peekCachedPoster(mediaCache, roomId, replyMessageId, videoFile)
-                    } ?: DesktopVideoPosterManager.loadOrExtractPoster(
+                    val cached = DesktopVideoPosterManager.peekCachedPosterByKey(posterUiKey)
+                        ?: DesktopVideoPosterManager.loadCachedDiskPosterOnly(
+                            mediaCache = mediaCache,
+                            roomId = roomId,
+                            messageId = replyMessageId,
+                            file = videoFile,
+                        )
+                    if (cached != null) {
+                        poster = cached
+                        return@LaunchedEffect
+                    }
+                    scrollMotion?.awaitSettled()
+                    val loaded = DesktopVideoPosterManager.loadOrExtractPoster(
                         mediaCache = mediaCache,
                         roomId = roomId,
                         messageId = replyMessageId,
                         file = videoFile,
                     )
                     if (loaded != null) {
-                        desktopVideoPosterUiCache.put(posterUiKey, loaded)
                         poster = loaded
                     }
                 }
@@ -4718,36 +4752,43 @@ private fun DesktopChatVideoTile(
     }
 
     val posterUiKey = remember(cacheKey) { MediaCacheKey.videoPosterKeyFor(cacheKey) }
-    var poster by remember(posterUiKey, cacheRevision) {
-        mutableStateOf(desktopVideoPosterUiCache.get(posterUiKey))
+    // Preserve already-loaded non-null poster across unrelated cacheRevision bumps.
+    var poster by remember(posterUiKey) {
+        mutableStateOf(DesktopVideoPosterManager.peekCachedPosterByKey(posterUiKey))
     }
 
     LaunchedEffect(posterUiKey, cacheRevision, scrollMotion) {
         if (poster == null) {
-            val cachedPoster = withContext(mediaFileIoDispatcher) {
-                DesktopVideoPosterManager.peekCachedPoster(mediaCache, message.roomId, message.id, file)
-            }
-            val loaded = cachedPoster ?: run {
-                scrollMotion?.awaitSettled()
-                DesktopVideoPosterManager.loadOrExtractPoster(
+            val fastPoster = DesktopVideoPosterManager.peekCachedPosterByKey(posterUiKey)
+                ?: DesktopVideoPosterManager.loadCachedDiskPosterOnly(
                     mediaCache = mediaCache,
                     roomId = message.roomId,
                     messageId = message.id,
                     file = file,
-                    resolveUrl = { store.resolveVideoPlaybackUrl(message.roomId, message.id, file) },
-                    resolveFreshUrl = { failedUrl ->
-                        store.refreshRemoteMediaUrl(
-                            roomId = message.roomId,
-                            messageId = message.id,
-                            file = file,
-                            previousUrl = failedUrl,
-                            persistToMessage = true,
-                        )
-                    },
                 )
+            if (fastPoster != null) {
+                poster = fastPoster
+                return@LaunchedEffect
             }
+            // Gate ONLY expensive ffmpeg extraction / remote probe behind scroll settle.
+            scrollMotion?.awaitSettled()
+            val loaded = DesktopVideoPosterManager.loadOrExtractPoster(
+                mediaCache = mediaCache,
+                roomId = message.roomId,
+                messageId = message.id,
+                file = file,
+                resolveUrl = { store.resolveVideoPlaybackUrl(message.roomId, message.id, file) },
+                resolveFreshUrl = { failedUrl ->
+                    store.refreshRemoteMediaUrl(
+                        roomId = message.roomId,
+                        messageId = message.id,
+                        file = file,
+                        previousUrl = failedUrl,
+                        persistToMessage = true,
+                    )
+                },
+            )
             if (loaded != null) {
-                desktopVideoPosterUiCache.put(posterUiKey, loaded)
                 poster = loaded
             }
         }
@@ -5394,6 +5435,7 @@ private fun ReactionBar(
                                 reaction.emoji,
                             ),
                             animated = true,
+                            targetSizeDp = 16.dp,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(

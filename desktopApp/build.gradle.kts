@@ -220,17 +220,22 @@ compose.desktop {
         mainClass = "im.yunluo7.hikaria.MainKt"
         javaHome = jdk25Metadata.installationPath.asFile.absolutePath
         jvmArgs += listOf(
-            "-Xms64m",
+            "-XX:MinHeapSize=16m",
+            "-XX:InitialHeapSize=48m",
             "-Xmx512m",
             "-XX:+UseG1GC",
             "-XX:+UseCompactObjectHeaders",
             "-XX:+UseStringDeduplication",
             "-XX:MaxGCPauseMillis=20",
-            "-XX:SoftRefLRUPolicyMSPerMB=50",
+            "-XX:ParallelGCThreads=4",
+            "-XX:ConcGCThreads=2",
             "-XX:MinHeapFreeRatio=15",
             "-XX:MaxHeapFreeRatio=30",
             "-XX:G1PeriodicGCInterval=60000",
             "-XX:+G1PeriodicGCInvokesConcurrent",
+            "-XX:+ExplicitGCInvokesConcurrent",
+            "-XX:SoftRefLRUPolicyMSPerMB=50",
+            "-XX:ReservedCodeCacheSize=160m",
             "--enable-native-access=ALL-UNNAMED",
         )
 
@@ -240,18 +245,19 @@ compose.desktop {
             packageVersion = "1.1.0"
             description = "Hikaria 琉光 Desktop"
             appResourcesRootDir.set(project.layout.projectDirectory.dir("packaging/app-resources"))
-            modules(
-                "java.instrument",
-                "java.naming",
-                "java.sql",
-                "java.desktop",
-                "java.xml",
-                "java.logging",
-                "jdk.security.auth",
-                "jdk.net",
-                "jdk.unsupported",
-                "jdk.crypto.ec",
-            )
+            val isLinuxBuildHost = System.getProperty("os.name").orEmpty().lowercase().contains("linux")
+            val runtimeModules = buildList {
+                add("java.sql")
+                add("java.desktop")
+                add("java.xml")
+                add("java.logging")
+                add("jdk.crypto.ec")
+                if (isLinuxBuildHost) {
+                    add("jdk.security.auth")
+                    add("jdk.net")
+                }
+            }
+            modules(*runtimeModules.toTypedArray())
             linux {
                 iconFile.set(project.file("src/main/resources/icons/hikaria.png"))
             }

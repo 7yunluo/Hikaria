@@ -226,6 +226,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.net.Proxy
+import java.net.URI
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -234,7 +236,9 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.SwingUtilities
 
 enum class AppTab(val label: String, val title: String) {
@@ -624,11 +628,15 @@ class AppStore(
     var supportsVoiceCall by mutableStateOf(false)
         private set
 
+    private val voiceCallEngineLazy = lazy {
+        DesktopVoiceCallEngine()
+    }
+
     private val voiceCallControllerLazy = lazy {
         VoiceCallController(
             scope = ioScope,
             transport = bridgeClient.createVoiceSignalingTransport(),
-            mediaEngine = DesktopVoiceCallEngine(),
+            mediaEngine = voiceCallEngineLazy.value,
         )
     }
 
@@ -858,6 +866,7 @@ class AppStore(
         val sendOriginal: Boolean = false,
     )
 
+    private val activeRoomAccessOrder = LinkedHashMap<Long, Long>(32, 0.75f, true)
     private val roomLoadedAtMs = HashMap<Long, Long>()
     private val avatarRefreshedAtMs = ConcurrentHashMap<Long, Long>()
     private val groupMembersRefreshedAtMs = ConcurrentHashMap<Long, Long>()
@@ -903,6 +912,10 @@ class AppStore(
     private val pendingCloudHistoryByRoom = mutableMapOf<Long, PendingCloudHistoryFetch>()
     private val activeRoomCloudFetchJobs = mutableMapOf<Long, Job>()
     private var openRoomPostJob: Job? = null
+    private var trimIoJob: Job? = null
+    private var aiImageOffloadJob: Job? = null
+    private val aiImageIoDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val aiHistoryEpoch = AtomicLong(0L)
     internal var openRoomPostDelayMsForTest: Long = 300L
     internal var initialMessagesLoaderOverrideForTest: ((Long) -> Unit)? = null
     private var activeHistorySyncJob: Job? = null
@@ -1599,7 +1612,9 @@ class AppStore(
     private val outgoingImageSendDispatcher = Dispatchers.IO.limitedParallelism(1)
 
     internal fun nextPendingMessageId(): String = "pending-$pendingSessionToken-${nextMessageSeq.getAndIncrement()}"
+    private val sharedStickerHttpClientInitialized = AtomicBoolean(false)
     private val sharedStickerHttpClient: OkHttpClient by lazy {
+        sharedStickerHttpClientInitialized.set(true)
         OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -3001,6 +3016,8 @@ class AppStore(
         endpointMonitorIntervalMs = 0L
         openRoomPostJob?.cancel()
         openRoomPostJob = null
+        trimIoJob?.cancel()
+        trimIoJob = null
         endpointProbeSeq++
         isProbingEndpoints = false
         fallbackEndpoints = emptyList()
@@ -3383,6 +3400,12 @@ class AppStore(
             }
         }
         selectedRoomId = roomId
+        activeRoomAccessOrder[roomId] = System.currentTimeMillis()
+        if (messagesByRoom.size > MAX_ACTIVE_ROOMS_IN_MEMORY + ROOM_EVICTION_HYSTERESIS ||
+            groupMembersByRoom.size > MAX_GROUP_MEMBERS_ROOMS_IN_MEMORY + GROUP_MEMBER_EVICTION_HYSTERESIS
+        ) {
+            trimInMemoryCaches(aggressive = false)
+        }
         if (AiAssistantIds.isAiAssistantRoom(previousRoomId)) {
             syncVirtualAiAssistantRoomAndMessages()
         }
@@ -3450,10 +3473,119 @@ class AppStore(
         notificationHook?.onCancelRoomNotification(roomId, accountId)
         markRoomRead(roomId)
         val localStore = cacheStore
-        if (localStore != null && messagesByRoom[roomId].isNullOrEmpty() && !hasJumpForThisRoom) {
-            ioScope.launch {
-                flushPendingRoomMessagesToDb()
+        val needsSqliteHydration = localStore != null && messagesByRoom[roomId].isNullOrEmpty() && !hasJumpForThisRoom
+        if (sessionState is BridgeSessionState.Connected) {
+            if (needsSqliteHydration && localStore != null) {
+                openRoomPostJob = ioScope.launch {
+                    if (hasPendingPersistMessagesForRoom(roomId)) {
+                        flushPendingRoomMessagesToDb()
+                    }
+                    val cached = localStore.loadRecentMessages(roomId, 60)
+                    ensureActive()
+                    val hydrationDone = CompletableDeferred<Boolean>()
+                    onMain {
+                        try {
+                            if (cached.isNotEmpty()) {
+                                val curWin = windowStateFor(roomId)
+                                if (!curWin.hasMoreNewer && !curWin.isJumping) {
+                                    val existing = messagesByRoom[roomId].orEmpty()
+                                    val merged = if (existing.isEmpty()) {
+                                        MessageWindowReducer.sortAndDedupe(cached)
+                                    } else {
+                                        MessageWindowReducer.sortAndDedupe(cached + existing)
+                                    }
+                                    messagesByRoom = messagesByRoom + (roomId to merged)
+                                }
+                            }
+                            if (selectedRoomId != roomId) {
+                                hydrationDone.complete(true)
+                                return@onMain
+                            }
+                            val curWin = windowStateFor(roomId)
+                            val hasCachedNow = !messagesByRoom[roomId].isNullOrEmpty()
+                            val loadedAt = roomLoadedAtMs[roomId]
+                            val canSkipRefresh = loadedAt != null &&
+                                System.currentTimeMillis() - loadedAt < ROOM_REFETCH_SKIP_MS &&
+                                hasCachedNow &&
+                                !curWin.hasMoreNewer &&
+                                bridgeClient.isConnected
+                            if (canSkipRefresh && appForegroundState) {
+                                messagesByRoom[roomId]
+                                    ?.lastOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }
+                                    ?.let { last -> bridgeClient.reportRead(last.id) }
+                            }
+                            val fetchedImmediately = if (!hasCachedNow && !curWin.hasMoreNewer && !curWin.isJumping) {
+                                loadInitialMessages(roomId)
+                                true
+                            } else {
+                                false
+                            }
+                            hydrationDone.complete(fetchedImmediately || canSkipRefresh)
+                        } catch (t: Throwable) {
+                            hydrationDone.complete(false)
+                            throw t
+                        }
+                    }
+                    val skipDelayedFetch = hydrationDone.await()
+                    delay(openRoomPostDelayMsForTest)
+                    onMain {
+                        if (selectedRoomId != roomId) return@onMain
+                        val curWin = windowStateFor(roomId)
+                        if (!skipDelayedFetch &&
+                            !curWin.hasMoreNewer &&
+                            !curWin.isJumping
+                        ) {
+                            loadInitialMessages(roomId)
+                        } else {
+                            loadGroupMetaAfterOpen(roomId)
+                        }
+                        refreshRoomProfilesOnOpen(roomId)
+                    }
+                }
+            } else {
+                val loadedAt = roomLoadedAtMs[roomId]
+                val hasCachedMessages = !messagesByRoom[roomId].isNullOrEmpty()
+                val canSkipInitialFetch = !hasJumpForThisRoom &&
+                    loadedAt != null &&
+                    System.currentTimeMillis() - loadedAt < ROOM_REFETCH_SKIP_MS &&
+                    hasCachedMessages &&
+                    !windowStateFor(roomId).hasMoreNewer &&
+                    bridgeClient.isConnected
+                if (canSkipInitialFetch && appForegroundState) {
+                    messagesByRoom[roomId]
+                        ?.lastOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }
+                        ?.let { last -> bridgeClient.reportRead(last.id) }
+                }
+                val shouldFetchInitialNow = !canSkipInitialFetch && !hasJumpForThisRoom && !hasCachedMessages
+                if (shouldFetchInitialNow) {
+                    loadInitialMessages(roomId)
+                }
+                openRoomPostJob = ioScope.launch {
+                    delay(openRoomPostDelayMsForTest)
+                    onMain {
+                        if (selectedRoomId != roomId) return@onMain
+                        val curWin = windowStateFor(roomId)
+                        if (!canSkipInitialFetch &&
+                            !hasJumpForThisRoom &&
+                            !shouldFetchInitialNow &&
+                            !curWin.hasMoreNewer &&
+                            !curWin.isJumping
+                        ) {
+                            loadInitialMessages(roomId)
+                        } else {
+                            loadGroupMetaAfterOpen(roomId)
+                        }
+                        refreshRoomProfilesOnOpen(roomId)
+                    }
+                }
+            }
+        } else if (needsSqliteHydration && localStore != null) {
+            openRoomPostJob = ioScope.launch {
+                if (hasPendingPersistMessagesForRoom(roomId)) {
+                    flushPendingRoomMessagesToDb()
+                }
                 val cached = localStore.loadRecentMessages(roomId, 60)
+                ensureActive()
                 if (cached.isNotEmpty()) {
                     onMain {
                         if (windowStateFor(roomId).hasMoreNewer || windowStateFor(roomId).isJumping) return@onMain
@@ -3464,43 +3596,6 @@ class AppStore(
                             messagesByRoom = messagesByRoom + (roomId to MessageWindowReducer.sortAndDedupe(cached + existing))
                         }
                     }
-                }
-            }
-        }
-        if (sessionState is BridgeSessionState.Connected) {
-            val loadedAt = roomLoadedAtMs[roomId]
-            val hasCachedMessages = !messagesByRoom[roomId].isNullOrEmpty()
-            val canSkipInitialFetch = !hasJumpForThisRoom &&
-                loadedAt != null &&
-                System.currentTimeMillis() - loadedAt < ROOM_REFETCH_SKIP_MS &&
-                hasCachedMessages &&
-                !windowStateFor(roomId).hasMoreNewer &&
-                bridgeClient.isConnected
-            if (canSkipInitialFetch && appForegroundState) {
-                messagesByRoom[roomId]
-                    ?.lastOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }
-                    ?.let { last -> bridgeClient.reportRead(last.id) }
-            }
-            val shouldFetchInitialNow = !canSkipInitialFetch && !hasJumpForThisRoom && !hasCachedMessages
-            if (shouldFetchInitialNow) {
-                loadInitialMessages(roomId)
-            }
-            openRoomPostJob = ioScope.launch {
-                delay(openRoomPostDelayMsForTest)
-                onMain {
-                    if (selectedRoomId != roomId) return@onMain
-                    val curWin = windowStateFor(roomId)
-                    if (!canSkipInitialFetch &&
-                        !hasJumpForThisRoom &&
-                        !shouldFetchInitialNow &&
-                        !curWin.hasMoreNewer &&
-                        !curWin.isJumping
-                    ) {
-                        loadInitialMessages(roomId)
-                    } else {
-                        loadGroupMetaAfterOpen(roomId)
-                    }
-                    refreshRoomProfilesOnOpen(roomId)
                 }
             }
         }
@@ -3573,6 +3668,15 @@ class AppStore(
                     messagesByRoom[id]?.lastOrNull { !it.id.startsWith("pending-") && it.id.isNotBlank() }?.let { last ->
                         bridgeClient.reportRead(last.id)
                     }
+                }
+            }
+            trimIoJob?.cancel()
+            trimIoJob = null
+            if (!closed && cacheStoreLazy.isInitialized()) {
+                val dbStore = cacheStoreLazy.value
+                dbStore?.markForegroundMmapDesired()
+                ioScope.launch {
+                    runCatching { dbStore?.restoreRuntimePragmas() }
                 }
             }
             if (changed || !isEndpointSocketConnected()) {
@@ -7581,7 +7685,7 @@ class AppStore(
                 else -> {
                     val mediaMgr = mediaCache
                     val key = MediaCacheKey.forMessageFile(roomId, messageId, img)
-                    val cached = mediaMgr?.getCachedOriginalFile(key, resolved, touchAccess = true)
+                    val cached = mediaMgr?.getCachedOriginalFile(key, resolved, touchAccess = true, allowDbLookup = true)
                     if (cached != null && cached.exists() && cached.isFile && cached.length() in 1L..maxBytes) {
                         runCatching { cached.readBytes() }.getOrNull()
                     } else {
@@ -7836,12 +7940,13 @@ class AppStore(
         val primaryKey = MediaCacheKey.forMessageFile(msg.roomId, msg.id, file)
         val cached = withContext(Dispatchers.IO) {
             if (file.isImage) {
-                mediaMgr?.getCachedOriginalFile(primaryKey, resolvedInitial, touchAccess = true)
+                mediaMgr?.getCachedOriginalFile(primaryKey, resolvedInitial, touchAccess = true, allowDbLookup = true)
                     ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
                     ?: if (resolvedInitial != file.url) {
                         mediaMgr?.getCachedFile(
                             MediaCacheKey.forMessageFile(msg.roomId, msg.id, file.copy(url = resolvedInitial)),
                             touchAccess = true,
+                            allowDbLookup = true,
                         )?.takeIf { it.exists() && it.isFile && it.length() > 0L }
                     } else {
                         null
@@ -7853,6 +7958,7 @@ class AppStore(
                     file = file,
                     resolvedUrl = resolvedInitial,
                     touchAccess = true,
+                    allowDbLookup = true,
                 )?.takeIf { it.exists() && it.isFile && it.length() > 0L }
             }
         }
@@ -7949,24 +8055,21 @@ class AppStore(
                     )
                 }
             } else if (supportsBridgeAiWorkspace && supportsBridgeAiRuntime) {
-                val bytes = runCatching { localFile.readBytes() }.getOrNull()
-                if (bytes != null) {
-                    val uploaded = bridgeClient.uploadAiWorkspaceFile(
-                        assistantId = aiAssistantProfile.assistantId,
-                        fileName = fileName,
-                        bytes = bytes,
-                        mimeType = mimeType,
-                        dir = "inbox",
-                    ).getOrNull()
-                    if (uploaded != null) {
-                        val sendRes = bridgeClient.sendAiAssistantRuntimeMessage(
-                            text = "",
-                            images = emptyList(),
-                            files = listOf(uploaded),
-                        )
-                        if (sendRes.isSuccess) {
-                            sentTargets += aiTargets.size
-                        }
+                val uploaded = bridgeClient.uploadAiWorkspaceFile(
+                    assistantId = aiAssistantProfile.assistantId,
+                    fileName = fileName,
+                    file = localFile,
+                    mimeType = mimeType,
+                    dir = "inbox",
+                ).getOrNull()
+                if (uploaded != null) {
+                    val sendRes = bridgeClient.sendAiAssistantRuntimeMessage(
+                        text = "",
+                        images = emptyList(),
+                        files = listOf(uploaded),
+                    )
+                    if (sendRes.isSuccess) {
+                        sentTargets += aiTargets.size
                     }
                 }
             }
@@ -8688,6 +8791,7 @@ class AppStore(
                             stream,
                             OutgoingMediaPolicy.MAX_VIDEO_UPLOAD_BYTES,
                             "${item.displayName} 超过 100 MB 限制，已跳过",
+                            expectedBytes = item.file.length(),
                         )
                     }
                 }
@@ -13291,13 +13395,67 @@ class AppStore(
                 assistantName = profile.name,
                 selfUin = selfUin,
                 selfName = selfName,
+                resolveImageUrl = { img, _ -> img.preferredDisplayUri.takeIf { it.isNotBlank() } },
             )
         }
         messagesByRoom = messagesByRoom + (profile.roomId to chatMessages)
         rooms = mergeVirtualAiAssistantRoom(rooms)
     }
 
-    private fun persistAiAssistantLocalSnapshot() {
+    private fun aiImagesCacheDir(): File? =
+        paths?.cacheDir?.let { File(it, "ai_images") }
+
+    private fun scheduleOffloadOldAiAssistantImages() {
+        if (closed) return
+        val targetDir = aiImagesCacheDir() ?: return
+        val snapshot = aiAssistantMessages
+        var turnsWithInMemoryBase64 = 0
+        for (msg in snapshot) {
+            if (!msg.deleted && !msg.isStreaming && msg.imagePreviews.any { it.base64Data.isNotBlank() }) {
+                turnsWithInMemoryBase64 += 1
+                if (turnsWithInMemoryBase64 > AI_HISTORY_IMAGE_MEMORY_LIMIT) break
+            }
+        }
+        if (turnsWithInMemoryBase64 <= AI_HISTORY_IMAGE_MEMORY_LIMIT) return
+        val epoch = aiHistoryEpoch.get()
+        aiImageOffloadJob?.cancel()
+        aiImageOffloadJob = ioScope.launch(aiImageIoDispatcher) {
+            if (closed || aiHistoryEpoch.get() != epoch) return@launch
+            val updates = offloadOldAiAssistantImagesToDisk(
+                messages = snapshot,
+                cacheDir = targetDir,
+                keepRecentImageTurns = AI_HISTORY_IMAGE_MEMORY_LIMIT,
+            )
+            if (updates.isEmpty() || closed || aiHistoryEpoch.get() != epoch) return@launch
+            onMain {
+                if (closed || aiHistoryEpoch.get() != epoch) return@onMain
+                var changed = false
+                val nextMessages = aiAssistantMessages.map { msg ->
+                    val replacement = updates[msg.id]
+                    if (replacement != null && !msg.isStreaming && msg.imagePreviews.size == replacement.size) {
+                        changed = true
+                        msg.copy(imagePreviews = replacement)
+                    } else {
+                        msg
+                    }
+                }
+                if (changed) {
+                    aiAssistantMessages = nextMessages
+                    syncVirtualAiAssistantRoomAndMessages()
+                    persistAiAssistantLocalSnapshot(scheduleOffload = false)
+                }
+            }
+        }
+    }
+
+    private suspend fun upsertAiAssistantMessageRemote(msg: AiAssistantMessage) {
+        bridgeClient.upsertAiAssistantMessage(prepareAiAssistantMessageForRemoteSync(msg))
+    }
+
+    private fun persistAiAssistantLocalSnapshot(scheduleOffload: Boolean = true) {
+        if (scheduleOffload) {
+            scheduleOffloadOldAiAssistantImages()
+        }
         val localStore = cacheStore ?: return
         val snapshot = AiAssistantSyncSnapshot(
             revision = aiAssistantRevision,
@@ -13365,6 +13523,7 @@ class AppStore(
             }
         }
         syncVirtualAiAssistantRoomAndMessages()
+        scheduleOffloadOldAiAssistantImages()
     }
 
     private fun pullAiAssistantSyncSnapshot() {
@@ -13380,7 +13539,7 @@ class AppStore(
                         val localTasks = aiBriefingTasks
                         ioScope.launch {
                             bridgeClient.upsertAiAssistantProfile(localProfile)
-                            localMsgs.forEach { bridgeClient.upsertAiAssistantMessage(it) }
+                            localMsgs.forEach { upsertAiAssistantMessageRemote(it) }
                             localTasks.forEach { bridgeClient.upsertAiBriefingTask(it) }
                         }
                     } else {
@@ -13586,7 +13745,7 @@ class AppStore(
             syncVirtualAiAssistantRoomAndMessages()
             persistAiAssistantLocalSnapshot()
             if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
-                ioScope.launch { bridgeClient.upsertAiAssistantMessage(divider) }
+                ioScope.launch { upsertAiAssistantMessageRemote(divider) }
             }
         }
     }
@@ -13611,9 +13770,15 @@ class AppStore(
             stopAiAssistantGeneration()
             aiAssistantQueuedMessages = emptyList()
             val aid = aiAssistantProfile.assistantId
+            aiHistoryEpoch.incrementAndGet()
+            aiImageOffloadJob?.cancel()
+            aiImageOffloadJob = null
             aiAssistantMessages = emptyList()
             syncVirtualAiAssistantRoomAndMessages()
-            persistAiAssistantLocalSnapshot()
+            persistAiAssistantLocalSnapshot(scheduleOffload = false)
+            aiImagesCacheDir()?.let { dir ->
+                ioScope.launch(aiImageIoDispatcher) { runCatching { dir.deleteRecursively() } }
+            }
             if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
                 ioScope.launch { bridgeClient.deleteAiAssistantMessages(aid, emptyList(), clearAll = true) }
             }
@@ -13663,7 +13828,7 @@ class AppStore(
                 persistAiAssistantLocalSnapshot()
                 finalized?.let { msg ->
                     if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
-                        ioScope.launch { bridgeClient.upsertAiAssistantMessage(msg) }
+                        ioScope.launch { upsertAiAssistantMessageRemote(msg) }
                     }
                 }
             }
@@ -13917,14 +14082,10 @@ class AppStore(
                         onMain { emitLocalToast("AI 工作区单文件不能超过 25 MB：$name") }
                         return@forEachIndexed
                     }
-                    val bytes = runCatching { file.readBytes() }.getOrElse {
-                        onMain { emitLocalToast("读取文件失败：$name") }
-                        return@forEachIndexed
-                    }
                     val res = bridgeClient.uploadAiWorkspaceFile(
                         assistantId = aid,
                         fileName = name,
-                        bytes = bytes,
+                        file = file,
                         mimeType = mimeType.ifBlank { "application/octet-stream" },
                         dir = "inbox",
                     )
@@ -14057,7 +14218,7 @@ class AppStore(
             }
             finalizedOld?.let { msg ->
                 if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
-                    ioScope.launch { bridgeClient.upsertAiAssistantMessage(msg) }
+                    ioScope.launch { upsertAiAssistantMessageRemote(msg) }
                 }
             }
         }
@@ -14125,7 +14286,7 @@ class AppStore(
             syncVirtualAiAssistantRoomAndMessages()
             persistAiAssistantLocalSnapshot()
             if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
-                ioScope.launch { bridgeClient.upsertAiAssistantMessage(userMessage) }
+                ioScope.launch { upsertAiAssistantMessageRemote(userMessage) }
             }
 
             launchAiAssistantAgentJob(
@@ -14191,9 +14352,8 @@ class AppStore(
             return
         }
         val historyBeforeUser = currentList.subList(0, userIdx).filter { !it.deleted && !it.isStreaming }
-        val images = userMsg.imagePreviews.map {
-            AiChatImageAttachment(label = it.label, mimeType = it.mimeType, base64Data = it.base64Data)
-        }
+        val rawPreviews = userMsg.imagePreviews
+        val needsDiskReload = rawPreviews.any { it.base64Data.isBlank() && it.cachedUri.isNotBlank() }
         onMain {
             aiAssistantGenSeq += 1L
             val seq = aiAssistantGenSeq
@@ -14225,16 +14385,46 @@ class AppStore(
             aiAssistantStatusHint = "正在重新生成…"
             syncVirtualAiAssistantRoomAndMessages()
 
-            launchAiAssistantAgentJob(
-                seq = seq,
-                assistantMsgId = assistantMessageId,
-                modelConfig = modelConfig,
-                modelLabel = resolvedProfile.displayName,
-                profile = profile,
-                historyBeforeUser = historyBeforeUser,
-                userText = userMsg.content,
-                userImages = images,
-            )
+            if (!needsDiskReload) {
+                val images = rawPreviews.mapNotNull { img ->
+                    val b64 = img.base64Data.trim()
+                    if (b64.isEmpty()) null else AiChatImageAttachment(label = img.label, mimeType = img.mimeType, base64Data = b64)
+                }
+                launchAiAssistantAgentJob(
+                    seq = seq,
+                    assistantMsgId = assistantMessageId,
+                    modelConfig = modelConfig,
+                    modelLabel = resolvedProfile.displayName,
+                    profile = profile,
+                    historyBeforeUser = historyBeforeUser,
+                    userText = userMsg.content,
+                    userImages = images,
+                )
+            } else {
+                aiAssistantGenerationJob = ioScope.launch {
+                    val reloadedImages = rawPreviews.mapNotNull { img ->
+                        val b64 = img.base64Data.trim().ifEmpty {
+                            existingLocalUriFile(img.cachedUri)?.let { file ->
+                                runCatching { Base64.getEncoder().encodeToString(file.readBytes()) }.getOrNull()
+                            }.orEmpty()
+                        }
+                        if (b64.isEmpty()) null else AiChatImageAttachment(label = img.label, mimeType = img.mimeType, base64Data = b64)
+                    }
+                    onMain {
+                        if (closed || aiAssistantGenSeq != seq) return@onMain
+                        launchAiAssistantAgentJob(
+                            seq = seq,
+                            assistantMsgId = assistantMessageId,
+                            modelConfig = modelConfig,
+                            modelLabel = resolvedProfile.displayName,
+                            profile = profile,
+                            historyBeforeUser = historyBeforeUser,
+                            userText = userMsg.content,
+                            userImages = reloadedImages,
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -14476,30 +14666,30 @@ class AppStore(
             }
 
             val window = AiSummaryTimeWindow(startEpochMs = lookbackStartMs, endEpochMs = nowMs)
-            val inputs = ArrayList<AiBriefingRoomInput>(targetRooms.size)
-            for ((idx, targetRoom) in targetRooms.withIndex()) {
-                onMain {
-                    aiBriefingProgressByTaskId = aiBriefingProgressByTaskId + (
-                        task.id to "收集「${targetRoom.roomName}」（${idx + 1}/${targetRooms.size}）…"
-                        )
-                }
-                val loaded = runCatching {
-                    loadMessagesForAiSummary(
-                        roomId = targetRoom.roomId,
-                        range = AiSummaryRange.CUSTOM_TIME,
-                        customTimeWindow = window,
-                    )
-                }.getOrNull()
-                val msgs = loaded?.messages.orEmpty()
-                if (msgs.isNotEmpty()) {
-                    inputs.add(AiBriefingRoomInput(room = targetRoom, messages = msgs))
-                }
-            }
-
+            val roomByIdMap = targetRooms.associateBy { it.roomId }
+            val roomStepById = targetRooms.withIndex().associate { (idx, r) -> r.roomId to (idx + 1) }
             val result = aiBriefingEngine.generateBriefing(
                 modelConfig = modelConfig,
                 task = task,
-                roomInputs = inputs,
+                roomIds = targetRooms.map { it.roomId },
+                loadRoomInput = { targetRoomId ->
+                    val targetRoom = roomByIdMap[targetRoomId] ?: return@generateBriefing null
+                    val step = roomStepById[targetRoomId] ?: 1
+                    onMain {
+                        aiBriefingProgressByTaskId = aiBriefingProgressByTaskId + (
+                            task.id to "收集「${targetRoom.roomName}」（$step/${targetRooms.size}）…"
+                            )
+                    }
+                    val loaded = runCatching {
+                        loadMessagesForAiSummary(
+                            roomId = targetRoomId,
+                            range = AiSummaryRange.CUSTOM_TIME,
+                            customTimeWindow = window,
+                        )
+                    }.getOrNull()
+                    val msgs = loaded?.messages.orEmpty()
+                    if (msgs.isNotEmpty()) AiBriefingRoomInput(room = targetRoom, messages = msgs) else null
+                },
                 lookbackStartMs = lookbackStartMs,
                 nowMs = nowMs,
                 onProgress = { statusText ->
@@ -14606,7 +14796,7 @@ class AppStore(
                     }
                 }
                 if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
-                    bridgeClient.upsertAiAssistantMessage(briefingMsg)
+                    upsertAiAssistantMessageRemote(briefingMsg)
                 }
                 finalizeBriefingState(
                     task = task,
@@ -14709,7 +14899,6 @@ class AppStore(
     ) {
         aiAssistantGenerationJob = ioScope.launch {
             fun isCurrent(): Boolean = aiAssistantGenSeq == seq
-            var lastStreamEmitNanos = 0L
             try {
                 val runResult = aiAssistantAgent.runConversation(
                     modelConfig = modelConfig,
@@ -14719,17 +14908,13 @@ class AppStore(
                     userImages = userImages,
                     toolHost = buildAiAssistantToolHost(),
                     onTextUpdate = { textSnapshot ->
-                        val nowNanos = System.nanoTime()
-                        if (nowNanos - lastStreamEmitNanos >= 55_000_000L || textSnapshot.isEmpty()) {
-                            lastStreamEmitNanos = nowNanos
-                            onMain {
-                                if (!isCurrent()) return@onMain
-                                aiAssistantStatusHint = if (textSnapshot.isNotBlank()) "正在回复…" else "正在整理结果…"
-                                aiAssistantMessages = aiAssistantMessages.map { msg ->
-                                    if (msg.id == assistantMsgId) msg.copy(content = textSnapshot) else msg
-                                }
-                                syncVirtualAiAssistantRoomAndMessages()
+                        onMain {
+                            if (!isCurrent()) return@onMain
+                            aiAssistantStatusHint = if (textSnapshot.isNotBlank()) "正在回复…" else "正在整理结果…"
+                            aiAssistantMessages = aiAssistantMessages.map { msg ->
+                                if (msg.id == assistantMsgId) msg.copy(content = textSnapshot) else msg
                             }
+                            syncVirtualAiAssistantRoomAndMessages()
                         }
                     },
                     onReasoningUpdate = {
@@ -14801,7 +14986,7 @@ class AppStore(
                             persistAiAssistantLocalSnapshot()
                             if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
                                 ioScope.launch {
-                                    newUserMsgs.forEach { bridgeClient.upsertAiAssistantMessage(it) }
+                                    newUserMsgs.forEach { upsertAiAssistantMessageRemote(it) }
                                 }
                             }
                         }
@@ -14869,7 +15054,7 @@ class AppStore(
                     persistAiAssistantLocalSnapshot()
                     finalMessage?.let { msg ->
                         if (bridgeClient.isConnected && supportsBridgeAiAssistantSync) {
-                            ioScope.launch { bridgeClient.upsertAiAssistantMessage(msg) }
+                            ioScope.launch { upsertAiAssistantMessageRemote(msg) }
                         }
                     }
                     // 若存在排队待发送的追问消息，自动按序触发下一条
@@ -16513,6 +16698,7 @@ class AppStore(
                         file = resolvedFile,
                         resolvedUrl = resolvedUrl,
                         touchAccess = false,
+                        allowDbLookup = true,
                     ) ?: if (resolvedFile !== cand.file) {
                         mediaMgr.getCachedFileForMessageFile(
                             roomId = cand.roomId,
@@ -16520,6 +16706,7 @@ class AppStore(
                             file = cand.file,
                             resolvedUrl = resolvedUrl,
                             touchAccess = false,
+                            allowDbLookup = true,
                         )
                     } else {
                         null
@@ -16808,21 +16995,34 @@ class AppStore(
             mimeType = file.type,
         )
         if (resolvedUrl.equals("decoding", ignoreCase = true)) return null
-        if (resolvedUrl.startsWith("file://", ignoreCase = true)) {
-            val localFile = File(resolvedUrl.removePrefix("file://"))
-            if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
-                return localFile
-            }
-        }
-        val mediaMgr = mediaCache ?: return null
+        val mediaMgr = mediaCache
         val resolvedFile = if (resolvedUrl != file.url) file.copy(url = resolvedUrl) else file
         val primaryKey = MediaCacheKey.forMessageFile(roomId, messageId, resolvedFile)
-        mediaMgr.getCachedFile(primaryKey, touchAccess = true)?.let { return it }
-        if (resolvedFile !== file) {
-            val legacyKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
-            mediaMgr.getCachedFile(legacyKey, touchAccess = true)?.let { return it }
+        val cachedOrLocal = withContext(Dispatchers.IO) {
+            if (resolvedUrl.startsWith("file://", ignoreCase = true)) {
+                val path = DesktopPlatform.fileUriToPath(resolvedUrl) ?: resolvedUrl.removePrefix("file://")
+                val localFile = File(path)
+                if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
+                    return@withContext localFile
+                }
+            }
+            if (mediaMgr == null) return@withContext null
+            mediaMgr.getCachedFile(primaryKey, touchAccess = true, allowDbLookup = true)?.let { return@withContext it }
+            if (resolvedFile !== file) {
+                val legacyKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
+                mediaMgr.getCachedFile(legacyKey, touchAccess = true, allowDbLookup = true)?.let { return@withContext it }
+            }
+            mediaMgr.getCachedFileForMessageFile(
+                roomId = roomId,
+                messageId = messageId,
+                file = resolvedFile,
+                resolvedUrl = resolvedUrl,
+                touchAccess = true,
+                allowDbLookup = true,
+            )
         }
-        if (resolvedUrl.isBlank()) return null
+        if (cachedOrLocal != null) return cachedOrLocal
+        if (mediaMgr == null || resolvedUrl.isBlank()) return null
         val downloaded = mediaMgr.downloadAndCache(
             cacheKey = primaryKey,
             roomId = roomId,
@@ -16878,30 +17078,36 @@ class AppStore(
         forceRefreshUrl: Boolean = false,
         onProgress: (Float) -> Unit = {},
     ): Result<File> {
-        localFileOverride?.takeIf { it.exists() && it.isFile && it.length() > 0L }?.let {
-            return Result.success(it)
-        }
         val resolvedInitial = BridgeJsonMapper.resolveBridgeAssetUrl(
             rawUrl = file.url,
             serverBaseUrl = currentBridgeBaseUrl,
             mimeType = file.type,
         )
-        if (resolvedInitial.startsWith("file://", ignoreCase = true)) {
-            val path = DesktopPlatform.fileUriToPath(resolvedInitial) ?: resolvedInitial.removePrefix("file://")
-            val localFile = File(path)
-            if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
-                return Result.success(localFile)
+        val mediaMgr = mediaCache
+        val initialCachedOrLocal = withContext(Dispatchers.IO) {
+            localFileOverride?.takeIf { it.exists() && it.isFile && it.length() > 0L }?.let { return@withContext it }
+            if (resolvedInitial.startsWith("file://", ignoreCase = true)) {
+                val path = DesktopPlatform.fileUriToPath(resolvedInitial) ?: resolvedInitial.removePrefix("file://")
+                val localFile = File(path)
+                if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
+                    return@withContext localFile
+                }
             }
+            mediaMgr?.getCachedFileForMessageFile(
+                roomId = roomId,
+                messageId = messageId,
+                file = file,
+                resolvedUrl = resolvedInitial,
+                touchAccess = true,
+                allowDbLookup = true,
+            )?.takeIf { it.exists() && it.length() > 0L }
         }
-        val mediaMgr = mediaCache ?: return Result.failure(IllegalStateException("媒体缓存未初始化"))
-        mediaMgr.getCachedFileForMessageFile(
-            roomId = roomId,
-            messageId = messageId,
-            file = file,
-            resolvedUrl = resolvedInitial,
-            touchAccess = true,
-        )?.takeIf { it.exists() && it.length() > 0L }
-            ?.let { return Result.success(it) }
+        if (initialCachedOrLocal != null) {
+            return Result.success(initialCachedOrLocal)
+        }
+        if (mediaMgr == null) {
+            return Result.failure(IllegalStateException("媒体缓存未初始化"))
+        }
 
         val downloadUrl = resolveVideoPlaybackUrl(
             roomId = roomId,
@@ -16909,22 +17115,27 @@ class AppStore(
             file = file,
             forceRefresh = forceRefreshUrl,
         ) ?: return Result.failure(IllegalStateException("暂无可用的视频链接"))
-        if (downloadUrl.startsWith("file://", ignoreCase = true)) {
-            val path = DesktopPlatform.fileUriToPath(downloadUrl) ?: downloadUrl.removePrefix("file://")
-            val localFile = File(path)
-            if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
-                return Result.success(localFile)
-            }
-        }
         val effectiveFile = if (downloadUrl != file.url) file.copy(url = downloadUrl) else file
-        mediaMgr.getCachedFileForMessageFile(
-            roomId = roomId,
-            messageId = messageId,
-            file = effectiveFile,
-            resolvedUrl = downloadUrl,
-            touchAccess = true,
-        )?.takeIf { it.exists() && it.length() > 0L }
-            ?.let { return Result.success(it) }
+        val resolvedCachedOrLocal = withContext(Dispatchers.IO) {
+            if (downloadUrl.startsWith("file://", ignoreCase = true)) {
+                val path = DesktopPlatform.fileUriToPath(downloadUrl) ?: downloadUrl.removePrefix("file://")
+                val localFile = File(path)
+                if (localFile.exists() && localFile.isFile && localFile.length() > 0L) {
+                    return@withContext localFile
+                }
+            }
+            mediaMgr.getCachedFileForMessageFile(
+                roomId = roomId,
+                messageId = messageId,
+                file = effectiveFile,
+                resolvedUrl = downloadUrl,
+                touchAccess = true,
+                allowDbLookup = true,
+            )?.takeIf { it.exists() && it.length() > 0L }
+        }
+        if (resolvedCachedOrLocal != null) {
+            return Result.success(resolvedCachedOrLocal)
+        }
 
         val effectiveKey = MediaCacheKey.forMessageFile(roomId, messageId, effectiveFile)
         val initialKey = MediaCacheKey.forMessageFile(roomId, messageId, file)
@@ -16949,26 +17160,30 @@ class AppStore(
             onProgress = onProgress,
         )
         if (res.isSuccess) {
-            if (initialKey != effectiveKey) {
-                mediaMgr.aliasCachedEntry(
-                    fromKey = effectiveKey,
-                    toKey = initialKey,
-                    roomId = roomId,
-                    messageId = messageId,
-                    sourceUrl = resolvedInitial,
-                )
-            }
             val finalRefreshed = refreshedUrl
-            if (!finalRefreshed.isNullOrBlank()) {
-                val refreshedKey = MediaCacheKey.forMessageFile(roomId, messageId, effectiveFile.copy(url = finalRefreshed))
-                if (refreshedKey != effectiveKey) {
+            withContext(Dispatchers.IO) {
+                if (initialKey != effectiveKey) {
                     mediaMgr.aliasCachedEntry(
                         fromKey = effectiveKey,
-                        toKey = refreshedKey,
+                        toKey = initialKey,
                         roomId = roomId,
                         messageId = messageId,
-                        sourceUrl = finalRefreshed,
+                        sourceUrl = resolvedInitial,
+                        allowDbLookup = true,
                     )
+                }
+                if (!finalRefreshed.isNullOrBlank()) {
+                    val refreshedKey = MediaCacheKey.forMessageFile(roomId, messageId, effectiveFile.copy(url = finalRefreshed))
+                    if (refreshedKey != effectiveKey) {
+                        mediaMgr.aliasCachedEntry(
+                            fromKey = effectiveKey,
+                            toKey = refreshedKey,
+                            roomId = roomId,
+                            messageId = messageId,
+                            sourceUrl = finalRefreshed,
+                            allowDbLookup = true,
+                        )
+                    }
                 }
             }
             onMain {
@@ -17276,8 +17491,40 @@ class AppStore(
     }
 
     fun loadRoamingStamps(forceRefresh: Boolean = false) {
-        if (!bridgeClient.isConnected || isLoadingStamps) return
+        if (isLoadingStamps) return
         if (!forceRefresh && roamingStamps.isNotEmpty()) return
+        if (!forceRefresh && roamingStamps.isEmpty() && !closed) {
+            val dbStore = cacheStore
+            if (dbStore != null) {
+                isLoadingStamps = true
+                ioScope.launch {
+                    val cached = runCatching { dbStore.loadRoamingStamps() }.getOrDefault(emptyList())
+                    if (cached.isNotEmpty()) {
+                        onMain {
+                            if (roamingStamps.isEmpty()) {
+                                roamingStamps = cached
+                            }
+                            isLoadingStamps = false
+                        }
+                        return@launch
+                    }
+                    if (!bridgeClient.isConnected) {
+                        onMain { isLoadingStamps = false }
+                        return@launch
+                    }
+                    val res = bridgeClient.fetchRoamingStamps(false)
+                    onMain {
+                        isLoadingStamps = false
+                        res.onSuccess {
+                            roamingStamps = it
+                            persistRoamingStamps(it)
+                        }.onFailure { err -> emitToast(err.message ?: "获取收藏表情失败") }
+                    }
+                }
+                return
+            }
+        }
+        if (!bridgeClient.isConnected) return
         isLoadingStamps = true
         ioScope.launch {
             val res = bridgeClient.fetchRoamingStamps(forceRefresh)
@@ -17812,7 +18059,12 @@ class AppStore(
                         if (!response.isSuccessful) error("下载表情失败 (HTTP ${response.code})")
                         val body = response.body ?: error("表情内容为空")
                         val bodyBytes = body.byteStream().use { stream ->
-                            readBoundedBytesOrThrow(stream, 15L * 1024L * 1024L, "表情文件超过 15 MB 限制")
+                            readBoundedBytesOrThrow(
+                                stream,
+                                15L * 1024L * 1024L,
+                                "表情文件超过 15 MB 限制",
+                                expectedBytes = body.contentLength(),
+                            )
                         }
                         val contentType = response.header("Content-Type")?.substringBefore(';')?.trim()
                         bodyBytes to contentType
@@ -18459,7 +18711,8 @@ class AppStore(
                 file = file,
                 resolvedUrl = BridgeJsonMapper.resolveBridgeAssetUrl(file.url, currentBridgeBaseUrl, file.type),
                 touchAccess = true,
-            ) ?: mediaMgr.getCachedFile(cacheKey, touchAccess = true)
+                allowDbLookup = true,
+            ) ?: mediaMgr.getCachedFile(cacheKey, touchAccess = true, allowDbLookup = true)
             if (cached != null) {
                 onMain { onReady(cached, file.type) }
                 return@launch
@@ -19955,6 +20208,11 @@ class AppStore(
         }
     }
 
+    private fun hasPendingPersistMessagesForRoom(roomId: Long): Boolean =
+        synchronized(pendingPersistMessagesLock) {
+            !pendingPersistMessages[roomId].isNullOrEmpty()
+        }
+
     private fun flushPendingRoomMessagesToDb() {
         synchronized(messagesFlushLock) {
             while (true) {
@@ -20106,6 +20364,286 @@ class AppStore(
         }
     }
 
+    fun trimInMemoryCaches(
+        aggressive: Boolean = false,
+        deepHibernation: Boolean = false,
+    ) {
+        val effectiveAggressive = aggressive || deepHibernation
+        onMain {
+            if (closed) return@onMain
+            val nowMs = System.currentTimeMillis()
+            val activeRoom = selectedRoomId
+            if (activeRoom != null) {
+                activeRoomAccessOrder[activeRoom] = nowMs
+            }
+
+            val dirtyPersistRoomIds: Set<Long> = synchronized(pendingPersistMessagesLock) {
+                if (pendingPersistMessages.isEmpty()) emptySet() else HashSet(pendingPersistMessages.keys)
+            }
+            if (dirtyPersistRoomIds.isNotEmpty() && !closed && cacheStoreLazy.isInitialized()) {
+                ioScope.launch(kvWriteDispatcher) {
+                    runCatching { flushPendingRoomMessagesToDb() }
+                }
+            }
+
+            // 1. Evict inactive rooms from messagesByRoom while atomically cleaning coupled window/tail maps.
+            val maxRooms = if (effectiveAggressive) AGGRESSIVE_ROOMS_IN_MEMORY else MAX_ACTIVE_ROOMS_IN_MEMORY
+            val currentMessages = messagesByRoom
+            if (currentMessages.size > maxRooms) {
+                val protectedRooms = HashSet<Long>(dirtyPersistRoomIds.size + fetchingCloudHistoryRoomIds.size + 2)
+                for (rid in dirtyPersistRoomIds) {
+                    if (rid in currentMessages) protectedRooms.add(rid)
+                }
+                for (rid in fetchingCloudHistoryRoomIds) {
+                    if (rid in currentMessages) protectedRooms.add(rid)
+                }
+                val roomRecencyOrder = currentMessages.keys
+                    .sortedByDescending { rid ->
+                        activeRoomAccessOrder[rid] ?: roomById(rid)?.utime ?: 0L
+                    }
+                val evictRoomIds = MessageWindowReducer.selectInactiveRoomsToEvict(
+                    messagesByRoom = currentMessages,
+                    selectedRoomId = activeRoom,
+                    maxRetainedRooms = maxRooms,
+                    roomRecencyOrder = roomRecencyOrder,
+                    protectedRoomIds = protectedRooms,
+                )
+                if (evictRoomIds.isNotEmpty()) {
+                    messagesByRoom = currentMessages.filterKeys { it !in evictRoomIds }
+                    if (messageWindowsByRoom.keys.any { it in evictRoomIds }) {
+                        messageWindowsByRoom = messageWindowsByRoom.filterKeys { it !in evictRoomIds }
+                    }
+                    if (hasMoreHistoryByRoom.keys.any { it in evictRoomIds }) {
+                        hasMoreHistoryByRoom = hasMoreHistoryByRoom.filterKeys { it !in evictRoomIds }
+                    }
+                    if (deferredMentionsByRoom.keys.any { it in evictRoomIds }) {
+                        deferredMentionsByRoom = deferredMentionsByRoom.filterKeys { it !in evictRoomIds }
+                    }
+                    if (roomEntryUnreadByRoom.keys.any { it in evictRoomIds }) {
+                        roomEntryUnreadByRoom = roomEntryUnreadByRoom.filterKeys { it !in evictRoomIds }
+                    }
+                    if (roomEntryMentionByRoom.keys.any { it in evictRoomIds }) {
+                        roomEntryMentionByRoom = roomEntryMentionByRoom.filterKeys { it !in evictRoomIds }
+                    }
+                    for (rid in evictRoomIds) {
+                        liveTailCacheByRoom.remove(rid)
+                        deferredIncomingByRoom.remove(rid)
+                        roomLoadedAtMs.remove(rid)
+                        activeRoomAccessOrder.remove(rid)
+                    }
+                }
+            }
+            if (effectiveAggressive) {
+                val postEvict = messagesByRoom
+                var trimmedMessagesMap: MutableMap<Long, List<Message>>? = null
+                var updatedHasMoreHistory: MutableMap<Long, Boolean>? = null
+                for ((rid, msgs) in postEvict) {
+                    if (rid == activeRoom ||
+                        AiAssistantIds.isAiAssistantRoom(rid) ||
+                        rid in dirtyPersistRoomIds ||
+                        rid in fetchingCloudHistoryRoomIds ||
+                        windowStateFor(rid).hasMoreNewer ||
+                        msgs.size <= AGGRESSIVE_NON_ACTIVE_ROOM_KEEP_MESSAGES ||
+                        msgs.any { it.id.startsWith("pending-") }
+                    ) {
+                        continue
+                    }
+                    val target = trimmedMessagesMap ?: LinkedHashMap(postEvict).also { trimmedMessagesMap = it }
+                    target[rid] = msgs.takeLast(AGGRESSIVE_NON_ACTIVE_ROOM_KEEP_MESSAGES)
+                    val historyTarget = updatedHasMoreHistory
+                        ?: LinkedHashMap(hasMoreHistoryByRoom).also { updatedHasMoreHistory = it }
+                    historyTarget[rid] = true
+                }
+                trimmedMessagesMap?.let { messagesByRoom = it }
+                updatedHasMoreHistory?.let { hasMoreHistoryByRoom = it }
+            }
+
+            // 2. Evict inactive group member rosters (often 1k-3k members per large group).
+            val maxMemberRooms = if (effectiveAggressive) AGGRESSIVE_GROUP_MEMBERS_ROOMS_IN_MEMORY else MAX_GROUP_MEMBERS_ROOMS_IN_MEMORY
+            val currentMembers = groupMembersByRoom
+            if (currentMembers.size > maxMemberRooms) {
+                val protectedGroups = HashSet<Long>(loadingGroupMemberRoomIds.size + 2)
+                activeRoom?.let(protectedGroups::add)
+                protectedGroups.addAll(loadingGroupMemberRoomIds)
+                val rankedGroups = currentMembers.keys
+                    .asSequence()
+                    .filter { it !in protectedGroups }
+                    .sortedByDescending { rid -> activeRoomAccessOrder[rid] ?: groupMembersRefreshedAtMs[rid] ?: 0L }
+                    .toList()
+                val memberBudget = (maxMemberRooms - protectedGroups.count { it in currentMembers }).coerceAtLeast(0)
+                if (rankedGroups.size > memberBudget) {
+                    val evictGroupIds = rankedGroups.drop(memberBudget).toHashSet()
+                    groupMembersByRoom = currentMembers.filterKeys { it !in evictGroupIds }
+                    for (gid in evictGroupIds) {
+                        groupMembersRefreshedAtMs.remove(gid)
+                    }
+                }
+            }
+
+            // 3. Evict inactive group essence indexes.
+            val maxEssenceRooms = if (effectiveAggressive) 1 else MAX_GROUP_ESSENCE_ROOMS_IN_MEMORY
+            val currentEssence = groupEssenceIndexByRoom
+            if (currentEssence.size > maxEssenceRooms) {
+                val protectedEssence = HashSet<Long>(groupEssenceLoadingRooms.size + 2)
+                activeRoom?.let(protectedEssence::add)
+                protectedEssence.addAll(groupEssenceLoadingRooms)
+                val rankedEssence = currentEssence.keys
+                    .asSequence()
+                    .filter { it !in protectedEssence }
+                    .sortedByDescending { rid -> activeRoomAccessOrder[rid] ?: 0L }
+                    .toList()
+                val essenceBudget = (maxEssenceRooms - protectedEssence.count { it in currentEssence }).coerceAtLeast(0)
+                if (rankedEssence.size > essenceBudget) {
+                    val evictEssenceIds = rankedEssence.drop(essenceBudget).toHashSet()
+                    groupEssenceIndexByRoom = currentEssence.filterKeys { it !in evictEssenceIds }
+                }
+            }
+
+            // 4. Trim idle AI summary caches & closed search buffers.
+            val currentSummaries = aiSummaryStatesByRoom
+            val maxSummaries = if (effectiveAggressive) 1 else MAX_AI_SUMMARY_ROOMS_IN_MEMORY
+            if (currentSummaries.size > maxSummaries) {
+                val protectedSummaries = HashSet<Long>(aiSummaryJobsByRoom.size + openAiSummaryDialogRooms.size + 2)
+                activeRoom?.let(protectedSummaries::add)
+                protectedSummaries.addAll(aiSummaryJobsByRoom.keys)
+                protectedSummaries.addAll(openAiSummaryDialogRooms)
+                pendingOpenAiSummaryRoomId?.let(protectedSummaries::add)
+                val rankedSummaries = currentSummaries.entries
+                    .asSequence()
+                    .filter { it.key !in protectedSummaries }
+                    .sortedByDescending { it.value.updatedAtMs }
+                    .map { it.key }
+                    .toList()
+                val summaryBudget = (maxSummaries - protectedSummaries.count { it in currentSummaries }).coerceAtLeast(0)
+                if (rankedSummaries.size > summaryBudget) {
+                    val evictIds = rankedSummaries.drop(summaryBudget).toHashSet()
+                    aiSummaryStatesByRoom = currentSummaries.filterKeys { it !in evictIds }
+                }
+            }
+
+            val currentFwdSummaries = aiForwardSummaryStatesByKey
+            val maxFwdSummaries = if (effectiveAggressive) 0 else MAX_AI_FORWARD_SUMMARIES_IN_MEMORY
+            if (currentFwdSummaries.size > maxFwdSummaries) {
+                val protectedFwd = HashSet<String>(aiForwardSummaryJobsByKey.size + openAiForwardSummaryKeys.size + 2)
+                protectedFwd.addAll(aiForwardSummaryJobsByKey.keys)
+                protectedFwd.addAll(openAiForwardSummaryKeys)
+                activeForwardSummaryDialog?.card?.let { protectedFwd.add(AiForwardSummaryKey.of(it)) }
+                val rankedFwd = currentFwdSummaries.entries
+                    .asSequence()
+                    .filter { it.key !in protectedFwd }
+                    .sortedByDescending { it.value.updatedAtMs }
+                    .map { it.key }
+                    .toList()
+                val fwdBudget = (maxFwdSummaries - protectedFwd.count { it in currentFwdSummaries }).coerceAtLeast(0)
+                if (rankedFwd.size > fwdBudget) {
+                    val evictKeys = rankedFwd.drop(fwdBudget).toHashSet()
+                    aiForwardSummaryStatesByKey = currentFwdSummaries.filterKeys { it !in evictKeys }
+                }
+            }
+
+            if (!isChatListSearchingMessages && roomQuery.isBlank()) {
+                chatListSearchRoomMessagesCache.clear()
+                chatListSearchRoomOverrides.clear()
+                if (chatListSearchGlobalRawMessages.isNotEmpty()) {
+                    chatListSearchGlobalRawMessages = emptyList()
+                }
+            }
+            if (!isGlobalSearching && globalSearchQuery.isBlank() && globalSearchResults.isNotEmpty()) {
+                globalSearchResults = emptyList()
+            }
+
+            // 5. Prune stale per-room/timestamp auxiliary maps.
+            if (rawMarkdownMessageKeys.isNotEmpty() || reactionServerEpochByMessage.isNotEmpty()) {
+                val activeRoomPrefixes = messagesByRoom.keys.mapTo(HashSet(messagesByRoom.size)) { "$it:" }
+                if (rawMarkdownMessageKeys.isNotEmpty()) {
+                    val prunedRawMd = rawMarkdownMessageKeys.filterTo(HashSet()) { key ->
+                        val colon = key.indexOf(':')
+                        colon > 0 && key.substring(0, colon + 1) in activeRoomPrefixes
+                    }
+                    if (prunedRawMd.size != rawMarkdownMessageKeys.size) {
+                        rawMarkdownMessageKeys = prunedRawMd
+                    }
+                }
+                if (reactionServerEpochByMessage.isNotEmpty()) {
+                    reactionServerEpochByMessage.entries.removeIf { (key, _) ->
+                        val colon = key.indexOf(':')
+                        colon <= 0 || key.substring(0, colon + 1) !in activeRoomPrefixes
+                    }
+                }
+            }
+            if (effectiveAggressive) {
+                filteredRoomsCache = null
+                groupAssistantRoomsCache = null
+                totalUnreadCache = null
+                stickerSearchResults = emptyList()
+                if (!isSearchingRemote && activeRoom == null && remoteSearchResults != null) {
+                    remoteSearchResults = null
+                    remoteSearchHasMore = false
+                }
+                if (deepHibernation && !isLoadingStamps && roamingStamps.isNotEmpty()) {
+                    roamingStamps = emptyList()
+                }
+                if (!aiChatSearchMode &&
+                    !aiChatSearchState.isRunning &&
+                    (aiChatSearchState.matches.isNotEmpty() || aiChatSearchState.summary.isNotEmpty())
+                ) {
+                    aiChatSearchState = AiChatSearchState()
+                }
+                if (!AiAssistantIds.isAiAssistantRoom(activeRoom ?: 0L) &&
+                    !aiWorkspaceLoading &&
+                    aiWorkspaceUploadingCount == 0
+                ) {
+                    aiWorkspaceSummary = null
+                    aiWorkspaceTerminalState = null
+                }
+                scheduleOffloadOldAiAssistantImages()
+                avatarRefreshedAtMs.entries.removeIf { nowMs - it.value >= AVATAR_REFRESH_COOLDOWN_MS }
+                fallbackRenewTimestamp.entries.removeIf { nowMs - it.value >= 300_000L }
+                cachedCookiesByDomain.entries.removeIf { nowMs - it.value.second >= 300_000L }
+            }
+
+            // 6. Trim SQLite page cache, idle WebRTC factory, & OkHttp idle pools off the EDT.
+            val shouldEvictStickerPool = sharedStickerHttpClientInitialized.get()
+            val shouldDisposeIdleVoiceFactory = deepHibernation &&
+                voiceCallEngineLazy.isInitialized() &&
+                (!voiceCallControllerLazy.isInitialized() ||
+                    voiceCallControllerLazy.value.state.value.phase == VoiceCallPhase.IDLE)
+            val shouldTrimMedia = mediaCacheLazy.isInitialized()
+            val shouldShrinkDb = cacheStoreLazy.isInitialized()
+            val allowDisableMmap = deepHibernation && !appForegroundState
+            val expectedMmapEpoch = if (allowDisableMmap && shouldShrinkDb) {
+                cacheStoreLazy.value?.currentMmapPolicyEpoch()
+            } else {
+                null
+            }
+            if (!closed) {
+                trimIoJob?.cancel()
+                trimIoJob = ioScope.launch {
+                    runCatching { bridgeClient.evictIdleConnections() }
+                    if (shouldEvictStickerPool) {
+                        runCatching { sharedStickerHttpClient.connectionPool.evictAll() }
+                    }
+                    if (shouldDisposeIdleVoiceFactory) {
+                        runCatching { voiceCallEngineLazy.value.disposeFactoryIfIdle() }
+                    }
+                    if (shouldTrimMedia) {
+                        runCatching { mediaCacheLazy.value?.trimTransientCaches(effectiveAggressive) }
+                    }
+                    if (shouldShrinkDb) {
+                        runCatching {
+                            cacheStoreLazy.value?.shrinkMemory(
+                                aggressive = effectiveAggressive,
+                                disableMmap = allowDisableMmap,
+                                expectedMmapEpoch = expectedMmapEpoch,
+                                clearStatementCache = deepHibernation,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun close() {
         if (closed) return
         closed = true
@@ -20118,6 +20656,10 @@ class AppStore(
         endpointMonitorIntervalMs = 0L
         openRoomPostJob?.cancel()
         openRoomPostJob = null
+        trimIoJob?.cancel()
+        trimIoJob = null
+        aiImageOffloadJob?.cancel()
+        aiImageOffloadJob = null
         synchronized(edtQueueLock) {
             edtPendingQueue.clear()
             edtDrainScheduled = false
@@ -20168,7 +20710,18 @@ class AppStore(
         supportsBridgeScheduledMessages = false
         scheduledMessagesRefreshJob?.cancel()
         scheduledMessagesRefreshJob = null
-        bridgeClient.disconnect()
+        bridgeClient.close()
+        if (voiceCallControllerLazy.isInitialized()) {
+            runCatching { voiceCallControllerLazy.value.close() }
+        } else if (voiceCallEngineLazy.isInitialized()) {
+            runCatching { voiceCallEngineLazy.value.release() }
+        }
+        runCatching { SharedMemoryCaches.clearAll() }
+        if (sharedStickerHttpClientInitialized.get()) {
+            runCatching { sharedStickerHttpClient.dispatcher.cancelAll() }
+            runCatching { sharedStickerHttpClient.connectionPool.evictAll() }
+            runCatching { sharedStickerHttpClient.dispatcher.executorService.shutdown() }
+        }
         if (ioScopeLazy.isInitialized()) {
             ioScopeLazy.value.cancel()
         }
@@ -20236,6 +20789,16 @@ class AppStore(
         const val BACKGROUND_ROOM_TRIM_THRESHOLD = 100
         const val BACKGROUND_ROOM_KEEP_MESSAGES = 80
         const val ACTIVE_LIVE_TAIL_TRIM_THRESHOLD = 400
+        const val MAX_ACTIVE_ROOMS_IN_MEMORY = 12
+        const val AGGRESSIVE_ROOMS_IN_MEMORY = 4
+        const val AGGRESSIVE_NON_ACTIVE_ROOM_KEEP_MESSAGES = 40
+        const val ROOM_EVICTION_HYSTERESIS = 4
+        const val MAX_GROUP_MEMBERS_ROOMS_IN_MEMORY = 6
+        const val AGGRESSIVE_GROUP_MEMBERS_ROOMS_IN_MEMORY = 1
+        const val GROUP_MEMBER_EVICTION_HYSTERESIS = 2
+        const val MAX_GROUP_ESSENCE_ROOMS_IN_MEMORY = 6
+        const val MAX_AI_SUMMARY_ROOMS_IN_MEMORY = 4
+        const val MAX_AI_FORWARD_SUMMARIES_IN_MEMORY = 6
         const val FALLBACK_RECONNECT_ATTEMPTS = 2
         const val ENDPOINT_MONITOR_FOREGROUND_INTERVAL_MS = 45_000L
         const val ENDPOINT_MONITOR_BACKGROUND_INTERVAL_MS = 120_000L
@@ -20285,6 +20848,127 @@ internal fun mergeUserProfile(
     online = friend?.online ?: base.online,
     isFriend = base.isFriend || friend != null,
 )
+
+internal const val AI_HISTORY_IMAGE_MEMORY_LIMIT = 2
+
+private fun resolveAiImageExtension(mimeType: String): String = when (mimeType.lowercase(Locale.ROOT)) {
+    "image/png" -> "png"
+    "image/webp" -> "webp"
+    "image/gif" -> "gif"
+    else -> "jpg"
+}
+
+private fun existingLocalUriFile(uri: String): File? {
+    if (!uri.startsWith("file:", ignoreCase = true)) return null
+    val parsed = runCatching { File(URI(uri)) }.getOrNull()
+        ?: DesktopPlatform.fileUriToPath(uri)?.let(::File)
+    return parsed?.takeIf { it.isFile && it.length() > 0L }
+}
+
+/**
+ * Offloads in-memory Base64 image previews from AI assistant history turns older than the latest
+ * [keepRecentImageTurns] turns into content-addressed files under [cacheDir] and clears their
+ * `base64Data` while setting `cachedUri = file:///...` for 100% lossless full-res disk rendering.
+ * Fails safe: any decode or I/O error leaves that preview's `base64Data` untouched.
+ */
+internal fun offloadOldAiAssistantImagesToDisk(
+    messages: List<AiAssistantMessage>,
+    cacheDir: File,
+    keepRecentImageTurns: Int = AI_HISTORY_IMAGE_MEMORY_LIMIT,
+): Map<String, List<AiAssistantImagePreview>> {
+    val safeKeep = keepRecentImageTurns.coerceAtLeast(0)
+    val updates = LinkedHashMap<String, List<AiAssistantImagePreview>>()
+    var keptImageTurns = 0
+    for (idx in messages.indices.reversed()) {
+        val msg = messages[idx]
+        if (msg.deleted || msg.imagePreviews.isEmpty()) continue
+        if (msg.isStreaming) continue
+        val hasAnyImage = msg.imagePreviews.any { it.base64Data.isNotBlank() || it.cachedUri.isNotBlank() }
+        if (!hasAnyImage) continue
+        if (keptImageTurns < safeKeep) {
+            keptImageTurns += 1
+            continue
+        }
+        var msgChanged = false
+        val nextImages = msg.imagePreviews.map { img ->
+            val rawB64 = img.base64Data.trim()
+            if (rawB64.isEmpty()) {
+                img
+            } else if (existingLocalUriFile(img.cachedUri) != null) {
+                msgChanged = true
+                img.copy(base64Data = "")
+            } else {
+                val payloadB64 = if (rawB64.startsWith("data:", ignoreCase = true)) {
+                    rawB64.substringAfter(',', missingDelimiterValue = "").trim()
+                } else {
+                    rawB64
+                }
+                val rawBytes = runCatching { Base64.getMimeDecoder().decode(payloadB64) }.getOrNull()
+                if (rawBytes == null || rawBytes.isEmpty()) {
+                    img
+                } else {
+                    val writtenUri = runCatching {
+                        if (!cacheDir.exists()) cacheDir.mkdirs()
+                        val digest = MessageDigest.getInstance("SHA-256").digest(rawBytes)
+                        val hexChars = CharArray(24)
+                        val digits = "0123456789abcdef"
+                        for (bIdx in 0 until 12) {
+                            val v = digest[bIdx].toInt() and 0xFF
+                            hexChars[bIdx * 2] = digits[v ushr 4]
+                            hexChars[bIdx * 2 + 1] = digits[v and 0x0F]
+                        }
+                        val ext = resolveAiImageExtension(img.normalizedMimeType)
+                        val targetFile = File(cacheDir, "ai_${String(hexChars)}.$ext")
+                        if (!targetFile.isFile || targetFile.length() != rawBytes.size.toLong()) {
+                            val tmp = File(cacheDir, "${targetFile.name}.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
+                            try {
+                                tmp.writeBytes(rawBytes)
+                                if (!tmp.renameTo(targetFile)) {
+                                    tmp.copyTo(targetFile, overwrite = true)
+                                    tmp.delete()
+                                }
+                            } finally {
+                                if (tmp.exists()) runCatching { tmp.delete() }
+                            }
+                        }
+                        targetFile.toURI().toString()
+                    }.getOrNull()
+                    if (writtenUri != null) {
+                        msgChanged = true
+                        img.copy(base64Data = "", cachedUri = writtenUri)
+                    } else {
+                        img
+                    }
+                }
+            }
+        }
+        if (msgChanged) {
+            updates[msg.id] = nextImages
+        }
+    }
+    return updates
+}
+
+/**
+ * Prepares an [AiAssistantMessage] for remote Bifröst sync by stripping device-local `cachedUri`
+ * paths and re-hydrating any disk-offloaded `base64Data` so other devices receive full image bytes.
+ */
+internal fun prepareAiAssistantMessageForRemoteSync(msg: AiAssistantMessage): AiAssistantMessage {
+    if (msg.imagePreviews.none { it.cachedUri.isNotBlank() }) return msg
+    val hydrated = msg.imagePreviews.map { img ->
+        if (img.cachedUri.isBlank()) {
+            img
+        } else {
+            val restoredB64 = img.base64Data.trim().ifEmpty {
+                existingLocalUriFile(img.cachedUri)?.let { file ->
+                    runCatching { Base64.getEncoder().encodeToString(file.readBytes()) }.getOrNull()
+                }.orEmpty()
+            }
+            img.copy(base64Data = restoredB64, cachedUri = "")
+        }
+    }
+    return msg.copy(imagePreviews = hydrated)
+}
 
 private val FETCH_MESSAGE_NOTICE_REGEX = Regex("""已拉取\s*\d+\s*条消息""")
 private val SILENT_SEND_STATUS_NOTICES = setOf(

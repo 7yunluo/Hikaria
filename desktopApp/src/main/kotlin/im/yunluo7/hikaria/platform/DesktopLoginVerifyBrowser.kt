@@ -37,12 +37,20 @@ interface DesktopVerifyBrowserSession : Closeable {
 }
 
 object DesktopLoginVerifyBrowser {
+    private val httpClientInitialized = AtomicBoolean(false)
     private val httpClient: OkHttpClient by lazy {
+        httpClientInitialized.set(true)
         OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .writeTimeout(5, TimeUnit.SECONDS)
             .build()
+    }
+
+    fun evictIdleConnections() {
+        if (httpClientInitialized.get()) {
+            runCatching { httpClient.connectionPool.evictAll() }
+        }
     }
 
     internal enum class VerifyMode {
@@ -615,6 +623,7 @@ object DesktopLoginVerifyBrowser {
             activeFrameSessions.clear()
             runCatching { webSocket?.close(1000, "done") }
             webSocket = null
+            evictIdleConnections()
             runCatching {
                 if (process.isAlive) {
                     process.destroy()

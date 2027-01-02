@@ -92,6 +92,7 @@ import im.yunluo7.hikaria.protocol.MessageFormatter
 import im.yunluo7.hikaria.protocol.MessageMarkdownParser
 import im.yunluo7.hikaria.protocol.MessageTextPostProcessor
 import im.yunluo7.hikaria.protocol.MessageVisualClassifier
+import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.protocol.QqReactionCatalog
 import im.yunluo7.hikaria.protocol.ReactionChoice
 import im.yunluo7.hikaria.protocol.ReactionPickerCategory
@@ -123,7 +124,6 @@ import im.yunluo7.hikaria.ui.menu.computeMessageFocusMenuPlacement
 import im.yunluo7.hikaria.ui.menu.computeMessageMenuMaxHeightBudget
 import im.yunluo7.hikaria.ui.media.BundledQqFace
 import im.yunluo7.hikaria.ui.media.DesktopAnimatedEmojiView
-import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBitmap
 import im.yunluo7.hikaria.ui.theme.LocalAnimatedEmojiEnabled
 import im.yunluo7.hikaria.ui.theme.LocalChatTextDisplayOptions
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
@@ -1840,11 +1840,12 @@ private fun DesktopReactionChoiceContent(
         null
     }
     when {
-        faceId != null && loadBundledQqFaceBitmap(faceId) != null -> {
+        faceId != null && faceId in QqFaceCatalog.availableAssetIds -> {
             BundledQqFace(
                 faceId = faceId,
                 contentDescription = choice.label,
                 animated = animated,
+                targetSizeDp = faceSizeDp.dp,
                 modifier = Modifier.size(faceSizeDp.dp),
             )
         }

@@ -84,6 +84,7 @@ private fun Modifier.screenshotCaptureBlock(
     captureRevision: Int,
     registry: MutableMap<String, GraphicsLayer>,
 ): Modifier {
+    if (!capturing) return this
     val layer = rememberGraphicsLayer()
     DisposableEffect(blockKey, layer, registry) {
         registry[blockKey] = layer
@@ -96,14 +97,10 @@ private fun Modifier.screenshotCaptureBlock(
     return this.drawWithContent {
         @Suppress("UNUSED_VARIABLE")
         val rev = captureRevision
-        if (capturing) {
-            layer.record {
-                this@drawWithContent.drawContent()
-            }
-            drawLayer(layer)
-        } else {
+        layer.record {
             this@drawWithContent.drawContent()
         }
+        drawLayer(layer)
     }
 }
 
@@ -298,13 +295,19 @@ fun ChatScreenshotDialog(
             val topPadPx = if (model.headerTitle == null) with(density) { 12.dp.roundToPx() } else 0
             val bottomPadPx = with(density) { 14.dp.roundToPx() }
             val bgArgb = screenshotBg.toArgb()
-            return withContext(Dispatchers.Default) {
-                stitchScreenshotBitmapsToPng(
-                    slices = slices,
-                    backgroundColorArgb = bgArgb,
-                    topPaddingPx = topPadPx,
-                    bottomPaddingPx = bottomPadPx,
-                )
+            return try {
+                withContext(Dispatchers.Default) {
+                    stitchScreenshotBitmapsToPng(
+                        slices = slices,
+                        backgroundColorArgb = bgArgb,
+                        topPaddingPx = topPadPx,
+                        bottomPaddingPx = bottomPadPx,
+                    )
+                }
+            } finally {
+                slices.forEach { slice ->
+                    runCatching { slice.asSkiaBitmap().close() }
+                }
             }
         } finally {
             capturing = false

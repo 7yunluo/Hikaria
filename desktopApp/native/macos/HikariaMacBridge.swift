@@ -454,7 +454,7 @@ private final class HikariaWindowObserverManager {
             }
 
             let key = ObjectIdentifier(win)
-            if let old = self.fullscreenTokens[key] {
+            if let old = self.fullscreenTokens.removeValue(forKey: key) {
                 for token in old {
                     NotificationCenter.default.removeObserver(token)
                 }
@@ -474,7 +474,13 @@ private final class HikariaWindowObserverManager {
                 let t4 = nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: win, queue: .main) { _ in
                     cb(0)
                 }
-                self.fullscreenTokens[key] = [t1, t2, t3, t4]
+                let tClose = nc.addObserver(forName: NSWindow.willCloseNotification, object: win, queue: .main) { [weak self] _ in
+                    guard let self = self, let tokens = self.fullscreenTokens.removeValue(forKey: key) else { return }
+                    for token in tokens {
+                        NotificationCenter.default.removeObserver(token)
+                    }
+                }
+                self.fullscreenTokens[key] = [t1, t2, t3, t4, tClose]
                 cb(win.styleMask.contains(.fullScreen) ? 1 : 0)
             }
         }

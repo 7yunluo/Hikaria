@@ -47,7 +47,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -56,11 +55,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import im.yunluo7.hikaria.ai.AiApiFormat
@@ -138,6 +139,8 @@ import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.components.QuoteIcon
 import im.yunluo7.hikaria.ui.components.UPDATE_ALERT_BADGE_COLOR
 import im.yunluo7.hikaria.ui.components.UpdateAlertBadge
+import im.yunluo7.hikaria.ui.components.blurImageBitmapOnce
+import im.yunluo7.hikaria.ui.components.computeWallpaperBlurSigmaForContainerPx
 import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
 import im.yunluo7.hikaria.ui.components.chatSenderNameColor
@@ -1577,23 +1580,46 @@ private fun ChatSettingsTab(
 }
 
 @Composable
-private fun DesktopWallpaperPreviewBackdrop(
+private fun rememberSettingsWallpaperPreviewBitmap(
     wallpaper: ChatWallpaper,
-    modifier: Modifier = Modifier,
-) {
-    val liuli = LocalLiuliPalette.current
-    val baseColor = if (liuli.isDark) Color(0xFF14161A) else Color(0xFFF3F5F8)
-    val wallpaperPreviewMaxDimPx = quantizeDecodeDimensionPx(480f, LocalDensity.current.density, minPx = 384, maxPx = 960)
-    val imageBitmap = produceState<ImageBitmap?>(
+    maxDimensionPx: Int,
+    containerSizePx: IntSize,
+    fitCover: Boolean,
+    fallbackWidthDp: Float = 480f,
+    fallbackHeightDp: Float = 180f,
+): ImageBitmap? {
+    val density = LocalDensity.current.density
+    val effectiveContainerW = containerSizePx.width.takeIf { it > 1 }?.toFloat() ?: (fallbackWidthDp * density)
+    val effectiveContainerH = containerSizePx.height.takeIf { it > 1 }?.toFloat() ?: (fallbackHeightDp * density)
+    // Bucket measured size to 16px steps so tiny layout jitter doesn't re-run blur on every pixel.
+    val bucketW = ((effectiveContainerW / 16f).roundToInt().coerceAtLeast(1) * 16).toFloat()
+    val bucketH = ((effectiveContainerH / 16f).roundToInt().coerceAtLeast(1) * 16).toFloat()
+    return produceState<ImageBitmap?>(
         initialValue = null,
         key1 = wallpaper.type,
-        key2 = wallpaper.imagePath,
-        key3 = wallpaperPreviewMaxDimPx,
+        key2 = wallpaper.imagePath to (maxDimensionPx to fitCover),
+        key3 = Triple(wallpaper.blurDp, density, bucketW to bucketH),
     ) {
         value = if (wallpaper.type == ChatWallpaperType.IMAGE) {
             val path = wallpaper.imagePath?.takeIf { it.isNotBlank() }
             if (path != null) {
-                loadCachedLocalStaticBitmap(path, maxDimensionPx = wallpaperPreviewMaxDimPx)
+                val raw = loadCachedLocalStaticBitmap(path, maxDimensionPx = maxDimensionPx)
+                if (raw != null && wallpaper.blurDp > 0.5f) {
+                    val sigmaPx = computeWallpaperBlurSigmaForContainerPx(
+                        blurDp = wallpaper.blurDp,
+                        density = density,
+                        bitmapWidthPx = raw.width,
+                        bitmapHeightPx = raw.height,
+                        containerWidthPx = bucketW,
+                        containerHeightPx = bucketH,
+                        fitCover = fitCover,
+                    )
+                    withContext(Dispatchers.Default) {
+                        blurImageBitmapOnce(raw, sigmaPx) ?: raw
+                    }
+                } else {
+                    raw
+                }
             } else {
                 null
             }
@@ -1601,8 +1627,27 @@ private fun DesktopWallpaperPreviewBackdrop(
             null
         }
     }.value
+}
 
-    Box(modifier = modifier) {
+@Composable
+private fun DesktopWallpaperPreviewBackdrop(
+    wallpaper: ChatWallpaper,
+    modifier: Modifier = Modifier,
+) {
+    val liuli = LocalLiuliPalette.current
+    val baseColor = if (liuli.isDark) Color(0xFF14161A) else Color(0xFFF3F5F8)
+    var cardSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val wallpaperPreviewMaxDimPx = quantizeDecodeDimensionPx(480f, LocalDensity.current.density, minPx = 384, maxPx = 960)
+    val imageBitmap = rememberSettingsWallpaperPreviewBitmap(
+        wallpaper = wallpaper,
+        maxDimensionPx = wallpaperPreviewMaxDimPx,
+        containerSizePx = cardSizePx,
+        fitCover = liuli.wallpaperFitCover,
+        fallbackWidthDp = 480f,
+        fallbackHeightDp = 180f,
+    )
+
+    Box(modifier = modifier.onSizeChanged { if (it.width > 0 && it.height > 0) cardSizePx = it }) {
         when (wallpaper.type) {
             ChatWallpaperType.DEFAULT -> {
                 val tint = MiuixTheme.colorScheme.primary.copy(alpha = if (liuli.isDark) 0.12f else 0.08f)
@@ -1631,11 +1676,7 @@ private fun DesktopWallpaperPreviewBackdrop(
                         bitmap = imageBitmap,
                         contentDescription = null,
                         contentScale = if (liuli.wallpaperFitCover) ContentScale.Crop else ContentScale.Fit,
-                        modifier = if (wallpaper.blurDp > 0.5f) {
-                            Modifier.matchParentSize().blur(wallpaper.blurDp.dp)
-                        } else {
-                            Modifier.matchParentSize()
-                        },
+                        modifier = Modifier.matchParentSize(),
                     )
                     if (wallpaper.dimAlpha > 0.005f) {
                         Box(
@@ -1838,24 +1879,16 @@ private fun GlassMaterialPreviewCard(
     val previewLiquidBackdrop = if (isLiquid && realtimeEnabled) rememberKyantLayerBackdrop() else null
     val cardShape = RoundedCornerShape(14.dp)
 
+    var glassCardSizePx by remember { mutableStateOf(IntSize.Zero) }
     val wallpaperPreviewMaxDimPx = quantizeDecodeDimensionPx(480f, LocalDensity.current.density, minPx = 384, maxPx = 960)
-    val imageBitmap = produceState<ImageBitmap?>(
-        initialValue = null,
-        key1 = wallpaper.type,
-        key2 = wallpaper.imagePath,
-        key3 = wallpaperPreviewMaxDimPx,
-    ) {
-        value = if (wallpaper.type == ChatWallpaperType.IMAGE) {
-            val path = wallpaper.imagePath?.takeIf { it.isNotBlank() }
-            if (path != null) {
-                loadCachedLocalStaticBitmap(path, maxDimensionPx = wallpaperPreviewMaxDimPx)
-            } else {
-                null
-            }
-        } else {
-            null
-        }
-    }.value
+    val imageBitmap = rememberSettingsWallpaperPreviewBitmap(
+        wallpaper = wallpaper,
+        maxDimensionPx = wallpaperPreviewMaxDimPx,
+        containerSizePx = glassCardSizePx,
+        fitCover = liuli.wallpaperFitCover,
+        fallbackWidthDp = 480f,
+        fallbackHeightDp = 112f,
+    )
 
     val summaryText = if (!realtimeEnabled) {
         "实时玻璃 Backdrop 已关闭 · 当前使用实色降级面板"
@@ -1876,6 +1909,7 @@ private fun GlassMaterialPreviewCard(
         modifier = Modifier
             .fillMaxWidth()
             .height(112.dp)
+            .onSizeChanged { if (it.width > 0 && it.height > 0) glassCardSizePx = it }
             .clip(cardShape)
             .border(1.dp, liuli.hairline, cardShape),
     ) {
@@ -1891,11 +1925,7 @@ private fun GlassMaterialPreviewCard(
                         bitmap = imageBitmap,
                         contentDescription = null,
                         contentScale = if (liuli.wallpaperFitCover) ContentScale.Crop else ContentScale.Fit,
-                        modifier = if (wallpaper.blurDp > 0.5f) {
-                            Modifier.fillMaxSize().blur(wallpaper.blurDp.dp)
-                        } else {
-                            Modifier.fillMaxSize()
-                        },
+                        modifier = Modifier.fillMaxSize(),
                     )
                     if (wallpaper.dimAlpha > 0.005f) {
                         Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = wallpaper.dimAlpha)))

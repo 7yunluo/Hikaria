@@ -606,6 +606,7 @@ private fun DesktopReactionIcon(reaction: MessageReaction) {
                     reaction.emoji,
                 ),
                 animated = true,
+                targetSizeDp = 18.dp,
                 modifier = Modifier.size(18.dp),
             )
         }

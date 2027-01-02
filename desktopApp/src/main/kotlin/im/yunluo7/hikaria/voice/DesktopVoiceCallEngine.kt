@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -40,7 +41,13 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.sin
 
-class DesktopVoiceCallEngine : VoiceMediaEngine {
+class DesktopVoiceCallEngine(
+    private val idleFactoryDisposeDelayMs: Long = DEFAULT_IDLE_FACTORY_DISPOSE_DELAY_MS,
+) : VoiceMediaEngine {
+    companion object {
+        internal const val DEFAULT_IDLE_FACTORY_DISPOSE_DELAY_MS = 60_000L
+    }
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -60,6 +67,7 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
 
     private var statsJob: Job? = null
     private var toneJob: Job? = null
+    private var idleFactoryDisposeJob: Job? = null
     private var currentMuted = false
     @Volatile
     private var currentIceState = "new"
@@ -71,7 +79,11 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
     private var qualityCallback: ((VoiceCallQuality) -> Unit)? = null
     @Volatile
     private var mediaErrorCallback: ((String) -> Unit)? = null
+    private val factoryLock = Any()
     private val sessionLock = Any()
+    private var activeOps = 0
+    @Volatile
+    private var released = false
     private val sessionCounter = AtomicLong(0L)
     @Volatile
     private var activeSessionId = 0L
@@ -82,17 +94,40 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
     @Volatile
     private var remoteDescriptionSet = false
 
+    private fun cancelIdleFactoryDisposeLocked() {
+        idleFactoryDisposeJob?.cancel()
+        idleFactoryDisposeJob = null
+    }
+
+    private fun scheduleIdleFactoryDisposeLocked() {
+        if (released || idleFactoryDisposeDelayMs <= 0L) return
+        if (factory == null && adm == null) return
+        val hasSession = synchronized(sessionLock) {
+            peerConnection != null || activeSessionId != 0L || localTrack != null || audioSource != null
+        }
+        if (hasSession) return
+        idleFactoryDisposeJob?.cancel()
+        idleFactoryDisposeJob = scope.launch {
+            delay(idleFactoryDisposeDelayMs)
+            disposeFactoryIfIdle()
+        }
+    }
+
     private fun ensureFactory(): PeerConnectionFactory? {
-        factory?.let { return it }
-        synchronized(this) {
-            factory?.let { return it }
-            return try {
-                val module = AudioDeviceModule(AudioLayer.kPlatformDefaultAudio)
+        if (released) return null
+        return synchronized(factoryLock) {
+            if (released) return@synchronized null
+            cancelIdleFactoryDisposeLocked()
+            factory?.let { return@synchronized it }
+            var module: AudioDeviceModule? = null
+            try {
+                module = AudioDeviceModule(AudioLayer.kPlatformDefaultAudio)
                 val created = PeerConnectionFactory(module)
                 adm = module
                 factory = created
                 created
             } catch (_: Throwable) {
+                runCatching { module?.dispose() }
                 null
             }
         }
@@ -154,37 +189,64 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
     override fun availableAudioRoutes(): List<VoiceAudioRoute> = listOf(VoiceAudioRoute.DEFAULT)
 
     override fun refreshDevices(): Pair<List<VoiceAudioDevice>, List<VoiceAudioDevice>> = try {
-        ensureFactory()
-        val rawCaptures = adm?.recordingDevices ?: MediaDevices.getAudioCaptureDevices()
-        val rawRenders = adm?.playoutDevices ?: MediaDevices.getAudioRenderDevices()
-        val preferredCaptureIdx = rawCaptures.indexOfFirst { !isLikelyVirtualCaptureDevice(it.name) }
-            .let { if (it >= 0) it else 0 }
-        val captures = rawCaptures.mapIndexed { idx, d ->
-            VoiceAudioDevice(id = d.descriptor, name = d.name, isDefault = idx == preferredCaptureIdx)
+        synchronized(factoryLock) {
+            if (released) return emptyList<VoiceAudioDevice>() to emptyList()
+            activeOps += 1
+            try {
+                ensureFactory()
+                val rawCaptures = adm?.recordingDevices ?: MediaDevices.getAudioCaptureDevices()
+                val rawRenders = adm?.playoutDevices ?: MediaDevices.getAudioRenderDevices()
+                val preferredCaptureIdx = rawCaptures.indexOfFirst { !isLikelyVirtualCaptureDevice(it.name) }
+                    .let { if (it >= 0) it else 0 }
+                val captures = rawCaptures.mapIndexed { idx, d ->
+                    VoiceAudioDevice(id = d.descriptor, name = d.name, isDefault = idx == preferredCaptureIdx)
+                }
+                val renders = rawRenders.mapIndexed { idx, d ->
+                    VoiceAudioDevice(id = d.descriptor, name = d.name, isDefault = idx == 0)
+                }
+                scheduleIdleFactoryDisposeLocked()
+                captures to renders
+            } finally {
+                activeOps = (activeOps - 1).coerceAtLeast(0)
+            }
         }
-        val renders = rawRenders.mapIndexed { idx, d ->
-            VoiceAudioDevice(id = d.descriptor, name = d.name, isDefault = idx == 0)
-        }
-        captures to renders
     } catch (_: Throwable) {
         emptyList<VoiceAudioDevice>() to emptyList()
     }
 
     override fun selectInputDevice(id: String) {
         selectedInputId = id
-        ensureFactory()
-        runCatching {
-            val module = adm ?: return
-            applyRecordingDevice(module, restartIfActive = true)
+        synchronized(factoryLock) {
+            if (released) return
+            activeOps += 1
+            try {
+                ensureFactory()
+                runCatching {
+                    val module = adm ?: return
+                    applyRecordingDevice(module, restartIfActive = true)
+                }
+                scheduleIdleFactoryDisposeLocked()
+            } finally {
+                activeOps = (activeOps - 1).coerceAtLeast(0)
+            }
         }
     }
 
     override fun selectOutputDevice(id: String) {
         selectedOutputId = id
-        ensureFactory()
-        runCatching {
-            val module = adm ?: return
-            applyPlayoutDevice(module, restartIfActive = true)
+        synchronized(factoryLock) {
+            if (released) return
+            activeOps += 1
+            try {
+                ensureFactory()
+                runCatching {
+                    val module = adm ?: return
+                    applyPlayoutDevice(module, restartIfActive = true)
+                }
+                scheduleIdleFactoryDisposeLocked()
+            } finally {
+                activeOps = (activeOps - 1).coerceAtLeast(0)
+            }
         }
     }
 
@@ -210,16 +272,6 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
             pendingRemoteIce.clear()
         }
 
-        val f = ensureFactory()
-        if (f == null) {
-            onMediaError("webrtc_native_init_failed")
-            return
-        }
-        adm?.let { module ->
-            runCatching { applyRecordingDevice(module, restartIfActive = false) }
-            runCatching { applyPlayoutDevice(module, restartIfActive = false) }
-        }
-
         val config = RTCConfiguration()
         iceServers.forEach { server ->
             val rtcServer = RTCIceServer().apply {
@@ -230,167 +282,236 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
             config.iceServers.add(rtcServer)
         }
 
-        val pc = try {
-            f.createPeerConnection(
-                config,
-                object : PeerConnectionObserver {
-                    override fun onIceCandidate(candidate: RTCIceCandidate?) {
-                        if (activeSessionId != mySessionId) return
-                        if (candidate != null) {
-                            onLocalIce(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex)
+        val pc: RTCPeerConnection
+        var setupError: String? = null
+        val createdPc: RTCPeerConnection? = synchronized(factoryLock) {
+            if (released || activeSessionId != mySessionId) {
+                return
+            }
+            activeOps += 1
+            try {
+            val f = ensureFactory()
+            if (f == null) {
+                setupError = "webrtc_native_init_failed"
+                return@synchronized null
+            }
+            adm?.let { module ->
+                runCatching { applyRecordingDevice(module, restartIfActive = false) }
+                runCatching { applyPlayoutDevice(module, restartIfActive = false) }
+            }
+            var builtPc: RTCPeerConnection? = null
+            var builtSrc: AudioTrackSource? = null
+            var builtTrack: AudioTrack? = null
+            try {
+                builtPc = f.createPeerConnection(
+                    config,
+                    object : PeerConnectionObserver {
+                        override fun onIceCandidate(candidate: RTCIceCandidate?) {
+                            if (activeSessionId != mySessionId) return
+                            if (candidate != null) {
+                                onLocalIce(candidate.sdp, candidate.sdpMid, candidate.sdpMLineIndex)
+                            }
                         }
-                    }
 
-                    override fun onIceConnectionChange(state: RTCIceConnectionState?) {
-                        if (activeSessionId != mySessionId) return
-                        currentIceState = state?.name?.lowercase() ?: "unknown"
-                        val connected = state == RTCIceConnectionState.CONNECTED || state == RTCIceConnectionState.COMPLETED
-                        qualityCallback?.invoke(
-                            VoiceCallQuality(
-                                signalBars = if (connected) 2 else 1,
-                                iceState = currentIceState,
-                            ),
-                        )
+                        override fun onIceConnectionChange(state: RTCIceConnectionState?) {
+                            if (activeSessionId != mySessionId) return
+                            currentIceState = state?.name?.lowercase() ?: "unknown"
+                            val connected = state == RTCIceConnectionState.CONNECTED || state == RTCIceConnectionState.COMPLETED
+                            qualityCallback?.invoke(
+                                VoiceCallQuality(
+                                    signalBars = if (connected) 2 else 1,
+                                    iceState = currentIceState,
+                                ),
+                            )
+                        }
+                    },
+                )
+                val options = AudioOptions().apply {
+                    echoCancellation = true
+                    autoGainControl = true
+                    noiseSuppression = true
+                    highpassFilter = true
+                }
+                builtSrc = f.createAudioSource(options)
+                builtTrack = f.createAudioTrack("hikaria-mic", builtSrc)
+                builtTrack.setEnabled(!currentMuted)
+                val attached = synchronized(sessionLock) {
+                    if (released || activeSessionId != mySessionId) {
+                        false
+                    } else {
+                        peerConnection = builtPc
+                        audioSource = builtSrc
+                        localTrack = builtTrack
+                        true
                     }
-                },
-            )
-        } catch (t: Throwable) {
-            onMediaError(t.message ?: "peer_connection_failed")
-            return
-        }
-        val options = AudioOptions().apply {
-            echoCancellation = true
-            autoGainControl = true
-            noiseSuppression = true
-            highpassFilter = true
-        }
-        val src = f.createAudioSource(options)
-        val track = f.createAudioTrack("hikaria-mic", src)
-        track.setEnabled(!currentMuted)
-        val attached = synchronized(sessionLock) {
-            if (activeSessionId != mySessionId) {
-                false
-            } else {
-                peerConnection = pc
-                audioSource = src
-                localTrack = track
-                true
+                }
+                if (!attached) {
+                    runCatching { builtTrack.dispose() }
+                    runCatching { builtSrc.dispose() }
+                    runCatching { builtPc.close() }
+                    return@synchronized null
+                }
+                builtPc.addTrack(builtTrack, listOf("hikaria-voice"))
+                val targetPc = builtPc
+                targetPc.createOffer(
+                    RTCOfferOptions(),
+                    object : CreateSessionDescriptionObserver {
+                        override fun onSuccess(description: RTCSessionDescription?) {
+                            if (released || activeSessionId != mySessionId || peerConnection !== targetPc) return
+                            if (description == null) {
+                                onMediaError("empty_local_offer")
+                                return
+                            }
+                            targetPc.setLocalDescription(
+                                description,
+                                object : SetSessionDescriptionObserver {
+                                    override fun onSuccess() {
+                                        if (released || activeSessionId != mySessionId || peerConnection !== targetPc) return
+                                        onLocalOffer(description.sdp)
+                                    }
+
+                                    override fun onFailure(error: String?) {
+                                        if (released || activeSessionId != mySessionId || peerConnection !== targetPc) return
+                                        onMediaError(error ?: "set_local_desc_failed")
+                                    }
+                                },
+                            )
+                        }
+
+                        override fun onFailure(error: String?) {
+                            if (released || activeSessionId != mySessionId || peerConnection !== targetPc) return
+                            onMediaError(error ?: "create_offer_failed")
+                        }
+                    },
+                )
+                targetPc
+            } catch (t: Throwable) {
+                synchronized(sessionLock) {
+                    if (peerConnection === builtPc) peerConnection = null
+                    if (audioSource === builtSrc) audioSource = null
+                    if (localTrack === builtTrack) localTrack = null
+                }
+                runCatching { builtTrack?.dispose() }
+                runCatching { builtSrc?.dispose() }
+                runCatching { builtPc?.close() }
+                setupError = t.message ?: "peer_connection_failed"
+                null
+            }
+            } finally {
+                activeOps = (activeOps - 1).coerceAtLeast(0)
             }
         }
-        if (!attached) {
-            runCatching { track.dispose() }
-            runCatching { src.dispose() }
-            runCatching { pc.close() }
+        if (setupError != null) {
+            onMediaError(setupError!!)
             return
         }
-        pc.addTrack(track, listOf("hikaria-voice"))
-
-        pc.createOffer(
-            RTCOfferOptions(),
-            object : CreateSessionDescriptionObserver {
-                override fun onSuccess(description: RTCSessionDescription?) {
-                    if (activeSessionId != mySessionId || peerConnection !== pc) return
-                    if (description == null) {
-                        onMediaError("empty_local_offer")
-                        return
-                    }
-                    pc.setLocalDescription(
-                        description,
-                        object : SetSessionDescriptionObserver {
-                            override fun onSuccess() {
-                                if (activeSessionId != mySessionId || peerConnection !== pc) return
-                                onLocalOffer(description.sdp)
-                            }
-
-                            override fun onFailure(error: String?) {
-                                if (activeSessionId != mySessionId || peerConnection !== pc) return
-                                onMediaError(error ?: "set_local_desc_failed")
-                            }
-                        },
-                    )
-                }
-
-                override fun onFailure(error: String?) {
-                    if (activeSessionId != mySessionId || peerConnection !== pc) return
-                    onMediaError(error ?: "create_offer_failed")
-                }
-            },
-        )
+        if (createdPc == null) return
+        pc = createdPc
 
         startStatsPolling(pc, mySessionId)
     }
 
     override fun applyRemoteAnswer(sdp: String) {
-        val pc = peerConnection ?: return
-        val mySessionId = activeSessionId
-        if (mySessionId == 0L || sdp.isBlank()) return
-        synchronized(remoteIceLock) {
-            if (activeSessionId != mySessionId || peerConnection !== pc) return
-            remoteDescriptionSet = false
-        }
-        runCatching {
-            val desc = RTCSessionDescription(RTCSdpType.ANSWER, sdp)
-            pc.setRemoteDescription(
-                desc,
-                object : SetSessionDescriptionObserver {
-                    override fun onSuccess() {
-                        val queued = synchronized(remoteIceLock) {
-                            if (activeSessionId != mySessionId || peerConnection !== pc) return
-                            remoteDescriptionSet = true
-                            val copy = pendingRemoteIce.toList()
-                            pendingRemoteIce.clear()
-                            copy
-                        }
-                        queued.forEach { queuedCandidate ->
-                            if (activeSessionId != mySessionId || peerConnection !== pc) return
-                            runCatching { pc.addIceCandidate(queuedCandidate) }
-                        }
-                    }
+        if (sdp.isBlank()) return
+        synchronized(factoryLock) {
+            if (released) return
+            val pc = peerConnection ?: return
+            val mySessionId = activeSessionId
+            if (mySessionId == 0L) return
+            synchronized(remoteIceLock) {
+                if (activeSessionId != mySessionId || peerConnection !== pc) return
+                remoteDescriptionSet = false
+            }
+            activeOps += 1
+            try {
+                runCatching {
+                    val desc = RTCSessionDescription(RTCSdpType.ANSWER, sdp)
+                    pc.setRemoteDescription(
+                        desc,
+                        object : SetSessionDescriptionObserver {
+                            override fun onSuccess() {
+                                val queued = synchronized(remoteIceLock) {
+                                    if (released || activeSessionId != mySessionId || peerConnection !== pc) return
+                                    remoteDescriptionSet = true
+                                    val copy = pendingRemoteIce.toList()
+                                    pendingRemoteIce.clear()
+                                    copy
+                                }
+                                if (queued.isNotEmpty()) {
+                                    // Replay off the WebRTC signaling thread so acquiring factoryLock can
+                                    // never deadlock against stopSession() calling pc.close().
+                                    scope.launch {
+                                        for (queuedCandidate in queued) {
+                                            synchronized(factoryLock) {
+                                                if (released || activeSessionId != mySessionId || peerConnection !== pc) {
+                                                    return@launch
+                                                }
+                                                runCatching { pc.addIceCandidate(queuedCandidate) }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
 
-                    override fun onFailure(error: String?) {
-                        val errCb = synchronized(sessionLock) {
-                            if (activeSessionId == mySessionId && peerConnection === pc) mediaErrorCallback else null
-                        }
-                        synchronized(remoteIceLock) {
-                            if (activeSessionId != mySessionId || peerConnection !== pc) return
-                            remoteDescriptionSet = false
-                            pendingRemoteIce.clear()
-                        }
-                        if (errCb != null) {
-                            scope.launch { errCb(error ?: "set_remote_desc_failed") }
-                        }
-                    }
-                },
-            )
+                            override fun onFailure(error: String?) {
+                                val errCb = synchronized(sessionLock) {
+                                    if (activeSessionId == mySessionId && peerConnection === pc) mediaErrorCallback else null
+                                }
+                                synchronized(remoteIceLock) {
+                                    if (activeSessionId != mySessionId || peerConnection !== pc) return
+                                    remoteDescriptionSet = false
+                                    pendingRemoteIce.clear()
+                                }
+                                if (errCb != null) {
+                                    scope.launch { errCb(error ?: "set_remote_desc_failed") }
+                                }
+                            }
+                        },
+                    )
+                }
+            } finally {
+                activeOps = (activeOps - 1).coerceAtLeast(0)
+            }
         }
     }
 
     override fun addRemoteIceCandidate(candidate: String, sdpMid: String?, sdpMLineIndex: Int?) {
-        val pc = peerConnection ?: return
-        val mySessionId = activeSessionId
-        if (mySessionId == 0L) return
         val iceCandidate = RTCIceCandidate(sdpMid.orEmpty(), sdpMLineIndex ?: 0, candidate)
-        val shouldQueue = synchronized(remoteIceLock) {
-            if (activeSessionId != mySessionId || peerConnection !== pc) return
-            if (remoteDescriptionSet) {
-                false
-            } else {
-                if (pendingRemoteIce.size >= 256) pendingRemoteIce.removeFirst()
-                pendingRemoteIce.addLast(iceCandidate)
-                true
+        synchronized(factoryLock) {
+            if (released) return
+            val pc = peerConnection ?: return
+            val mySessionId = activeSessionId
+            if (mySessionId == 0L) return
+            val shouldQueue = synchronized(remoteIceLock) {
+                if (activeSessionId != mySessionId || peerConnection !== pc) return
+                if (remoteDescriptionSet) {
+                    false
+                } else {
+                    if (pendingRemoteIce.size >= 256) pendingRemoteIce.removeFirst()
+                    pendingRemoteIce.addLast(iceCandidate)
+                    true
+                }
             }
-        }
-        if (shouldQueue) return
-        if (activeSessionId == mySessionId && peerConnection === pc) {
-            runCatching {
-                pc.addIceCandidate(iceCandidate)
+            if (shouldQueue) return
+            activeOps += 1
+            try {
+                if (!released && activeSessionId == mySessionId && peerConnection === pc) {
+                    runCatching {
+                        pc.addIceCandidate(iceCandidate)
+                    }
+                }
+            } finally {
+                activeOps = (activeOps - 1).coerceAtLeast(0)
             }
         }
     }
 
     override fun setMuted(muted: Boolean) {
         currentMuted = muted
-        runCatching { localTrack?.setEnabled(!muted) }
+        synchronized(factoryLock) {
+            if (released) return
+            runCatching { localTrack?.setEnabled(!muted) }
+        }
     }
 
     override fun setAudioRoute(route: VoiceAudioRoute) = Unit
@@ -451,94 +572,107 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
     private fun startStatsPolling(pc: RTCPeerConnection, sessionId: Long) {
         statsJob?.cancel()
         statsJob = scope.launch {
-            while (isActive && activeSessionId == sessionId && peerConnection === pc) {
+            while (isActive && !released && activeSessionId == sessionId && peerConnection === pc) {
                 runCatching {
-                    pc.getStats { report ->
-                        var selectedPairId: String? = null
-                        for (stat in report.stats.values) {
-                            if (stat.type.name == "TRANSPORT" || stat.type.name == "transport") {
-                                val pairId = stat.attributes["selectedCandidatePairId"] as? String
-                                if (!pairId.isNullOrEmpty()) {
-                                    selectedPairId = pairId
-                                    break
-                                }
-                            }
+                    synchronized(factoryLock) {
+                        if (released || activeSessionId != sessionId || peerConnection !== pc) {
+                            return@synchronized
                         }
-
-                        var rttMs: Int? = null
-                        var bestPairScore = Long.MIN_VALUE
-                        var bestPairRtt: Int? = null
-                        var remoteLvl = 0f
-                        var localLvl = 0f
-                        var txPackets = 0L
-                        var rxPackets = 0L
-                        val iceConnected = currentIceState == "connected" || currentIceState == "completed"
-
-                        for (stat in report.stats.values) {
-                            val members = stat.attributes
-                            when (stat.type.name) {
-                                "CANDIDATE_PAIR", "candidate-pair" -> {
-                                    val rttSec = (members["currentRoundTripTime"] as? Number)?.toDouble()
-                                    val candidateRttMs = rttSec?.let { (it * 1000.0).toInt() }
-                                    if (selectedPairId != null && stat.id == selectedPairId) {
-                                        if (iceConnected && candidateRttMs != null) {
-                                            rttMs = candidateRttMs
-                                        }
-                                    } else if (selectedPairId == null && members["state"] == "succeeded") {
-                                        val writableBonus = if (members["writable"] == true) 1_000_000_000_000L else 0L
-                                        val nominatedBonus = if (members["nominated"] == true) 100_000_000_000L else 0L
-                                        val bytes = ((members["bytesSent"] as? Number)?.toLong() ?: 0L) +
-                                            ((members["bytesReceived"] as? Number)?.toLong() ?: 0L)
-                                        val score = writableBonus + nominatedBonus + bytes
-                                        if (score > bestPairScore) {
-                                            bestPairScore = score
-                                            bestPairRtt = candidateRttMs
+                        activeOps += 1
+                        try {
+                            pc.getStats { report ->
+                                if (released || activeSessionId != sessionId || peerConnection !== pc) {
+                                    return@getStats
+                                }
+                                var selectedPairId: String? = null
+                                for (stat in report.stats.values) {
+                                    if (stat.type.name == "TRANSPORT" || stat.type.name == "transport") {
+                                        val pairId = stat.attributes["selectedCandidatePairId"] as? String
+                                        if (!pairId.isNullOrEmpty()) {
+                                            selectedPairId = pairId
+                                            break
                                         }
                                     }
                                 }
-                                "OUTBOUND_RTP", "outbound-rtp" -> {
-                                    if (members["kind"] == "audio") {
-                                        txPackets = (members["packetsSent"] as? Number)?.toLong() ?: txPackets
+
+                                var rttMs: Int? = null
+                                var bestPairScore = Long.MIN_VALUE
+                                var bestPairRtt: Int? = null
+                                var remoteLvl = 0f
+                                var localLvl = 0f
+                                var txPackets = 0L
+                                var rxPackets = 0L
+                                val iceConnected = currentIceState == "connected" || currentIceState == "completed"
+
+                                for (stat in report.stats.values) {
+                                    val members = stat.attributes
+                                    when (stat.type.name) {
+                                        "CANDIDATE_PAIR", "candidate-pair" -> {
+                                            val rttSec = (members["currentRoundTripTime"] as? Number)?.toDouble()
+                                            val candidateRttMs = rttSec?.let { (it * 1000.0).toInt() }
+                                            if (selectedPairId != null && stat.id == selectedPairId) {
+                                                if (iceConnected && candidateRttMs != null) {
+                                                    rttMs = candidateRttMs
+                                                }
+                                            } else if (selectedPairId == null && members["state"] == "succeeded") {
+                                                val writableBonus = if (members["writable"] == true) 1_000_000_000_000L else 0L
+                                                val nominatedBonus = if (members["nominated"] == true) 100_000_000_000L else 0L
+                                                val bytes = ((members["bytesSent"] as? Number)?.toLong() ?: 0L) +
+                                                    ((members["bytesReceived"] as? Number)?.toLong() ?: 0L)
+                                                val score = writableBonus + nominatedBonus + bytes
+                                                if (score > bestPairScore) {
+                                                    bestPairScore = score
+                                                    bestPairRtt = candidateRttMs
+                                                }
+                                            }
+                                        }
+                                        "OUTBOUND_RTP", "outbound-rtp" -> {
+                                            if (members["kind"] == "audio") {
+                                                txPackets = (members["packetsSent"] as? Number)?.toLong() ?: txPackets
+                                            }
+                                        }
+                                        "INBOUND_RTP", "inbound-rtp" -> {
+                                            if (members["kind"] == "audio") {
+                                                rxPackets = (members["packetsReceived"] as? Number)?.toLong() ?: rxPackets
+                                                val lvl = (members["audioLevel"] as? Number)?.toFloat()
+                                                if (lvl != null) remoteLvl = lvl.coerceIn(0f, 1f)
+                                            }
+                                        }
+                                        "MEDIA_SOURCE", "media-source" -> {
+                                            if (members["kind"] == "audio") {
+                                                val lvl = (members["audioLevel"] as? Number)?.toFloat()
+                                                if (lvl != null) localLvl = lvl.coerceIn(0f, 1f)
+                                            }
+                                        }
                                     }
                                 }
-                                "INBOUND_RTP", "inbound-rtp" -> {
-                                    if (members["kind"] == "audio") {
-                                        rxPackets = (members["packetsReceived"] as? Number)?.toLong() ?: rxPackets
-                                        val lvl = (members["audioLevel"] as? Number)?.toFloat()
-                                        if (lvl != null) remoteLvl = lvl.coerceIn(0f, 1f)
-                                    }
+                                if (rttMs == null && iceConnected) {
+                                    rttMs = bestPairRtt
                                 }
-                                "MEDIA_SOURCE", "media-source" -> {
-                                    if (members["kind"] == "audio") {
-                                        val lvl = (members["audioLevel"] as? Number)?.toFloat()
-                                        if (lvl != null) localLvl = lvl.coerceIn(0f, 1f)
-                                    }
+                                val bars = when {
+                                    !iceConnected -> 1
+                                    rttMs == null -> 2
+                                    rttMs < 90 -> 4
+                                    rttMs < 200 -> 3
+                                    rttMs < 400 -> 2
+                                    else -> 1
+                                }
+                                if (!released && activeSessionId == sessionId && peerConnection === pc) {
+                                    qualityCallback?.invoke(
+                                        VoiceCallQuality(
+                                            signalBars = bars,
+                                            rttMs = if (iceConnected) rttMs else null,
+                                            iceState = currentIceState,
+                                            remoteAudioLevel = remoteLvl,
+                                            localAudioLevel = localLvl,
+                                            txPackets = txPackets,
+                                            rxPackets = rxPackets,
+                                        ),
+                                    )
                                 }
                             }
-                        }
-                        if (rttMs == null && iceConnected) {
-                            rttMs = bestPairRtt
-                        }
-                        val bars = when {
-                            !iceConnected -> 1
-                            rttMs == null -> 2
-                            rttMs < 90 -> 4
-                            rttMs < 200 -> 3
-                            rttMs < 400 -> 2
-                            else -> 1
-                        }
-                        if (activeSessionId == sessionId && peerConnection === pc) {
-                            qualityCallback?.invoke(
-                                VoiceCallQuality(
-                                    signalBars = bars,
-                                    rttMs = if (iceConnected) rttMs else null,
-                                    iceState = currentIceState,
-                                    remoteAudioLevel = remoteLvl,
-                                    localAudioLevel = localLvl,
-                                    txPackets = txPackets,
-                                    rxPackets = rxPackets,
-                                ),
-                            )
+                        } finally {
+                            activeOps = (activeOps - 1).coerceAtLeast(0)
                         }
                     }
                 }
@@ -559,35 +693,87 @@ class DesktopVoiceCallEngine : VoiceMediaEngine {
         val oldTrack: AudioTrack?
         val oldSource: AudioTrackSource?
         val oldPc: RTCPeerConnection?
-        synchronized(sessionLock) {
-            activeSessionId = 0L
-            activeCallId = null
-            oldStats = statsJob
-            statsJob = null
-            oldTrack = localTrack
-            localTrack = null
-            oldSource = audioSource
-            audioSource = null
-            oldPc = peerConnection
-            peerConnection = null
-            qualityCallback = null
-            mediaErrorCallback = null
-            currentIceState = "idle"
-        }
-        oldStats?.cancel()
-        stopTones()
-        runCatching {
-            oldPc?.senders?.forEach { sender ->
-                runCatching { oldPc.removeTrack(sender) }
-                runCatching { sender.dispose() }
+        synchronized(factoryLock) {
+            synchronized(sessionLock) {
+                activeSessionId = 0L
+                activeCallId = null
+                oldStats = statsJob
+                statsJob = null
+                oldTrack = localTrack
+                localTrack = null
+                oldSource = audioSource
+                audioSource = null
+                oldPc = peerConnection
+                peerConnection = null
+                qualityCallback = null
+                mediaErrorCallback = null
+                currentIceState = "idle"
             }
+            oldStats?.cancel()
+            stopTones()
+            runCatching {
+                oldPc?.senders?.forEach { sender ->
+                    runCatching { oldPc.removeTrack(sender) }
+                    runCatching { sender.dispose() }
+                }
+            }
+            runCatching { oldPc?.close() }
+            runCatching { oldTrack?.dispose() }
+            runCatching { oldSource?.dispose() }
+            synchronized(remoteIceLock) {
+                remoteDescriptionSet = false
+                pendingRemoteIce.clear()
+            }
+            scheduleIdleFactoryDisposeLocked()
         }
-        runCatching { oldPc?.close() }
-        runCatching { oldTrack?.dispose() }
-        runCatching { oldSource?.dispose() }
-        synchronized(remoteIceLock) {
-            remoteDescriptionSet = false
-            pendingRemoteIce.clear()
+    }
+
+    /**
+     * Disposes idle native WebRTC [PeerConnectionFactory] and [AudioDeviceModule] instances
+     * (and their 4-6 native worker threads) when no call session or native op is active.
+     * Subsequent calls transparently recreate the factory on demand.
+     */
+    fun disposeFactoryIfIdle(): Boolean {
+        val oldFactory: PeerConnectionFactory?
+        val oldAdm: AudioDeviceModule?
+        synchronized(factoryLock) {
+            if (released || activeOps > 0) return false
+            val hasActiveSession = synchronized(sessionLock) {
+                peerConnection != null || activeSessionId != 0L || localTrack != null || audioSource != null
+            }
+            if (hasActiveSession) return false
+            if (factory == null && adm == null) return false
+            cancelIdleFactoryDisposeLocked()
+            oldFactory = factory
+            factory = null
+            oldAdm = adm
+            adm = null
+            runCatching { oldFactory?.dispose() }
+            runCatching { oldAdm?.dispose() }
         }
+        return true
+    }
+
+    internal fun hasInitializedFactoryForTest(): Boolean =
+        synchronized(factoryLock) { factory != null || adm != null }
+
+    internal fun isReleasedForTest(): Boolean = released
+
+    override fun release() {
+        val oldFactory: PeerConnectionFactory?
+        val oldAdm: AudioDeviceModule?
+        synchronized(factoryLock) {
+            if (released) return
+            released = true
+            cancelIdleFactoryDisposeLocked()
+            stopSession()
+            oldFactory = factory
+            factory = null
+            oldAdm = adm
+            adm = null
+            runCatching { oldFactory?.dispose() }
+            runCatching { oldAdm?.dispose() }
+        }
+        scope.cancel()
     }
 }

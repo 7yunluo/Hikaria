@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.onLayoutRectChanged
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.platform.LocalWindowHibernating
 import im.yunluo7.hikaria.protocol.AnimatedEmojiCatalog
 import im.yunluo7.hikaria.ui.chat.LocalChatScrollMotion
 import kotlinx.coroutines.delay
@@ -40,8 +41,8 @@ import java.util.zip.GZIPInputStream
 import kotlin.math.roundToLong
 
 private val desktopAnimatedEmojiJsonCache = ByteBudgetLruCache<String, ByteArray>(
-    maxBytes = 16L * 1024L * 1024L,
-    maxEntries = 128,
+    maxBytes = 2L * 1024L * 1024L,
+    maxEntries = 32,
 ) { it.size.toLong() }
 
 internal fun clearDesktopAnimatedEmojiCache() {
@@ -71,19 +72,43 @@ fun DesktopAnimatedEmojiView(
     playing: Boolean = true,
 ) {
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val isHibernating = LocalWindowHibernating.current
     val scrollMotion = LocalChatScrollMotion.current
     var isVisibleOnScreen by remember { mutableStateOf(true) }
+    var offscreenReleased by remember { mutableStateOf(false) }
+    LaunchedEffect(isHibernating, isVisibleOnScreen) {
+        if (isHibernating) {
+            offscreenReleased = true
+        } else if (isVisibleOnScreen) {
+            offscreenReleased = false
+        } else {
+            delay(ANIMATION_IDLE_RELEASE_DEBOUNCE_MS)
+            offscreenReleased = true
+        }
+    }
+    val leaseEnabled = !isHibernating && !offscreenReleased
     val restingProgress = remember(codepoint) { AnimatedEmojiCatalog.restingProgress(codepoint) }
     val maxLoopProgress = remember(codepoint) { AnimatedEmojiCatalog.maxLoopProgress(codepoint) }
     val poolKey = remember(codepoint) { "aemoji:$codepoint" }
-    val lease = remember(poolKey) {
-        SkottiePoolLease(poolKey, SkottieAnimationPool.tryAcquireCached(poolKey))
+    val lease = remember(poolKey, leaseEnabled) {
+        if (leaseEnabled) {
+            SkottiePoolLease(poolKey, SkottieAnimationPool.tryAcquireCached(poolKey))
+        } else {
+            null
+        }
     }
-    var active by remember(poolKey, lease) { mutableStateOf(lease.animation) }
+    var active by remember(poolKey, lease) { mutableStateOf(lease?.animation) }
     val currentTimeSec = remember(codepoint, replayToken) { mutableFloatStateOf(-1f) }
 
-    LaunchedEffect(poolKey, lease, scrollMotion) {
-        if (lease.animation != null) return@LaunchedEffect
+    LaunchedEffect(poolKey, lease, leaseEnabled, scrollMotion) {
+        if (!leaseEnabled || lease == null || lease.animation != null) return@LaunchedEffect
+        // Fast-path warm pool hit immediately without waiting for scroll settle!
+        SkottieAnimationPool.tryAcquireCached(poolKey)?.let { cached ->
+            if (lease.adopt(cached)) {
+                active = cached
+            }
+            return@LaunchedEffect
+        }
         scrollMotion?.awaitSettled()
         if (!isActive) return@LaunchedEffect
         val built = SkottieAnimationPool.acquire(poolKey) {
@@ -98,7 +123,7 @@ fun DesktopAnimatedEmojiView(
         }
     }
 
-    val shouldPlay = playing && active != null && windowFocused && isVisibleOnScreen
+    val shouldPlay = leaseEnabled && playing && active != null && windowFocused && isVisibleOnScreen
 
     LaunchedEffect(active, replayToken, shouldPlay, scrollMotion, restingProgress, maxLoopProgress) {
         val animation = active ?: return@LaunchedEffect
@@ -140,19 +165,18 @@ fun DesktopAnimatedEmojiView(
         }
     }
 
+    val visibilityModifier = modifier.onLayoutRectChanged(
+        throttleMillis = 120L,
+        debounceMillis = 120L,
+    ) { bounds ->
+        val visible = bounds.fractionVisibleInWindow() > 0f
+        if (isVisibleOnScreen != visible) {
+            isVisibleOnScreen = visible
+        }
+    }
     val currentActive = active
     if (currentActive != null) {
-        Canvas(
-            modifier = modifier.onLayoutRectChanged(
-                throttleMillis = 120L,
-                debounceMillis = 120L,
-            ) { bounds ->
-                val visible = bounds.fractionVisibleInWindow() > 0f
-                if (isVisibleOnScreen != visible) {
-                    isVisibleOnScreen = visible
-                }
-            },
-        ) {
+        Canvas(modifier = visibilityModifier) {
             // Read currentTimeSec inside draw scope so animation frames skip recomposition.
             val rawT = currentTimeSec.floatValue
             val t = if (rawT >= 0f) {
@@ -172,7 +196,7 @@ fun DesktopAnimatedEmojiView(
         }
     } else {
         Box(
-            modifier = modifier,
+            modifier = visibilityModifier,
             contentAlignment = Alignment.Center,
         ) {
             Text(

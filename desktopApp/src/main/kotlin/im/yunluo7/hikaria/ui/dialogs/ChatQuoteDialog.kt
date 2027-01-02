@@ -148,6 +148,7 @@ private fun Modifier.quoteCaptureBlock(
     captureRevision: Int,
     registry: MutableMap<String, GraphicsLayer>,
 ): Modifier {
+    if (!capturing) return this
     val layer = rememberGraphicsLayer()
     DisposableEffect(blockKey, layer, registry) {
         registry[blockKey] = layer
@@ -160,14 +161,10 @@ private fun Modifier.quoteCaptureBlock(
     return this.drawWithContent {
         @Suppress("UNUSED_VARIABLE")
         val rev = captureRevision
-        if (capturing) {
-            layer.record {
-                this@drawWithContent.drawContent()
-            }
-            drawLayer(layer)
-        } else {
+        layer.record {
             this@drawWithContent.drawContent()
         }
+        drawLayer(layer)
     }
 }
 
@@ -313,12 +310,18 @@ fun ChatQuoteDialog(
 
             val outerPadPx = with(captureDensity) { QuoteExportOuterPaddingDp.roundToPx() }
             val groupGapPx = with(captureDensity) { QuoteSenderGroupGap.roundToPx() }
-            return withContext(Dispatchers.Default) {
-                stitchDesktopQuoteSlicesToPng(
-                    slices = slices,
-                    outerPaddingPx = outerPadPx,
-                    groupGapPx = groupGapPx,
-                )
+            return try {
+                withContext(Dispatchers.Default) {
+                    stitchDesktopQuoteSlicesToPng(
+                        slices = slices,
+                        outerPaddingPx = outerPadPx,
+                        groupGapPx = groupGapPx,
+                    )
+                }
+            } finally {
+                slices.forEach { slice ->
+                    runCatching { slice.asSkiaBitmap().close() }
+                }
             }
         } finally {
             capturing = false
@@ -799,6 +802,7 @@ private fun DesktopQuoteRichText(displayBody: String) {
                                         faceId = seg.id,
                                         contentDescription = seg.label,
                                         animated = false,
+                                        targetSizeDp = with(LocalDensity.current) { faceSizeSp.toDp() },
                                         modifier = Modifier.fillMaxSize(),
                                     )
                                 }

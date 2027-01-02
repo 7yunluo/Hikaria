@@ -185,12 +185,14 @@ import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.liquid.chatMessageEdgeFadeAndBackdrop
 import im.yunluo7.hikaria.ui.liquid.liquidChatMessageEdgeBlurOverlay
 import im.yunluo7.hikaria.ui.liquid.rememberSinglePassLayerBackdrop
+import im.yunluo7.hikaria.platform.LocalWindowHibernating
 import im.yunluo7.hikaria.ui.media.DesktopMediaDecodeClock
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
 import im.yunluo7.hikaria.ui.media.LocalMediaCache
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
 import im.yunluo7.hikaria.ui.media.prewarmBundledQqFaceBitmaps
+import im.yunluo7.hikaria.ui.media.quantizeQqFaceDimensionPx
 import androidx.compose.runtime.collectAsState
 import im.yunluo7.hikaria.model.VoiceCallKind
 import im.yunluo7.hikaria.model.VoiceCallPhase
@@ -228,7 +230,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 
 private val ChatRevealEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 private val ChatRevealAnimSpec = tween<Float>(durationMillis = 220, easing = ChatRevealEasing)
@@ -462,7 +463,9 @@ internal fun buildRoomGalleryUrls(
     }
 }
 
-private val desktopQqFacesPrewarmed = AtomicBoolean(false)
+internal const val STICKER_PANEL_IDLE_UNMOUNT_MS = 120_000L
+internal const val STICKER_PANEL_PREWARM_FACE_COUNT = 64
+internal const val STICKER_PANEL_PICKER_FACE_DP = 28f
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
@@ -510,21 +513,6 @@ fun WindowScope.ChatPane(
     val messageViewportWidthDpState = remember { mutableFloatStateOf(0f) }
     val titleBarMode by remember(store) {
         derivedStateOf { store.prefsState.titleBarMode }
-    }
-
-    LaunchedEffect(Unit) {
-        if (desktopQqFacesPrewarmed.compareAndSet(false, true)) {
-            delay(300L)
-            prewarmBundledQqFaceBitmaps(
-                QqFaceCatalog.prewarmPickerFaceIds(store.localStickerIndex.recentFaceIds, limit = 96),
-            )
-            if (store.localStickerIndex.lastPanelTabKey == EMOJI_PANEL_TAB_ROAMING &&
-                store.roamingStamps.isEmpty() &&
-                !store.isLoadingStamps
-            ) {
-                store.loadRoamingStamps()
-            }
-        }
     }
 
     if (room == null) {
@@ -2147,37 +2135,73 @@ fun WindowScope.ChatPane(
                     )
                 }
 
-                // 贴纸表情面板浮层（跨会话常驻暖机 + 空闲首帧预测量，彻底消除首次弹出掉帧）
-                var stickerPanelPrewarmed by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) {
-                    if (!stickerPanelPrewarmed) {
-                        delay(850L)
-                        scrollMotionState.awaitSettled()
-                        stickerPanelPrewarmed = true
+                // 贴纸表情面板浮层：首次打开时按需挂载；关闭超过 120 秒或窗口休眠/最小化时自动卸载释放内存
+                val isHibernating = LocalWindowHibernating.current
+                // 轻量后台预热常用 64 个表情的量化缩略图（~0.25–1 MiB，与 QqFaceCell/聊天气泡共享缓存键），消除首次打开表情面板卡顿
+                LaunchedEffect(density.density, isHibernating) {
+                    if (isHibernating) return@LaunchedEffect
+                    delay(650L)
+                    val pickerFaceTargetPx = quantizeQqFaceDimensionPx(STICKER_PANEL_PICKER_FACE_DP, density.density)
+                    val topFaceIds = buildList(STICKER_PANEL_PREWARM_FACE_COUNT) {
+                        for (id in QqFaceCatalog.commonPickerIds) {
+                            if (size >= STICKER_PANEL_PREWARM_FACE_COUNT) break
+                            add(id)
+                        }
+                        if (size < STICKER_PANEL_PREWARM_FACE_COUNT) {
+                            for (id in QqFaceCatalog.superEmojiIds) {
+                                if (size >= STICKER_PANEL_PREWARM_FACE_COUNT) break
+                                if (id !in this) add(id)
+                            }
+                        }
+                    }
+                    prewarmBundledQqFaceBitmaps(topFaceIds, targetSizePx = pickerFaceTargetPx)
+                }
+                var stickerPanelMountEpoch by remember { mutableIntStateOf(0) }
+                var stickerPanelMountedInEpoch by remember(stickerPanelMountEpoch) { mutableStateOf(false) }
+                val isStickerPanelActive = stickerDropletState.isVisible || stickerDropletState.isOpen
+                LaunchedEffect(isStickerPanelActive, stickerPanelMountEpoch) {
+                    if (isStickerPanelActive) {
+                        stickerPanelMountedInEpoch = true
                     }
                 }
-                ChatStickerPanelHost(
-                    stickerDropletState = stickerDropletState,
-                    resetKey = Unit,
-                    prewarm = stickerPanelPrewarmed,
-                    messageViewportHeightDpState = messageViewportHeightDpState,
-                    messageViewportWidthDpState = messageViewportWidthDpState,
-                    insertSeqState = insertSeqState,
-                    insertFaceRequestState = insertFaceRequestState,
-                    backspaceSeqState = backspaceSeqState,
-                    onClose = { currentOnSetShowStickerPanel(false) },
-                    onMeasuredHeightPx = { heightPx ->
-                        stickerDisplacement.updateMeasuredHeight(with(density) { heightPx.toDp() })
-                    },
-                    stickerPanelContent = stickerPanelContent,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .zIndex(2f)
-                        .graphicsLayer {
-                            translationY = computeComposerBannersTranslationPx()
+                LaunchedEffect(isStickerPanelActive, isHibernating, stickerPanelMountedInEpoch) {
+                    if (isHibernating) {
+                        if (currentShowStickerPanel) {
+                            currentOnSetShowStickerPanel(false)
                         }
-                        .padding(start = 10.dp, end = 10.dp, bottom = composerWithBannersSettledDp + 6.dp),
-                )
+                        if (stickerPanelMountedInEpoch) {
+                            stickerPanelMountEpoch += 1
+                        }
+                    } else if (stickerPanelMountedInEpoch && !isStickerPanelActive) {
+                        delay(STICKER_PANEL_IDLE_UNMOUNT_MS)
+                        stickerPanelMountEpoch += 1
+                    }
+                }
+                if (!isHibernating) {
+                    ChatStickerPanelHost(
+                        stickerDropletState = stickerDropletState,
+                        resetKey = stickerPanelMountEpoch,
+                        prewarm = false,
+                        dismissImmediately = isHibernating,
+                        messageViewportHeightDpState = messageViewportHeightDpState,
+                        messageViewportWidthDpState = messageViewportWidthDpState,
+                        insertSeqState = insertSeqState,
+                        insertFaceRequestState = insertFaceRequestState,
+                        backspaceSeqState = backspaceSeqState,
+                        onClose = { currentOnSetShowStickerPanel(false) },
+                        onMeasuredHeightPx = { heightPx ->
+                            stickerDisplacement.updateMeasuredHeight(with(density) { heightPx.toDp() })
+                        },
+                        stickerPanelContent = stickerPanelContent,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .zIndex(2f)
+                            .graphicsLayer {
+                                translationY = computeComposerBannersTranslationPx()
+                            }
+                            .padding(start = 10.dp, end = 10.dp, bottom = composerWithBannersSettledDp + 6.dp),
+                    )
+                }
 
                 // 顶部透明标题栏（仅由常驻顶栏驱动 topOverlayHeightDp，避免搜索条水滴展开/收回时
                 // 顶部渐隐模糊阴影提前落下或延迟滞留）
@@ -3719,6 +3743,7 @@ private fun ChatStickerPanelHost(
     stickerDropletState: DropletAdhesionState,
     resetKey: Any?,
     prewarm: Boolean,
+    dismissImmediately: Boolean = false,
     messageViewportHeightDpState: MutableFloatState,
     messageViewportWidthDpState: MutableFloatState,
     insertSeqState: MutableIntState,
@@ -3752,6 +3777,7 @@ private fun ChatStickerPanelHost(
             resetKey = resetKey,
             premount = prewarm,
             premeasureOnMount = prewarm,
+            dismissImmediately = dismissImmediately,
             anchorPivotX = 0.08f,
             panelCornerRadius = 16.dp,
             anchorBelowGap = 8.dp,
@@ -4644,17 +4670,19 @@ private fun ChatMessageContextMenuHost(
         onRevealVideoInFolder = { msg ->
             menuAnchorState.value = null
             val firstVid = msg.files.firstOrNull { it.isVideo } ?: return@DesktopMessageContextMenu
-            val cached = mediaCache?.getCachedFileForMessageFile(
-                roomId = roomId,
-                messageId = msg.id,
-                file = firstVid,
-                resolvedUrl = firstVid.url,
-                touchAccess = false,
-            )
-            if (cached != null && cached.exists()) {
-                DesktopPlatform.openDirectoryInFileManager(cached)
-            } else {
-                store.emitLocalToast("视频尚未缓存到本地")
+            scope.launch {
+                val cached = mediaCache?.getCachedFileForMessageFileOffMain(
+                    roomId = roomId,
+                    messageId = msg.id,
+                    file = firstVid,
+                    resolvedUrl = firstVid.url,
+                    touchAccess = false,
+                )
+                if (cached != null && withContext(Dispatchers.IO) { cached.exists() }) {
+                    DesktopPlatform.openDirectoryInFileManager(cached)
+                } else {
+                    store.emitLocalToast("视频尚未缓存到本地")
+                }
             }
         },
         isVideoCached = { msg ->

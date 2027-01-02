@@ -187,6 +187,21 @@ private val roomPreviewTextCache = object : LinkedHashMap<RoomPreviewCacheKey, S
         size > MAX_ROOM_PREVIEW_CACHE_ENTRIES
 }
 
+internal fun trimRoomPreviewTextCache(aggressive: Boolean = false) {
+    synchronized(roomPreviewTextCache) {
+        if (aggressive) {
+            roomPreviewTextCache.clear()
+        } else {
+            val target = MAX_ROOM_PREVIEW_CACHE_ENTRIES / 4
+            val it = roomPreviewTextCache.entries.iterator()
+            while (roomPreviewTextCache.size > target && it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+    }
+}
+
 private fun formatRoomPreviewTextCached(
     isGroup: Boolean,
     username: String,

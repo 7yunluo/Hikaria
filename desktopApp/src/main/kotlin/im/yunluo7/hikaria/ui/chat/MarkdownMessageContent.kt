@@ -159,20 +159,61 @@ private val markdownAnnotatedCache = object : LinkedHashMap<MarkdownAnnotatedCac
         size > MAX_MARKDOWN_ANNOTATED_CACHE_ENTRIES
 }
 
-private fun parseAndProcessMarkdownBlocksCached(
+internal fun trimMarkdownUiCaches(aggressive: Boolean = false) {
+    synchronized(markdownBlocksCache) {
+        if (aggressive) {
+            markdownBlocksCache.clear()
+        } else {
+            val target = MAX_MARKDOWN_BLOCKS_CACHE_ENTRIES / 4
+            val it = markdownBlocksCache.entries.iterator()
+            while (markdownBlocksCache.size > target && it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+    }
+    synchronized(markdownAnnotatedCache) {
+        if (aggressive) {
+            markdownAnnotatedCache.clear()
+        } else {
+            val target = MAX_MARKDOWN_ANNOTATED_CACHE_ENTRIES / 4
+            val it = markdownAnnotatedCache.entries.iterator()
+            while (markdownAnnotatedCache.size > target && it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+    }
+}
+
+internal fun parseAndProcessMarkdownBlocksCached(
     content: String,
-    textOptions: ChatTextDisplayOptions,
+    textOptions: ChatTextDisplayOptions = ChatTextDisplayOptions(),
+    isStreaming: Boolean = false,
 ): List<MarkdownBlock> {
+    if (isStreaming) {
+        return MessageTextPostProcessor.processMarkdownBlocks(
+            MessageMarkdownParser.parse(content, cacheResult = false),
+            textOptions,
+        )
+    }
     val key = MarkdownBlocksCacheKey(content, textOptions)
     synchronized(markdownBlocksCache) {
         markdownBlocksCache[key]?.let { return it }
     }
-    val parsed = MessageTextPostProcessor.processMarkdownBlocks(MessageMarkdownParser.parse(content), textOptions)
+    val parsed = MessageTextPostProcessor.processMarkdownBlocks(
+        MessageMarkdownParser.parse(content, cacheResult = true),
+        textOptions,
+    )
     synchronized(markdownBlocksCache) {
         markdownBlocksCache[key] = parsed
     }
     return parsed
 }
+
+internal fun markdownBlocksCacheSizeForTest(): Int = synchronized(markdownBlocksCache) { markdownBlocksCache.size }
+
+internal fun markdownAnnotatedCacheSizeForTest(): Int = synchronized(markdownAnnotatedCache) { markdownAnnotatedCache.size }
 
 private fun containsDynamicInline(inlines: List<MarkdownInline>): Boolean {
     for (inline in inlines) {
@@ -299,6 +340,7 @@ private fun rememberDesktopMarkdownInlineFaces(
                                     faceId = face.id,
                                     contentDescription = face.label,
                                     animated = animatedFaces,
+                                    targetSizeDp = with(LocalDensity.current) { sizeSp.toDp() },
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             },
@@ -310,7 +352,7 @@ private fun rememberDesktopMarkdownInlineFaces(
     }
 }
 
-private fun buildInlineAnnotatedStringCached(
+internal fun buildInlineAnnotatedStringCached(
     lines: List<List<MarkdownInline>>,
     textColor: Color,
     linkColor: Color,
@@ -320,13 +362,14 @@ private fun buildInlineAnnotatedStringCached(
     mentionAtMeFg: Color,
     baseFontSizeSp: Float,
     previewMode: Boolean,
+    isStreaming: Boolean = false,
     revealedSpoilers: Set<String> = emptySet(),
     onRevealSpoiler: (String) -> Unit = {},
     onLinkClick: (String) -> Unit,
     onClickMention: (Long, String) -> Unit,
 ): AnnotatedString {
     val hasDynamic = lines.any { containsDynamicInline(it) }
-    if (hasDynamic) {
+    if (hasDynamic || isStreaming) {
         return buildInlineAnnotatedString(
             lines = lines,
             textColor = textColor,
@@ -385,6 +428,7 @@ internal fun MarkdownMessageContent(
     onOpenUserProfile: ((UserProfileTarget) -> Unit)? = null,
     previewMode: Boolean = false,
     staticExportMode: Boolean = false,
+    isStreaming: Boolean = false,
     selectable: Boolean = !(previewMode || staticExportMode),
     selectionState: SelectionState? = null,
     onSelectionContainerPositioned: ((LayoutCoordinates) -> Unit)? = null,
@@ -394,8 +438,8 @@ internal fun MarkdownMessageContent(
     modifier: Modifier = Modifier,
 ) {
     val textOptions = LocalChatTextDisplayOptions.current
-    val blocks = remember(content, textOptions) {
-        parseAndProcessMarkdownBlocksCached(content, textOptions)
+    val blocks = remember(content, textOptions, isStreaming) {
+        parseAndProcessMarkdownBlocksCached(content, textOptions, isStreaming = isStreaming)
     }
     val hasPlaceholderMention = remember(blocks) {
         blocksHavePlaceholderMention(blocks)
@@ -461,6 +505,7 @@ internal fun MarkdownMessageContent(
                     baseFontSizeSp = chatFontSizeSp,
                     previewMode = effectivePreview,
                     staticExportMode = staticExportMode,
+                    isStreaming = isStreaming,
                     revealedSpoilers = revealedSpoilers,
                     onRevealSpoiler = onRevealSpoiler,
                     onLinkClick = onLinkClick,
@@ -482,6 +527,7 @@ internal fun MarkdownMessageContent(
                     baseFontSizeSp = chatFontSizeSp,
                     previewMode = effectivePreview,
                     staticExportMode = staticExportMode,
+                    isStreaming = isStreaming,
                     revealedSpoilers = revealedSpoilers,
                     onRevealSpoiler = onRevealSpoiler,
                     onLinkClick = onLinkClick,
@@ -503,6 +549,7 @@ internal fun MarkdownMessageContent(
             baseFontSizeSp = chatFontSizeSp,
             previewMode = effectivePreview,
             staticExportMode = staticExportMode,
+            isStreaming = isStreaming,
             revealedSpoilers = revealedSpoilers,
             onRevealSpoiler = onRevealSpoiler,
             onLinkClick = onLinkClick,
@@ -526,6 +573,7 @@ private fun MarkdownBlockColumn(
     baseFontSizeSp: Float,
     previewMode: Boolean,
     staticExportMode: Boolean,
+    isStreaming: Boolean = false,
     revealedSpoilers: Set<String>,
     onRevealSpoiler: (String) -> Unit,
     onLinkClick: (String) -> Unit,
@@ -572,7 +620,7 @@ private fun MarkdownBlockColumn(
                         else -> 4.dp
                     }
                     val headingLines = remember(block.inlines) { listOf(block.inlines) }
-                    val annotated = remember(headingLines, textColor, linkColor, mentionLookup, selfUin, mentionAtMeBg, mentionAtMeFg, baseFontSizeSp, previewMode, revealedSpoilers) {
+                    val annotated = remember(headingLines, textColor, linkColor, mentionLookup, selfUin, mentionAtMeBg, mentionAtMeFg, baseFontSizeSp, previewMode, isStreaming, revealedSpoilers) {
                         buildInlineAnnotatedStringCached(
                             lines = headingLines,
                             textColor = textColor,
@@ -583,6 +631,7 @@ private fun MarkdownBlockColumn(
                             mentionAtMeFg = mentionAtMeFg,
                             baseFontSizeSp = baseFontSizeSp * scale,
                             previewMode = previewMode,
+                            isStreaming = isStreaming,
                             revealedSpoilers = revealedSpoilers,
                             onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = linkClickForwarder,
@@ -641,6 +690,7 @@ private fun MarkdownBlockColumn(
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
                         staticExportMode = staticExportMode,
+                        isStreaming = isStreaming,
                         revealedSpoilers = revealedSpoilers,
                         onRevealSpoiler = onRevealSpoiler,
                         onLinkClick = onLinkClick,
@@ -677,6 +727,7 @@ private fun MarkdownBlockColumn(
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
                             staticExportMode = staticExportMode,
+                            isStreaming = isStreaming,
                             revealedSpoilers = revealedSpoilers,
                             onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = onLinkClick,
@@ -706,6 +757,7 @@ private fun MarkdownBlockColumn(
                                 baseFontSizeSp = baseFontSizeSp,
                                 previewMode = previewMode,
                                 staticExportMode = staticExportMode,
+                                isStreaming = isStreaming,
                                 revealedSpoilers = revealedSpoilers,
                                 onRevealSpoiler = onRevealSpoiler,
                                 onLinkClick = onLinkClick,
@@ -720,7 +772,7 @@ private fun MarkdownBlockColumn(
                 is MarkdownBlock.Details -> {
                     var expanded by remember(block) { mutableStateOf(block.initiallyOpen) }
                     val summaryLines = remember(block.summary) { listOf(block.summary) }
-                    val summaryAnnotated = remember(summaryLines, textColor, linkColor, mentionLookup, selfUin, mentionAtMeBg, mentionAtMeFg, baseFontSizeSp, previewMode, revealedSpoilers) {
+                    val summaryAnnotated = remember(summaryLines, textColor, linkColor, mentionLookup, selfUin, mentionAtMeBg, mentionAtMeFg, baseFontSizeSp, previewMode, isStreaming, revealedSpoilers) {
                         buildInlineAnnotatedStringCached(
                             lines = summaryLines,
                             textColor = textColor,
@@ -731,6 +783,7 @@ private fun MarkdownBlockColumn(
                             mentionAtMeFg = mentionAtMeFg,
                             baseFontSizeSp = baseFontSizeSp * 0.96f,
                             previewMode = previewMode,
+                            isStreaming = isStreaming,
                             revealedSpoilers = revealedSpoilers,
                             onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = linkClickForwarder,
@@ -773,6 +826,7 @@ private fun MarkdownBlockColumn(
                                     baseFontSizeSp = baseFontSizeSp * 0.96f,
                                     previewMode = previewMode,
                                     staticExportMode = staticExportMode,
+                                    isStreaming = isStreaming,
                                     revealedSpoilers = revealedSpoilers,
                                     onRevealSpoiler = onRevealSpoiler,
                                     onLinkClick = onLinkClick,
@@ -797,6 +851,7 @@ private fun MarkdownBlockColumn(
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
                         staticExportMode = staticExportMode,
+                        isStreaming = isStreaming,
                         revealedSpoilers = revealedSpoilers,
                         onRevealSpoiler = onRevealSpoiler,
                         onLinkClick = onLinkClick,
@@ -837,6 +892,7 @@ private fun MarkdownBlockColumn(
                         baseFontSizeSp = baseFontSizeSp,
                         previewMode = previewMode,
                         staticExportMode = staticExportMode,
+                        isStreaming = isStreaming,
                         revealedSpoilers = revealedSpoilers,
                         onRevealSpoiler = onRevealSpoiler,
                         onLinkClick = onLinkClick,
@@ -886,6 +942,7 @@ private fun MarkdownBlockColumn(
                                         baseFontSizeSp = fnSizeSp,
                                         previewMode = previewMode,
                                         staticExportMode = staticExportMode,
+                                        isStreaming = isStreaming,
                                         revealedSpoilers = revealedSpoilers,
                                         onRevealSpoiler = onRevealSpoiler,
                                         onLinkClick = onLinkClick,
@@ -921,6 +978,7 @@ private fun MarkdownParagraphBlock(
     baseFontSizeSp: Float,
     previewMode: Boolean,
     staticExportMode: Boolean,
+    isStreaming: Boolean = false,
     revealedSpoilers: Set<String>,
     onRevealSpoiler: (String) -> Unit,
     onLinkClick: (String) -> Unit,
@@ -958,7 +1016,7 @@ private fun MarkdownParagraphBlock(
                 }
 
                 is ParagraphPart.TextLines -> {
-                    val annotated = remember(part.lines, textColor, linkColor, mentionLookup, selfUin, mentionAtMeBg, mentionAtMeFg, baseFontSizeSp, previewMode, revealedSpoilers) {
+                    val annotated = remember(part.lines, textColor, linkColor, mentionLookup, selfUin, mentionAtMeBg, mentionAtMeFg, baseFontSizeSp, previewMode, isStreaming, revealedSpoilers) {
                         buildInlineAnnotatedStringCached(
                             lines = part.lines,
                             textColor = textColor,
@@ -969,6 +1027,7 @@ private fun MarkdownParagraphBlock(
                             mentionAtMeFg = mentionAtMeFg,
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
+                            isStreaming = isStreaming,
                             revealedSpoilers = revealedSpoilers,
                             onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = linkClickForwarder,
@@ -1141,6 +1200,7 @@ private fun MarkdownBulletListBlock(
     baseFontSizeSp: Float,
     previewMode: Boolean,
     staticExportMode: Boolean,
+    isStreaming: Boolean = false,
     revealedSpoilers: Set<String>,
     onRevealSpoiler: (String) -> Unit,
     onLinkClick: (String) -> Unit,
@@ -1222,6 +1282,7 @@ private fun MarkdownBulletListBlock(
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
                             staticExportMode = staticExportMode,
+                            isStreaming = isStreaming,
                             revealedSpoilers = revealedSpoilers,
                             onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = onLinkClick,
@@ -1242,6 +1303,7 @@ private fun MarkdownBulletListBlock(
                             baseFontSizeSp = baseFontSizeSp,
                             previewMode = previewMode,
                             staticExportMode = staticExportMode,
+                            isStreaming = isStreaming,
                             revealedSpoilers = revealedSpoilers,
                             onRevealSpoiler = onRevealSpoiler,
                             onLinkClick = onLinkClick,
@@ -1426,6 +1488,7 @@ private fun MarkdownTableBlock(
     baseFontSizeSp: Float,
     previewMode: Boolean,
     staticExportMode: Boolean,
+    isStreaming: Boolean = false,
     revealedSpoilers: Set<String>,
     onRevealSpoiler: (String) -> Unit,
     onLinkClick: (String) -> Unit,
@@ -1557,7 +1620,7 @@ private fun MarkdownTableBlock(
                                     MarkdownTableAlignment.LEFT -> TextAlign.Start
                                 }
                                 val cellLines = remember(cell) { listOf(cell) }
-                                val annotated = remember(cellLines, textColor, linkColor, mentionLookup, selfUin, mentionAtMeBg, mentionAtMeFg, cellFontSizeSp, previewMode, revealedSpoilers) {
+                                val annotated = remember(cellLines, textColor, linkColor, mentionLookup, selfUin, mentionAtMeBg, mentionAtMeFg, cellFontSizeSp, previewMode, isStreaming, revealedSpoilers) {
                                     buildInlineAnnotatedStringCached(
                                         lines = cellLines,
                                         textColor = textColor,
@@ -1568,6 +1631,7 @@ private fun MarkdownTableBlock(
                                         mentionAtMeFg = mentionAtMeFg,
                                         baseFontSizeSp = cellFontSizeSp,
                                         previewMode = previewMode,
+                                        isStreaming = isStreaming,
                                         revealedSpoilers = revealedSpoilers,
                                         onRevealSpoiler = onRevealSpoiler,
                                         onLinkClick = linkClickForwarder,

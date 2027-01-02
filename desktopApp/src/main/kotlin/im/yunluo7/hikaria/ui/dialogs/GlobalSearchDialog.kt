@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -146,6 +147,12 @@ fun GlobalSearchDialog(
     LaunchedEffect(initialQuery) {
         if (initialQuery.isNotBlank() && !hasSearched) {
             triggerSearch(loadMore = false)
+        }
+    }
+
+    DisposableEffect(store) {
+        onDispose {
+            store.clearGlobalSearch()
         }
     }
 

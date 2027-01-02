@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -47,6 +48,8 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -56,12 +59,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -118,9 +123,11 @@ import im.yunluo7.hikaria.ui.media.loadBundledQqFaceBytes
 import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
 import im.yunluo7.hikaria.ui.media.peekBundledQqFaceBitmap
 import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
+import im.yunluo7.hikaria.ui.media.quantizeQqFaceDimensionPx
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.ButtonDefaults
@@ -1520,6 +1527,56 @@ fun StickerPanel(
     }
 }
 
+internal fun resolveQqFaceCellTargetSizePx(
+    iconSizeDp: Float,
+    density: Float,
+): Int = quantizeQqFaceDimensionPx(iconSizeDp, density)
+
+/**
+ * Binds a zero-recomposition [ChatScrollMotionState] to a sticker [LazyGridState] so animated
+ * sticker thumbnails pause smoothly during fast wheel/drag scrolling and resume immediately on settle.
+ */
+@Composable
+private fun rememberLazyGridScrollMotion(gridState: LazyGridState): ChatScrollMotionState {
+    val scrollMotion = remember(gridState) { ChatScrollMotionState() }
+    DisposableEffect(scrollMotion) {
+        onDispose { scrollMotion.reset() }
+    }
+    LaunchedEffect(gridState, scrollMotion) {
+        launch {
+            var initialized = false
+            var lastPos = -1L
+            snapshotFlow {
+                val idx = gridState.firstVisibleItemIndex.toLong()
+                val off = gridState.firstVisibleItemScrollOffset.toLong()
+                val inProgress = if (gridState.isScrollInProgress) 1L else 0L
+                (idx shl 33) or ((off and 0xFFFF_FFFFL) shl 1) or inProgress
+            }
+                .distinctUntilChanged()
+                .collect { packed ->
+                    val scrolling = (packed and 1L) != 0L
+                    val posOnly = packed ushr 1
+                    scrollMotion.onScrollInProgressChanged(scrolling)
+                    if (initialized && posOnly != lastPos) {
+                        scrollMotion.onScrollActivity()
+                    }
+                    initialized = true
+                    lastPos = posOnly
+                }
+        }
+        scrollMotion.isScrollingFlow.collect { scrolling ->
+            if (scrolling) {
+                while (true) {
+                    val remaining = scrollMotion.checkAndComputeRemainingSettleMs()
+                    if (remaining <= 0L) break
+                    delay(remaining)
+                }
+            }
+        }
+    }
+    return scrollMotion
+}
+
 @Composable
 private fun RecentStickersPage(
     items: List<RecentStickerEntry>,
@@ -1551,8 +1608,10 @@ private fun RecentStickersPage(
         }
     } else {
         val recentGridState = rememberLazyGridState()
+        val recentScrollMotion = rememberLazyGridScrollMotion(recentGridState)
         val recentThumbMaxDimPx = quantizeDecodeDimensionPx(68f, LocalDensity.current.density, minPx = 96, maxPx = 256)
         Box(modifier = Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalChatScrollMotion provides recentScrollMotion) {
             LazyVerticalGrid(
                 state = recentGridState,
                 columns = GridCells.Adaptive(minSize = 68.dp),
@@ -1722,6 +1781,7 @@ private fun RecentStickersPage(
                 }
             }
         }
+            }
             DesktopVerticalScrollbarOverlay(gridState = recentGridState, compact = true, endPadding = 6.dp)
         }
     }
@@ -1986,11 +2046,17 @@ private fun QqFaceCell(
     onClick: () -> Unit,
 ) {
     val liuli = LocalLiuliPalette.current
-    var bmp by remember(faceId) { mutableStateOf(peekBundledQqFaceBitmap(faceId)) }
-    var loadAttempted by remember(faceId) { mutableStateOf(bmp != null) }
-    LaunchedEffect(faceId) {
+    val density = LocalDensity.current.density
+    val targetSizePx = remember(iconSize, density) {
+        resolveQqFaceCellTargetSizePx(iconSize.value, density)
+    }
+    var bmp by remember(faceId, targetSizePx) {
+        mutableStateOf(peekBundledQqFaceBitmap(faceId, targetSizePx))
+    }
+    var loadAttempted by remember(faceId, targetSizePx) { mutableStateOf(bmp != null) }
+    LaunchedEffect(faceId, targetSizePx) {
         if (bmp == null) {
-            bmp = loadBundledQqFaceBitmapAsync(faceId)
+            bmp = loadBundledQqFaceBitmapAsync(faceId, targetSizePx)
             loadAttempted = true
         }
     }
@@ -2021,6 +2087,7 @@ private fun QqFaceCell(
             Image(
                 bitmap = loadedBmp,
                 contentDescription = name,
+                filterQuality = FilterQuality.Medium,
                 modifier = Modifier.size(iconSize),
             )
         } else if (loadAttempted) {
@@ -2074,8 +2141,10 @@ private fun RemoteStickerGridPage(
         }
     } else {
         val remoteGridState = rememberLazyGridState()
+        val remoteScrollMotion = rememberLazyGridScrollMotion(remoteGridState)
         val remoteThumbMaxDimPx = quantizeDecodeDimensionPx(minCellSize.value, LocalDensity.current.density, minPx = 96, maxPx = 256)
         Box(modifier = Modifier.fillMaxSize()) {
+            CompositionLocalProvider(LocalChatScrollMotion provides remoteScrollMotion) {
             LazyVerticalGrid(
                 state = remoteGridState,
                 columns = GridCells.Adaptive(minSize = minCellSize),
@@ -2149,6 +2218,7 @@ private fun RemoteStickerGridPage(
                 }
             }
         }
+            }
             DesktopVerticalScrollbarOverlay(gridState = remoteGridState, compact = true, endPadding = 6.dp)
         }
     }
@@ -2330,12 +2400,14 @@ private fun LocalStickerPackPage(
             }
         } else {
             val localPackGridState = rememberLazyGridState()
+            val localPackScrollMotion = rememberLazyGridScrollMotion(localPackGridState)
             val localThumbMaxDimPx = quantizeDecodeDimensionPx(68f, LocalDensity.current.density, minPx = 96, maxPx = 256)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
             ) {
+                CompositionLocalProvider(LocalChatScrollMotion provides localPackScrollMotion) {
                 LazyVerticalGrid(
                     state = localPackGridState,
                     columns = GridCells.Adaptive(minSize = 68.dp),
@@ -2425,6 +2497,7 @@ private fun LocalStickerPackPage(
                             }
                         }
                     }
+                }
                 }
                 }
                 DesktopVerticalScrollbarOverlay(gridState = localPackGridState, compact = true, endPadding = 6.dp)

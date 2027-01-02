@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -101,6 +102,13 @@ fun GroupAlbumDialog(
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
+    }
+    DisposableEffect(downloadClient) {
+        onDispose {
+            runCatching { downloadClient.dispatcher.cancelAll() }
+            runCatching { downloadClient.connectionPool.evictAll() }
+            runCatching { downloadClient.dispatcher.executorService.shutdown() }
+        }
     }
 
     var albums by remember(roomId) { mutableStateOf<List<GroupAlbum>>(emptyList()) }

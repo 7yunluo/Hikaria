@@ -77,6 +77,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -104,6 +105,7 @@ import im.yunluo7.hikaria.ui.media.computeVisibleTiles
 import im.yunluo7.hikaria.ui.media.detectImageExtension
 import im.yunluo7.hikaria.ui.media.mediaDecodeDispatcher
 import im.yunluo7.hikaria.ui.media.mediaFileIoDispatcher
+import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.media.resolveLocalMediaFile
 import im.yunluo7.hikaria.ui.media.shouldUseTiledDetail
 import kotlinx.coroutines.CoroutineStart
@@ -132,6 +134,13 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val BASE_DOUBLE_TAP_ZOOM_SCALE = 3.0f
+
+internal fun computeViewerBaseMaxDimensionPx(
+    isOriginalReady: Boolean,
+    viewportWidthPx: Int = 0,
+    viewportHeightPx: Int = 0,
+    density: Float = 1f,
+): Int = if (isOriginalReady) 2560 else 1280
 private const val MIN_VIEWER_SCALE = 0.75f
 private const val BASE_MAX_VIEWER_SCALE = 4.0f
 private const val MIN_DRAG_DISMISS_ALPHA = 0.35f
@@ -972,7 +981,15 @@ private fun ZoomableDesktopImagePage(
         }
     }
 
-    val baseMaxDimensionPx = if (isOriginalReady) 2560 else 1280
+    val windowContainerSize = LocalWindowInfo.current.containerSize
+    val effectiveViewportW = containerSize.width.takeIf { it > 0 } ?: windowContainerSize.width
+    val effectiveViewportH = containerSize.height.takeIf { it > 0 } ?: windowContainerSize.height
+    val baseMaxDimensionPx = computeViewerBaseMaxDimensionPx(
+        isOriginalReady = isOriginalReady,
+        viewportWidthPx = effectiveViewportW,
+        viewportHeightPx = effectiveViewportH,
+        density = density.density,
+    )
     val baseBitmapSize = remember(imageSize, baseMaxDimensionPx) {
         if (imageSize.width > 0 && imageSize.height > 0) {
             val (bw, bh) = computeDownsampledSize(imageSize.width, imageSize.height, baseMaxDimensionPx)
@@ -1101,6 +1118,7 @@ private fun ZoomableDesktopImagePage(
                 offsetY = currentOffset.y + dragY,
                 rotationDeg = rotationDeg,
             )
+            session.updateVisibleTilePriority(visibleTiles.map { it.key })
             for (spec in visibleTiles) {
                 if (!session.hasCachedTile(spec.key)) {
                     val decoded = withContext(mediaDecodeDispatcher) {
@@ -1111,6 +1129,8 @@ private fun ZoomableDesktopImagePage(
                     }
                 }
             }
+            // Refresh center-first MRU ordering after decoding outer tiles.
+            session.updateVisibleTilePriority(visibleTiles.map { it.key })
         }
     }
 

@@ -289,7 +289,7 @@ object WindowsImeBridge {
         val hwndValue: Long,
         val hwnd: HWND,
         val canvasHwnd: HWND?,
-        val layer: SkiaLayer,
+        @Volatile var layer: SkiaLayer?,
         @Volatile var originalWndProc: Pointer?,
         val callback: WinUser.WindowProc,
         @Volatile var hasActiveInput: Boolean = false,
@@ -303,6 +303,11 @@ object WindowsImeBridge {
         val edtSyncQueued: AtomicBoolean = AtomicBoolean(false),
         val postStartCompQueued: AtomicBoolean = AtomicBoolean(false),
         val nativeSyncQueued: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var focusListener: FocusAdapter? = null,
+        @Volatile var keyListener: KeyAdapter? = null,
+        @Volatile var mouseListener: MouseAdapter? = null,
+        @Volatile var inputMethodListener: InputMethodListener? = null,
+        @Volatile var componentListener: ComponentAdapter? = null,
     )
 
     fun install() {
@@ -427,64 +432,80 @@ object WindowsImeBridge {
     }
 
     private fun installAwtSyncListeners(entry: ImeHookEntry) {
-        val canvas = entry.layer.canvas
-        canvas.addFocusListener(
-            object : FocusAdapter() {
-                override fun focusGained(e: FocusEvent?) {
-                    scheduleEdtSync(entry, allowImeRecovery = true)
-                }
+        val canvas = entry.layer?.canvas ?: return
+        val focusListener = object : FocusAdapter() {
+            override fun focusGained(e: FocusEvent?) {
+                scheduleEdtSync(entry, allowImeRecovery = true)
+            }
 
-                override fun focusLost(e: FocusEvent?) {
-                    if (e?.isTemporary != true) {
-                        scheduleEdtSync(entry, allowImeRecovery = false)
-                    }
-                }
-            },
-        )
-        canvas.addKeyListener(
-            object : KeyAdapter() {
-                override fun keyPressed(e: KeyEvent?) {
+            override fun focusLost(e: FocusEvent?) {
+                if (e?.isTemporary != true) {
                     scheduleEdtSync(entry, allowImeRecovery = false)
                 }
+            }
+        }
+        val keyListener = object : KeyAdapter() {
+            override fun keyPressed(e: KeyEvent?) {
+                scheduleEdtSync(entry, allowImeRecovery = false)
+            }
 
-                override fun keyReleased(e: KeyEvent?) {
-                    scheduleEdtSync(entry, allowImeRecovery = false)
-                }
-            },
-        )
-        canvas.addMouseListener(
-            object : MouseAdapter() {
-                override fun mousePressed(e: MouseEvent?) {
-                    scheduleEdtSync(entry, allowImeRecovery = false)
-                }
+            override fun keyReleased(e: KeyEvent?) {
+                scheduleEdtSync(entry, allowImeRecovery = false)
+            }
+        }
+        val mouseListener = object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent?) {
+                scheduleEdtSync(entry, allowImeRecovery = false)
+            }
 
-                override fun mouseReleased(e: MouseEvent?) {
-                    scheduleEdtSync(entry, allowImeRecovery = true)
-                }
-            },
-        )
-        canvas.addInputMethodListener(
-            object : InputMethodListener {
-                override fun inputMethodTextChanged(event: InputMethodEvent?) {
-                    scheduleEdtSync(entry, allowImeRecovery = false)
-                }
+            override fun mouseReleased(e: MouseEvent?) {
+                scheduleEdtSync(entry, allowImeRecovery = true)
+            }
+        }
+        val inputMethodListener = object : InputMethodListener {
+            override fun inputMethodTextChanged(event: InputMethodEvent?) {
+                scheduleEdtSync(entry, allowImeRecovery = false)
+            }
 
-                override fun caretPositionChanged(event: InputMethodEvent?) {
-                    scheduleEdtSync(entry, allowImeRecovery = false)
-                }
-            },
-        )
-        canvas.addComponentListener(
-            object : ComponentAdapter() {
-                override fun componentMoved(e: ComponentEvent?) {
-                    scheduleEdtSync(entry, allowImeRecovery = false)
-                }
+            override fun caretPositionChanged(event: InputMethodEvent?) {
+                scheduleEdtSync(entry, allowImeRecovery = false)
+            }
+        }
+        val componentListener = object : ComponentAdapter() {
+            override fun componentMoved(e: ComponentEvent?) {
+                scheduleEdtSync(entry, allowImeRecovery = false)
+            }
 
-                override fun componentResized(e: ComponentEvent?) {
-                    scheduleEdtSync(entry, allowImeRecovery = false)
-                }
-            },
-        )
+            override fun componentResized(e: ComponentEvent?) {
+                scheduleEdtSync(entry, allowImeRecovery = false)
+            }
+        }
+        entry.focusListener = focusListener
+        entry.keyListener = keyListener
+        entry.mouseListener = mouseListener
+        entry.inputMethodListener = inputMethodListener
+        entry.componentListener = componentListener
+        canvas.addFocusListener(focusListener)
+        canvas.addKeyListener(keyListener)
+        canvas.addMouseListener(mouseListener)
+        canvas.addInputMethodListener(inputMethodListener)
+        canvas.addComponentListener(componentListener)
+    }
+
+    private fun uninstallAwtSyncListeners(entry: ImeHookEntry, layer: SkiaLayer?) {
+        val canvas = layer?.canvas
+        val fl = entry.focusListener.also { entry.focusListener = null }
+        val kl = entry.keyListener.also { entry.keyListener = null }
+        val ml = entry.mouseListener.also { entry.mouseListener = null }
+        val iml = entry.inputMethodListener.also { entry.inputMethodListener = null }
+        val cl = entry.componentListener.also { entry.componentListener = null }
+        if (canvas != null) {
+            if (fl != null) runCatching { canvas.removeFocusListener(fl) }
+            if (kl != null) runCatching { canvas.removeKeyListener(kl) }
+            if (ml != null) runCatching { canvas.removeMouseListener(ml) }
+            if (iml != null) runCatching { canvas.removeInputMethodListener(iml) }
+            if (cl != null) runCatching { canvas.removeComponentListener(cl) }
+        }
     }
 
     private fun handleWindowMessage(
@@ -651,7 +672,7 @@ object WindowsImeBridge {
     }
 
     private fun syncEntryOnEdt(entry: ImeHookEntry, allowImeRecovery: Boolean) {
-        val layer = entry.layer
+        val layer = entry.layer ?: return
         if (!layer.isDisplayable || !layer.isShowing) return
         val activeRequests = runCatching { layer.inputMethodRequests }.getOrNull()
         if (activeRequests == null) {
@@ -881,8 +902,13 @@ object WindowsImeBridge {
 
     private fun uninstallHook(entry: ImeHookEntry, destroying: Boolean = false) {
         entry.detached = true
+        val oldLayer = entry.layer
+        entry.layer = null
+        uninstallAwtSyncListeners(entry, oldLayer)
         hooks.remove(entry.hwndValue, entry)
-        layerToHwnd.remove(entry.layer, entry.hwndValue)
+        if (oldLayer != null) {
+            layerToHwnd.remove(oldLayer, entry.hwndValue)
+        }
         val orig = entry.originalWndProc
         var restored = false
         if (orig != null) {

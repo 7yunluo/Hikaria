@@ -15,6 +15,8 @@ import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.Image
 import java.awt.Toolkit
+import java.awt.datatransfer.Clipboard
+import java.awt.datatransfer.ClipboardOwner
 import java.awt.datatransfer.DataFlavor
 import java.awt.datatransfer.StringSelection
 import java.awt.datatransfer.Transferable
@@ -23,6 +25,7 @@ import java.awt.image.BufferedImage
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.io.Reader
 import java.net.URI
@@ -37,6 +40,8 @@ import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
+import org.jetbrains.skia.Codec
+import org.jetbrains.skia.Data
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.FontMgr
 import org.jetbrains.skia.Image as SkiaImage
@@ -51,6 +56,37 @@ internal sealed interface NativePickResult {
     data class Selected(val files: List<File>) : NativePickResult
     data object Cancelled : NativePickResult
     data object Unavailable : NativePickResult
+}
+
+internal class LazyImageClipboardTransferable(
+    payload: ByteArray,
+    mime: String,
+    private val decoder: (ByteArray) -> BufferedImage? = DesktopPlatform::decodeImageBytesToBufferedImage,
+) : Transferable, ClipboardOwner {
+    @Volatile
+    private var payloadBytes: ByteArray? = payload
+    private val rawFlavor = DataFlavor("$mime; class=java.io.InputStream")
+
+    internal fun hasPayloadForTest(): Boolean = payloadBytes != null
+
+    override fun getTransferDataFlavors(): Array<DataFlavor> = arrayOf(DataFlavor.imageFlavor, rawFlavor)
+
+    override fun isDataFlavorSupported(flavor: DataFlavor): Boolean =
+        flavor == DataFlavor.imageFlavor || flavor.isMimeTypeEqual(rawFlavor)
+
+    override fun getTransferData(flavor: DataFlavor): Any {
+        val current = payloadBytes ?: throw IOException("Clipboard image ownership lost")
+        return when {
+            flavor == DataFlavor.imageFlavor ->
+                decoder(current) ?: throw IOException("Unable to decode clipboard image")
+            flavor.isMimeTypeEqual(rawFlavor) -> ByteArrayInputStream(current)
+            else -> throw UnsupportedFlavorException(flavor)
+        }
+    }
+
+    override fun lostOwnership(clipboard: Clipboard?, contents: Transferable?) {
+        payloadBytes = null
+    }
 }
 
 object DesktopPlatform {
@@ -975,21 +1011,18 @@ except Exception:
             }
         }
 
-        val buffered = decodeImageBytesToBufferedImage(imageBytes) ?: return@runCatching false
-        val rawFlavor = DataFlavor("$mime; class=java.io.InputStream")
-        val clipboard = Toolkit.getDefaultToolkit().systemClipboard
-        val transferable = object : Transferable {
-            override fun getTransferDataFlavors(): Array<DataFlavor> = arrayOf(DataFlavor.imageFlavor, rawFlavor)
-            override fun isDataFlavorSupported(flavor: DataFlavor): Boolean =
-                flavor == DataFlavor.imageFlavor || flavor.isMimeTypeEqual(rawFlavor)
-
-            override fun getTransferData(flavor: DataFlavor): Any = when {
-                flavor == DataFlavor.imageFlavor -> buffered
-                flavor.isMimeTypeEqual(rawFlavor) -> ByteArrayInputStream(payload)
-                else -> throw UnsupportedFlavorException(flavor)
+        val headerValid = runCatching {
+            Data.makeFromBytes(payload).use { data ->
+                Codec.makeFromData(data).use { codec ->
+                    codec.width > 0 && codec.height > 0
+                }
             }
-        }
-        clipboard.setContents(transferable, null)
+        }.getOrDefault(false)
+        if (!headerValid) return@runCatching false
+
+        val clipboard = Toolkit.getDefaultToolkit().systemClipboard
+        val transferable = LazyImageClipboardTransferable(payload = payload, mime = mime)
+        clipboard.setContents(transferable, transferable)
         true
     }.getOrDefault(false)
 

@@ -146,7 +146,7 @@ object WindowsTouchBridge {
     private class HookEntry(
         val hwndValue: Long,
         val hwnd: HWND,
-        val target: SkiaLayerTouchTarget,
+        @Volatile var target: SkiaLayerTouchTarget?,
         @Volatile var originalWndProc: Pointer?,
         val callback: WinUser.WindowProc,
         val activePointerIds: MutableSet<Int> = ConcurrentHashMap.newKeySet(),
@@ -334,7 +334,8 @@ object WindowsTouchBridge {
             Win32TouchAction.SWALLOW_ONLY -> return true
         }
 
-        entry.target.dispatchOnEdt(
+        val target = entry.target ?: return false
+        target.dispatchOnEdt(
             NativeTouchSample(
                 pointerId = pointerId.toLong(),
                 action = nativeAction,
@@ -352,6 +353,8 @@ object WindowsTouchBridge {
 
     private fun uninstallHook(entry: HookEntry, destroying: Boolean = false) {
         entry.detached = true
+        val oldTarget = entry.target
+        entry.target = null
         hooks.remove(entry.hwndValue, entry)
         entry.activePointerIds.clear()
         val orig = entry.originalWndProc
@@ -371,7 +374,9 @@ object WindowsTouchBridge {
         } else {
             retiredHooks.add(entry)
         }
-        SwingUtilities.invokeLater { entry.target.reset() }
+        if (oldTarget != null) {
+            SwingUtilities.invokeLater { oldTarget.reset() }
+        }
     }
 
     private fun callOriginal(

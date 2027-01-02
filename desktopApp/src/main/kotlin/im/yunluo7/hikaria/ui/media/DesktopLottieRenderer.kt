@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import im.yunluo7.hikaria.platform.LocalWindowHibernating
 import im.yunluo7.hikaria.protocol.QqFaceCatalog
 import im.yunluo7.hikaria.ui.chat.LocalChatScrollMotion
 import kotlinx.coroutines.delay
@@ -43,11 +44,12 @@ import kotlin.math.floor
 import kotlin.math.roundToLong
 
 private val desktopLottieJsonCache = ByteBudgetLruCache<String, ByteArray>(
-    maxBytes = 16L * 1024L * 1024L,
-    maxEntries = 48,
+    maxBytes = 2L * 1024L * 1024L,
+    maxEntries = 16,
 ) { it.size.toLong() }
 
-private const val MAX_IDLE_SKOTTIE_ANIMATIONS = 32
+internal const val MAX_IDLE_SKOTTIE_ANIMATIONS = 24
+internal const val MODERATE_TRIM_IDLE_SKOTTIE_ANIMATIONS = 12
 
 /**
  * Ref-counted LRU pool for parsed Skottie [Animation] instances.
@@ -90,10 +92,13 @@ internal object SkottieAnimationPool {
         return null
     }
 
-    private fun evictIdleLocked(toClose: MutableList<Animation>) {
-        if (idleLru.size <= MAX_IDLE_SKOTTIE_ANIMATIONS) return
+    private fun evictIdleLocked(
+        toClose: MutableList<Animation>,
+        maxIdle: Int = MAX_IDLE_SKOTTIE_ANIMATIONS,
+    ) {
+        if (idleLru.size <= maxIdle) return
         val it = idleLru.entries.iterator()
-        while (idleLru.size > MAX_IDLE_SKOTTIE_ANIMATIONS && it.hasNext()) {
+        while (idleLru.size > maxIdle && it.hasNext()) {
             val candidate = it.next()
             if ((pendingAcquirers[candidate.key] ?: 0) > 0) {
                 continue
@@ -184,6 +189,14 @@ internal object SkottieAnimationPool {
         toClose.forEach { runCatching { it.close() } }
     }
 
+    fun trimIdle(maxIdle: Int = MODERATE_TRIM_IDLE_SKOTTIE_ANIMATIONS) {
+        val toClose = ArrayList<Animation>()
+        synchronized(lock) {
+            evictIdleLocked(toClose, maxIdle = maxIdle.coerceAtLeast(0))
+        }
+        toClose.forEach { runCatching { it.close() } }
+    }
+
     fun clear() {
         val toClose = ArrayList<Animation>()
         synchronized(lock) {
@@ -193,6 +206,10 @@ internal object SkottieAnimationPool {
         }
         toClose.forEach { runCatching { it.close() } }
     }
+
+    internal fun activeCount(): Int = synchronized(lock) { active.size }
+
+    internal fun idleCount(): Int = synchronized(lock) { idleLru.size }
 }
 
 /**
@@ -267,6 +284,16 @@ internal fun quantizeSkottieClampedTimeSec(elapsedSec: Float, durationSec: Float
     val clamped = elapsedSec.coerceAtLeast(0f)
     val targetFps = fps.takeIf { it.isFinite() && it in 10f..60f } ?: 60f
     return (floor(clamped * targetFps) / targetFps).coerceAtMost(safeEnd)
+}
+
+internal fun trimDesktopLottieCache(aggressive: Boolean = false) {
+    desktopLottieJsonCache.clear()
+    clearDesktopAnimatedEmojiCache()
+    if (aggressive) {
+        SkottieAnimationPool.clear()
+    } else {
+        SkottieAnimationPool.trimIdle(MODERATE_TRIM_IDLE_SKOTTIE_ANIMATIONS)
+    }
 }
 
 internal fun clearDesktopLottieCache() {
@@ -355,18 +382,39 @@ fun DesktopSuperEmojiView(
     replayEnabled: Boolean = true,
 ) {
     val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val isHibernating = LocalWindowHibernating.current
     val scrollMotion = LocalChatScrollMotion.current
     var isVisibleOnScreen by remember { mutableStateOf(true) }
+    var offscreenReleased by remember { mutableStateOf(false) }
+    LaunchedEffect(isHibernating, isVisibleOnScreen) {
+        if (isHibernating) {
+            offscreenReleased = true
+        } else if (isVisibleOnScreen) {
+            offscreenReleased = false
+        } else {
+            delay(ANIMATION_IDLE_RELEASE_DEBOUNCE_MS)
+            offscreenReleased = true
+        }
+    }
+    val leaseEnabled = !isHibernating && !offscreenReleased
     val paths = remember(faceId, resultId) {
         QqFaceCatalog.resolveSuperEmojiLottiePaths(faceId, resultId)
     }
     val primaryKey = remember(paths) { paths?.let { "super:${it.primaryAssetPath}" } }
     val resultKey = remember(paths) { paths?.resultAssetPath?.let { "super:$it" } }
-    val primaryLease = remember(primaryKey) {
-        primaryKey?.let { key -> SkottiePoolLease(key, SkottieAnimationPool.tryAcquireCached(key)) }
+    val primaryLease = remember(primaryKey, leaseEnabled) {
+        if (leaseEnabled) {
+            primaryKey?.let { key -> SkottiePoolLease(key, SkottieAnimationPool.tryAcquireCached(key)) }
+        } else {
+            null
+        }
     }
-    val resultLease = remember(resultKey) {
-        resultKey?.let { key -> SkottiePoolLease(key, SkottieAnimationPool.tryAcquireCached(key)) }
+    val resultLease = remember(resultKey, leaseEnabled) {
+        if (leaseEnabled) {
+            resultKey?.let { key -> SkottiePoolLease(key, SkottieAnimationPool.tryAcquireCached(key)) }
+        } else {
+            null
+        }
     }
     var primaryAnim by remember(primaryKey, primaryLease) { mutableStateOf(primaryLease?.animation) }
     var resultAnim by remember(resultKey, resultLease) { mutableStateOf(resultLease?.animation) }
@@ -378,10 +426,29 @@ fun DesktopSuperEmojiView(
     val currentTimeSec = remember(faceId, resultId, replayToken) { mutableFloatStateOf(-1f) }
     var finishedTwoStage by remember(faceId, resultId, replayToken) { mutableStateOf(false) }
 
-    LaunchedEffect(faceId, resultId, paths, primaryLease, resultLease, scrollMotion) {
-        if (paths == null || primaryKey == null || primaryLease == null) return@LaunchedEffect
-        val needPrimary = primaryLease.animation == null
-        val needResult = resultKey != null && resultLease != null && resultLease.animation == null
+    LaunchedEffect(faceId, resultId, paths, primaryLease, resultLease, leaseEnabled, scrollMotion) {
+        if (!leaseEnabled || paths == null || primaryKey == null || primaryLease == null) return@LaunchedEffect
+        var needPrimary = primaryLease.animation == null
+        var needResult = resultKey != null && resultLease != null && resultLease.animation == null
+        if (!needPrimary && !needResult) return@LaunchedEffect
+
+        // Fast-path warm pool hits immediately without waiting for scroll settle!
+        if (needPrimary) {
+            SkottieAnimationPool.tryAcquireCached(primaryKey)?.let { cachedPrimary ->
+                if (primaryLease.adopt(cachedPrimary)) {
+                    primaryAnim = cachedPrimary
+                    needPrimary = false
+                }
+            }
+        }
+        if (needResult && resultKey != null && resultLease != null) {
+            SkottieAnimationPool.tryAcquireCached(resultKey)?.let { cachedResult ->
+                if (resultLease.adopt(cachedResult)) {
+                    resultAnim = cachedResult
+                    needResult = false
+                }
+            }
+        }
         if (!needPrimary && !needResult) return@LaunchedEffect
 
         scrollMotion?.awaitSettled()
@@ -403,7 +470,7 @@ fun DesktopSuperEmojiView(
         }
 
         val resultAssetPath = paths.resultAssetPath
-        if (needResult && resultAssetPath != null) {
+        if (needResult && resultAssetPath != null && resultKey != null && resultLease != null) {
             val builtResult = SkottieAnimationPool.acquire(resultKey) {
                 loadBundledLottieJsonBytes(resultAssetPath)
             }
@@ -417,7 +484,7 @@ fun DesktopSuperEmojiView(
         }
     }
 
-    val shouldPlay = windowFocused && isVisibleOnScreen && !finishedTwoStage
+    val shouldPlay = leaseEnabled && windowFocused && isVisibleOnScreen && !finishedTwoStage
 
     LaunchedEffect(primaryAnim, resultAnim, replayToken, shouldPlay, scrollMotion, primaryRestingProgress) {
         val first = primaryAnim ?: return@LaunchedEffect
@@ -580,13 +647,15 @@ fun DesktopSuperEmojiView(
                     )
                 }
             }
-        } else {
+        } else if (leaseEnabled) {
             BundledQqFace(
                 faceId = faceId,
                 contentDescription = label,
                 animated = true,
                 modifier = Modifier.fillMaxSize(),
             )
+        } else {
+            Box(modifier = Modifier.fillMaxSize())
         }
         if (resultLabel != null) {
             Box(

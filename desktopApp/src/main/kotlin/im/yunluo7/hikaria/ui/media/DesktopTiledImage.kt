@@ -17,14 +17,16 @@ import java.io.File
 import kotlin.math.roundToInt
 
 private const val MAX_DESKTOP_TILED_SOURCE_BYTES = 64L * 1024L * 1024L
-private const val MAX_DESKTOP_RASTER_PIXELS = 64_000_000L
-private const val MAX_DESKTOP_TILE_CACHE_BYTES = 24L * 1024L * 1024L
+internal const val MAX_DESKTOP_RASTER_PIXELS = 64_000_000L
+internal const val MAX_DESKTOP_TILE_CACHE_BYTES = 64L * 1024L * 1024L
 
 internal class DesktopTiledImageSession private constructor(
     private val sourceImage: SkiaImage,
     private val rasterBitmap: Bitmap?,
     val nativeWidth: Int,
     val nativeHeight: Int,
+    private val maxCacheBytes: Long = MAX_DESKTOP_TILE_CACHE_BYTES,
+    private val maxCachedTiles: Int = MAX_CACHED_TILES,
 ) {
     private val decoderLock = Any()
     private val cacheLock = Any()
@@ -33,26 +35,108 @@ internal class DesktopTiledImageSession private constructor(
     @Volatile
     private var closed = false
 
-    private val tileCache = ByteBudgetLruCache<TileKey, ImageBitmap>(
-        maxBytes = MAX_DESKTOP_TILE_CACHE_BYTES,
-        maxEntries = MAX_CACHED_TILES,
-    ) { it.width.toLong() * it.height.toLong() * 4L }
+    private val tileCache = LinkedHashMap<TileKey, ImageBitmap>(64, 0.75f, true)
+    private var tileCacheBytes: Long = 0L
+    private var pinnedVisibleOrder: List<TileKey> = emptyList()
+    private var pinnedVisibleRanks: Map<TileKey, Int> = emptyMap()
+
+    private fun tileByteSize(bitmap: ImageBitmap): Long =
+        bitmap.width.toLong() * bitmap.height.toLong() * 4L
+
+    /**
+     * Records the current visible tiles ordered from focal center (`index 0`) outward so outer edge
+     * tiles can never evict currently visible center tiles when cache capacity is tight.
+     */
+    fun updateVisibleTilePriority(orderedVisibleKeys: List<TileKey>) {
+        synchronized(cacheLock) {
+            if (closed) return
+            pinnedVisibleOrder = orderedVisibleKeys
+            pinnedVisibleRanks = if (orderedVisibleKeys.isEmpty()) {
+                emptyMap()
+            } else {
+                HashMap<TileKey, Int>(orderedVisibleKeys.size * 2).apply {
+                    orderedVisibleKeys.forEachIndexed { idx, key -> put(key, idx) }
+                }
+            }
+            // Touch visible cached tiles in reverse order so index 0 (center) stays most-recently-used.
+            for (i in orderedVisibleKeys.lastIndex downTo 0) {
+                tileCache[orderedVisibleKeys[i]]
+            }
+        }
+    }
 
     fun getCachedTile(key: TileKey): ImageBitmap? = synchronized(cacheLock) {
-        if (closed) null else tileCache.get(key)
+        if (closed) null else tileCache[key]
     }
 
     fun hasCachedTile(key: TileKey): Boolean = synchronized(cacheLock) {
-        !closed && tileCache.get(key) != null
+        !closed && tileCache.containsKey(key)
     }
 
     fun putCachedTile(key: TileKey, bitmap: ImageBitmap) {
         synchronized(cacheLock) {
-            if (!closed) {
-                tileCache.put(key, bitmap)
+            if (closed) return
+            val bytes = tileByteSize(bitmap).coerceAtLeast(0L)
+            if (bytes > maxCacheBytes || maxCachedTiles <= 0) return
+
+            // If inserting an outer tile would force evicting a higher-priority (closer-to-center)
+            // visible tile because every cached tile is pinned and closer to center, skip caching
+            // the outer tile rather than thrashing focal center tiles.
+            val incomingRank = pinnedVisibleRanks[key]
+            val old = tileCache.remove(key)
+            if (old != null) {
+                tileCacheBytes -= tileByteSize(old).coerceAtLeast(0L)
             }
+            tileCache[key] = bitmap
+            tileCacheBytes += bytes
+            evictIfNeededLocked(justInsertedKey = key, incomingRank = incomingRank)
         }
     }
+
+    private fun evictIfNeededLocked(justInsertedKey: TileKey, incomingRank: Int?) {
+        while (tileCacheBytes > maxCacheBytes || tileCache.size > maxCachedTiles) {
+            // Pass 1: evict eldest off-screen (unpinned) tile first.
+            var evicted = false
+            val it = tileCache.entries.iterator()
+            while (it.hasNext()) {
+                val entry = it.next()
+                if (entry.key != justInsertedKey && entry.key !in pinnedVisibleRanks) {
+                    tileCacheBytes -= tileByteSize(entry.value).coerceAtLeast(0L)
+                    it.remove()
+                    evicted = true
+                    break
+                }
+            }
+            if (evicted) continue
+
+            // Pass 2: all cached tiles are currently visible — evict the outermost (highest rank) tile
+            // so focal center tiles (rank 0, 1, ...) are NEVER evicted by perimeter tiles!
+            var victimKey: TileKey? = null
+            var worstRank = -1
+            for (k in tileCache.keys) {
+                val rank = pinnedVisibleRanks[k] ?: Int.MAX_VALUE
+                if (rank > worstRank) {
+                    worstRank = rank
+                    victimKey = k
+                }
+            }
+            // If the just-inserted tile itself is the outermost tile, evict it rather than a center tile.
+            if (victimKey == null || (incomingRank != null && worstRank < incomingRank)) {
+                victimKey = justInsertedKey
+            }
+            val removed = tileCache.remove(victimKey)
+            if (removed != null) {
+                tileCacheBytes -= tileByteSize(removed).coerceAtLeast(0L)
+            } else {
+                break
+            }
+        }
+        if (tileCacheBytes < 0L) tileCacheBytes = 0L
+    }
+
+    internal fun currentCacheBytesForTest(): Long = synchronized(cacheLock) { tileCacheBytes }
+
+    internal fun currentCachedTileCountForTest(): Int = synchronized(cacheLock) { tileCache.size }
 
     fun decodeTile(spec: VisibleTileSpec): ImageBitmap? {
         if (closed) return null
@@ -122,13 +206,32 @@ internal class DesktopTiledImageSession private constructor(
         }
         synchronized(cacheLock) {
             tileCache.clear()
+            tileCacheBytes = 0L
+            pinnedVisibleOrder = emptyList()
+            pinnedVisibleRanks = emptyMap()
         }
     }
 
     companion object {
-        private const val MAX_CACHED_TILES = 36
+        internal const val MAX_CACHED_TILES = 64
 
-        fun open(file: File): DesktopTiledImageSession? {
+        internal fun openForTest(
+            file: File,
+            maxCacheBytes: Long = MAX_DESKTOP_TILE_CACHE_BYTES,
+            maxCachedTiles: Int = MAX_CACHED_TILES,
+        ): DesktopTiledImageSession? = openInternal(file, maxCacheBytes, maxCachedTiles)
+
+        fun open(file: File): DesktopTiledImageSession? = openInternal(
+            file = file,
+            maxCacheBytes = MAX_DESKTOP_TILE_CACHE_BYTES,
+            maxCachedTiles = MAX_CACHED_TILES,
+        )
+
+        private fun openInternal(
+            file: File,
+            maxCacheBytes: Long,
+            maxCachedTiles: Int,
+        ): DesktopTiledImageSession? {
             if (!file.exists() || !file.isFile) return null
             val len = file.length()
             if (len !in 1L..MAX_DESKTOP_TILED_SOURCE_BYTES) return null
@@ -162,6 +265,8 @@ internal class DesktopTiledImageSession private constructor(
                         rasterBitmap = bmp,
                         nativeWidth = w,
                         nativeHeight = h,
+                        maxCacheBytes = maxCacheBytes,
+                        maxCachedTiles = maxCachedTiles,
                     )
                 }
                 runCatching { bmp.close() }
@@ -172,6 +277,8 @@ internal class DesktopTiledImageSession private constructor(
                 rasterBitmap = null,
                 nativeWidth = w,
                 nativeHeight = h,
+                maxCacheBytes = maxCacheBytes,
+                maxCachedTiles = maxCachedTiles,
             )
         }
     }

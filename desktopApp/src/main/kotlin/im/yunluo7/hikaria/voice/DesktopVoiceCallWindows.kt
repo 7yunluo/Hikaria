@@ -50,6 +50,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 import javax.imageio.ImageIO
+import org.jetbrains.skia.Image as SkiaImage
 
 private val StandaloneCallShape = RoundedCornerShape(22.dp)
 
@@ -66,7 +67,7 @@ fun ApplicationScope.DesktopVoiceCallWindows(
         val bitmap = remember(b64) {
             runCatching {
                 val raw = Base64.getDecoder().decode(b64.substringAfter("base64,"))
-                ImageIO.read(ByteArrayInputStream(raw))?.toComposeImageBitmap()
+                SkiaImage.makeFromEncoded(raw).use { it.toComposeImageBitmap() }
             }.getOrNull()
         }
         if (bitmap != null) {

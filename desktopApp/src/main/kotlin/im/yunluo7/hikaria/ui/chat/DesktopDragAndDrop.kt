@@ -991,6 +991,7 @@ private fun DragPreviewThumbnail(
                     faceId = payload.faceIds[0],
                     contentDescription = payload.displayLabel,
                     animated = false,
+                    targetSizeDp = 28.dp,
                     modifier = Modifier.size(28.dp),
                 )
             } else {

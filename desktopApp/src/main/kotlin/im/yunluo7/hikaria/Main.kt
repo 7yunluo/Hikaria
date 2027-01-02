@@ -101,6 +101,7 @@ import im.yunluo7.hikaria.data.MAX_UI_SCALE
 import im.yunluo7.hikaria.data.MIN_RIGHT_PANEL_WIDTH_DP
 import im.yunluo7.hikaria.data.MIN_ROOMS_PANE_WIDTH_DP
 import im.yunluo7.hikaria.data.MIN_UI_SCALE
+import im.yunluo7.hikaria.data.SharedMemoryCaches
 import im.yunluo7.hikaria.model.BridgeConfig
 import im.yunluo7.hikaria.model.BridgeSessionState
 import im.yunluo7.hikaria.model.ForwardCardInfo
@@ -109,6 +110,7 @@ import im.yunluo7.hikaria.model.Message
 import im.yunluo7.hikaria.model.NotificationMode
 import im.yunluo7.hikaria.model.UserProfileTarget
 import im.yunluo7.hikaria.platform.DesktopDisplayScale
+import im.yunluo7.hikaria.platform.DesktopMemoryTrimmer
 import im.yunluo7.hikaria.platform.DesktopNotificationService
 import im.yunluo7.hikaria.platform.DesktopPrefetchScheduler
 import im.yunluo7.hikaria.platform.DesktopVideoEngine
@@ -131,6 +133,8 @@ import im.yunluo7.hikaria.platform.DesktopAppRestarter
 import im.yunluo7.hikaria.platform.DesktopInputFocusBridge
 import im.yunluo7.hikaria.platform.DesktopTouchBridge
 import im.yunluo7.hikaria.platform.LocalHostAwtWindow
+import im.yunluo7.hikaria.platform.LocalWindowDeepHibernating
+import im.yunluo7.hikaria.platform.LocalWindowHibernating
 import im.yunluo7.hikaria.platform.DesktopTrayMenuBuilder
 import im.yunluo7.hikaria.platform.DesktopVoicePlaybackController
 import im.yunluo7.hikaria.platform.DesktopVoicePlayer
@@ -712,7 +716,10 @@ fun main() {
             DesktopPreferences(prefsFile = paths.prefsFile, globalPrefsFile = paths.globalPrefsFile)
         }
         val iconPainter = remember { loadBundledAppIconPainter() }
-        val imageLoader = remember { DesktopImageLoaderHolder.getOrCreate(basePaths.cacheDir) }
+        remember(basePaths.cacheDir) {
+            DesktopImageLoaderHolder.registerCacheRootDir(basePaths.cacheDir)
+            Unit
+        }
 
         val isLinuxOs = remember { LinuxStatusNotifierTray.isLinuxOs() }
         val linuxTray = remember { if (isLinuxOs) LinuxStatusNotifierTray() else null }
@@ -729,6 +736,9 @@ fun main() {
         val trayState = rememberTrayState()
         var isWindowFocused by remember { mutableStateOf(true) }
         var isWindowVisible by remember { mutableStateOf(true) }
+        var isWindowIconified by remember { mutableStateOf(false) }
+        val isWindowHibernating = !isWindowVisible || isWindowIconified
+        var isWindowDeepHibernating by remember { mutableStateOf(false) }
         var awtWindowRef by remember { mutableStateOf<java.awt.Window?>(null) }
         var storeRef by remember { mutableStateOf<AppStore?>(null) }
         var pendingNotificationRoom by remember { mutableStateOf<Pair<String, Long>?>(null) }
@@ -878,8 +888,12 @@ fun main() {
     }
 
     fun showMainWindow(roomId: Long? = null, openSettings: Boolean = false) {
+        isWindowDeepHibernating = false
+        isWindowIconified = false
         isWindowVisible = true
         isWindowFocused = true
+        DesktopMemoryTrimmer.cancelPendingGcHint()
+        SkikoMonotonicFrameTimeGuard.cancelGpuCachePurge(awtWindowRef)
         val currentStore = storeRef ?: store
         currentStore.setAppInForeground(true)
         if (isMacOs) {
@@ -905,6 +919,8 @@ fun main() {
 
     fun switchAccount(targetId: String) {
         if (targetId == activeAccountId || accountRegistry.find(targetId) == null) return
+        SharedMemoryCaches.clearAll()
+        DesktopMemoryTrimmer.trim(store = null, aggressive = true, scheduleGcHintOnAggressive = false)
         val nextRegistry = accountRegistry.withActive(targetId)
         accountRegistry = nextRegistry
         registryStore.save(nextRegistry)
@@ -1132,10 +1148,21 @@ fun main() {
     fun handleCloseRequest() {
         val currentStore = storeRef ?: store
         if (currentStore.prefsState.closeToTray && isTrayActiveRef.get()) {
+            // Hide the window first so Tier-1 hibernation never flashes a blank frame before hiding.
             isWindowVisible = false
             isWindowFocused = false
+            isWindowDeepHibernating = false
+            awtWindowRef?.let { win ->
+                if (win.isVisible) {
+                    win.isVisible = false
+                }
+            }
             currentStore.setAppInForeground(false)
-            DesktopImageLoaderHolder.trimMemory(aggressive = true)
+            DesktopMemoryTrimmer.trim(
+                store = currentStore,
+                aggressive = true,
+                deepHibernation = false,
+            )
         } else {
             quitApplication()
         }
@@ -1162,6 +1189,43 @@ fun main() {
         }
     }
 
+    LaunchedEffect(isWindowVisible, isWindowFocused, isWindowIconified, store) {
+        if (isWindowVisible && !isWindowFocused && !isWindowIconified) {
+            delay(60_000L)
+            DesktopMemoryTrimmer.trim(
+                store = storeRef ?: store,
+                aggressive = false,
+                deepHibernation = false,
+            )
+        }
+    }
+
+    // Tier-2 deep hibernation: only after the main window has remained continuously hidden to
+    // the system tray or minimized for 3 minutes.
+    LaunchedEffect(isWindowHibernating, store) {
+        if (isWindowHibernating) {
+            delay(180_000L)
+            if (!isWindowVisible || isWindowIconified) {
+                isWindowDeepHibernating = true
+                val currentStore = storeRef ?: store
+                DesktopMemoryTrimmer.trim(
+                    store = currentStore,
+                    aggressive = true,
+                    deepHibernation = true,
+                )
+                SkikoMonotonicFrameTimeGuard.requestGpuCachePurge(
+                    root = awtWindowRef,
+                    renderImmediatelyIfDisplayable = true,
+                    requestRedrawIfDisplayable = false,
+                    purgeFontCache = true,
+                )
+            }
+        } else {
+            isWindowDeepHibernating = false
+            DesktopMemoryTrimmer.cancelPendingGcHint()
+        }
+    }
+
     DesktopTrayHost(
         store = store,
         isLinuxOs = isLinuxOs,
@@ -1179,16 +1243,23 @@ fun main() {
         onDispatchTrayAction = { dispatchTrayAction(it) },
     )
 
-    DesktopVoiceCallWindows(
-        controller = store.voiceCallController,
-        resolveGroupMemberName = { groupCode, uin ->
-            val member = store.groupMembersByRoom[-groupCode]?.firstOrNull { it.userId == uin }
-            member?.card?.takeIf(String::isNotBlank)
-                ?: member?.nickname?.takeIf(String::isNotBlank)
-                ?: store.rooms.firstOrNull { !it.isGroup && it.roomId == uin }?.roomName?.takeIf(String::isNotBlank)
-                ?: store.contacts.firstOrNull { !it.isGroup && it.id == uin }?.let { it.remark.ifBlank { it.name } }?.takeIf(String::isNotBlank)
-        },
-    )
+    CompositionLocalProvider(
+        LocalMediaCache provides store.mediaCache,
+        LocalDesktopImageLoader provides null,
+        LocalWindowHibernating provides false,
+        LocalWindowDeepHibernating provides false,
+    ) {
+        DesktopVoiceCallWindows(
+            controller = store.voiceCallController,
+            resolveGroupMemberName = { groupCode, uin ->
+                val member = store.groupMembersByRoom[-groupCode]?.firstOrNull { it.userId == uin }
+                member?.card?.takeIf(String::isNotBlank)
+                    ?: member?.nickname?.takeIf(String::isNotBlank)
+                    ?: store.rooms.firstOrNull { !it.isGroup && it.roomId == uin }?.roomName?.takeIf(String::isNotBlank)
+                    ?: store.contacts.firstOrNull { !it.isGroup && it.id == uin }?.let { it.remark.ifBlank { it.name } }?.takeIf(String::isNotBlank)
+            },
+        )
+    }
 
     LaunchedEffect(isMacOs) {
         if (isMacOs) {
@@ -1562,8 +1633,11 @@ fun main() {
 
                 val focusListener = object : WindowFocusListener {
                     override fun windowGainedFocus(e: WindowEvent?) {
+                        isWindowDeepHibernating = false
                         isWindowFocused = true
                         windowFocusGainSeq += 1L
+                        DesktopMemoryTrimmer.cancelPendingGcHint()
+                        SkikoMonotonicFrameTimeGuard.cancelGpuCachePurge(window)
                         DesktopInputFocusBridge.ensureCanvasFocusedAndImeReady(window)
                         val currentStore = storeRef ?: store
                         currentStore.setAppInForeground(true)
@@ -1610,8 +1684,11 @@ fun main() {
                     }
 
                     override fun windowActivated(e: WindowEvent?) {
+                        isWindowDeepHibernating = false
                         isWindowFocused = true
                         windowFocusGainSeq += 1L
+                        DesktopMemoryTrimmer.cancelPendingGcHint()
+                        SkikoMonotonicFrameTimeGuard.cancelGpuCachePurge(window)
                         (storeRef ?: store).setAppInForeground(true)
                         if (!window.isFocused) {
                             DesktopInputFocusBridge.focusComposeWindow(window)
@@ -1628,11 +1705,23 @@ fun main() {
                     }
 
                     override fun windowIconified(e: WindowEvent?) {
+                        isWindowIconified = true
                         isWindowFocused = false
-                        (storeRef ?: store).setAppInForeground(false)
+                        isWindowDeepHibernating = false
+                        val currentStore = storeRef ?: store
+                        currentStore.setAppInForeground(false)
+                        DesktopMemoryTrimmer.trim(
+                            store = currentStore,
+                            aggressive = true,
+                            deepHibernation = false,
+                        )
                     }
 
                     override fun windowDeiconified(e: WindowEvent?) {
+                        isWindowIconified = false
+                        isWindowDeepHibernating = false
+                        DesktopMemoryTrimmer.cancelPendingGcHint()
+                        SkikoMonotonicFrameTimeGuard.cancelGpuCachePurge(window)
                         if (window.isFocused || window.isActive) {
                             isWindowFocused = true
                             windowFocusGainSeq += 1L
@@ -1690,6 +1779,10 @@ fun main() {
                 colorRoles = chromePrefs.colorRoles,
                 glassSettings = chromePrefs.glassSettings,
             ) {
+                CompositionLocalProvider(
+                    LocalWindowHibernating provides isWindowHibernating,
+                    LocalWindowDeepHibernating provides isWindowDeepHibernating,
+                ) {
                 val liuli = LocalLiuliPalette.current
                 val isLiquidMaterial = liuli.materialStyle == GlassMaterialStyle.LIQUID
                 val sharedRootBackdrop = if (chromePrefs.liquidGlassEnabled) {
@@ -1791,7 +1884,7 @@ fun main() {
                     LocalPreBlurredPanelSnapshot provides staticPanelSnapshot,
                     LocalWindowLiveResizing provides isWindowLiveResizing,
                     LocalMediaCache provides store.mediaCache,
-                    LocalDesktopImageLoader provides imageLoader,
+                    LocalDesktopImageLoader provides null,
                     LocalLoadOriginalImagesByDefault provides chromePrefs.loadOriginalImagesByDefault,
                     LocalDesktopDragController provides dragController,
                     LocalAiAssistantAvatarBase64 provides store.aiAssistantProfile.avatarBase64,
@@ -2628,6 +2721,7 @@ fun main() {
                         }
                     }
                     }
+                }
                 }
             }
         }

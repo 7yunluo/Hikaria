@@ -20,8 +20,16 @@ import java.awt.geom.Ellipse2D
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 import javax.imageio.ImageIO
+import org.jetbrains.skia.Bitmap as SkiaBitmap
+import org.jetbrains.skia.Canvas as SkiaCanvas
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.Paint as SkiaPaint
+import org.jetbrains.skia.Rect as SkiaRect
+import org.jetbrains.skia.SamplingMode
 
 @Immutable
 data class TrayUnreadRoom(
@@ -381,6 +389,8 @@ object DesktopTrayMenuBuilder {
 
 object TrayIconRenderer {
     private const val ICON_RESOURCE_PATH = "/icons/hikaria.png"
+    private const val MAX_RENDERED_ICON_CACHE_ENTRIES = 8
+    private const val MAX_NOTIFICATION_AVATAR_BYTES = 8L * 1024L * 1024L
 
     private val baseImage: BufferedImage by lazy {
         val loaded = runCatching {
@@ -391,47 +401,112 @@ object TrayIconRenderer {
         loaded ?: createFallbackIcon()
     }
 
-    private val renderedIconCache = ConcurrentHashMap<Long, BufferedImage>()
+    private val iconCacheLock = Any()
+    private val renderedIconCache = object : LinkedHashMap<Long, BufferedImage>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, BufferedImage>?): Boolean =
+            size > MAX_RENDERED_ICON_CACHE_ENTRIES
+    }
+
+    fun clearCache() {
+        synchronized(iconCacheLock) {
+            renderedIconCache.clear()
+        }
+    }
+
+    internal fun cachedIconCountForTest(): Int = synchronized(iconCacheLock) { renderedIconCache.size }
 
     fun renderIcon(size: Int = 32, hasUnread: Boolean = false): BufferedImage {
         val targetSize = size.coerceAtLeast(16)
         val cacheKey = (targetSize.toLong() shl 1) or (if (hasUnread) 1L else 0L)
-        return renderedIconCache.computeIfAbsent(cacheKey) {
-            val out = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
-            val g: Graphics2D = out.createGraphics()
-            try {
-                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
-                g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
-                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-                g.drawImage(baseImage, 0, 0, targetSize, targetSize, null)
-
-                if (hasUnread) {
-                    val dotDiameter = (targetSize * 0.36).coerceAtLeast(6.0)
-                    val margin = (targetSize * 0.04).coerceAtLeast(1.0)
-                    val x = targetSize - dotDiameter - margin
-                    val y = targetSize - dotDiameter - margin
-                    val dot = Ellipse2D.Double(x, y, dotDiameter, dotDiameter)
-                    g.color = AwtColor(0xFF, 0x3B, 0x30, 0xFF)
-                    g.fill(dot)
-                    g.color = AwtColor(0xFF, 0xFF, 0xFF, 0xE6)
-                    g.stroke = BasicStroke((targetSize * 0.05f).coerceAtLeast(1.0f))
-                    g.draw(dot)
-                }
-            } finally {
-                g.dispose()
-            }
-            out
+        synchronized(iconCacheLock) {
+            renderedIconCache[cacheKey]?.let { return it }
         }
+        val out = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
+        val g: Graphics2D = out.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.drawImage(baseImage, 0, 0, targetSize, targetSize, null)
+
+            if (hasUnread) {
+                val dotDiameter = (targetSize * 0.36).coerceAtLeast(6.0)
+                val margin = (targetSize * 0.04).coerceAtLeast(1.0)
+                val x = targetSize - dotDiameter - margin
+                val y = targetSize - dotDiameter - margin
+                val dot = Ellipse2D.Double(x, y, dotDiameter, dotDiameter)
+                g.color = AwtColor(0xFF, 0x3B, 0x30, 0xFF)
+                g.fill(dot)
+                g.color = AwtColor(0xFF, 0xFF, 0xFF, 0xE6)
+                g.stroke = BasicStroke((targetSize * 0.05f).coerceAtLeast(1.0f))
+                g.draw(dot)
+            }
+        } finally {
+            g.dispose()
+        }
+        synchronized(iconCacheLock) {
+            renderedIconCache[cacheKey] = out
+        }
+        return out
     }
+
+    private fun decodeDownsampledSquareAvatarViaSkia(bytes: ByteArray, targetSize: Int): BufferedImage? = runCatching {
+        SkiaImage.makeFromEncoded(bytes).use { srcImg ->
+            val srcW = srcImg.width
+            val srcH = srcImg.height
+            if (srcW <= 0 || srcH <= 0) return@runCatching null
+            val crop = minOf(srcW, srcH)
+            val sx = ((srcW - crop) / 2).toFloat()
+            val sy = ((srcH - crop) / 2).toFloat()
+            val info = ImageInfo.makeN32Premul(targetSize, targetSize)
+            val bmp = SkiaBitmap().apply { allocPixels(info) }
+            try {
+                val canvas = SkiaCanvas(bmp)
+                val paint = SkiaPaint().apply { isAntiAlias = true }
+                try {
+                    canvas.clear(0)
+                    canvas.drawImageRect(
+                        image = srcImg,
+                        src = SkiaRect.makeXYWH(sx, sy, crop.toFloat(), crop.toFloat()),
+                        dst = SkiaRect.makeWH(targetSize.toFloat(), targetSize.toFloat()),
+                        samplingMode = SamplingMode.MITCHELL,
+                        paint = paint,
+                        strict = false,
+                    )
+                } finally {
+                    paint.close()
+                    canvas.close()
+                }
+                val dstInfo = ImageInfo(targetSize, targetSize, ColorType.BGRA_8888, ColorAlphaType.UNPREMUL)
+                val bgra = bmp.readPixels(dstInfo, targetSize * 4) ?: return@runCatching null
+                val argb = IntArray(targetSize * targetSize)
+                var byteIdx = 0
+                for (i in argb.indices) {
+                    val b = bgra[byteIdx++].toInt() and 0xFF
+                    val gCh = bgra[byteIdx++].toInt() and 0xFF
+                    val r = bgra[byteIdx++].toInt() and 0xFF
+                    val a = bgra[byteIdx++].toInt() and 0xFF
+                    argb[i] = (a shl 24) or (r shl 16) or (gCh shl 8) or b
+                }
+                val square = BufferedImage(targetSize, targetSize, BufferedImage.TYPE_INT_ARGB)
+                square.setRGB(0, 0, targetSize, targetSize, argb, 0, targetSize)
+                square
+            } finally {
+                bmp.close()
+            }
+        }
+    }.getOrNull()
 
     fun renderNotificationAvatarIcon(iconPath: String?, size: Int = 96): BufferedImage {
         val targetSize = size.coerceAtLeast(32)
         val decoded = iconPath
             ?.takeIf { it.isNotBlank() }
             ?.let(::File)
-            ?.takeIf { it.isFile && it.length() > 0L }
+            ?.takeIf { it.isFile && it.length() in 1L..MAX_NOTIFICATION_AVATAR_BYTES }
             ?.let { file ->
-                runCatching { DesktopPlatform.decodeImageBytesToBufferedImage(file.readBytes()) }.getOrNull()
+                val rawBytes = runCatching { file.readBytes() }.getOrNull() ?: return@let null
+                decodeDownsampledSquareAvatarViaSkia(rawBytes, targetSize)
+                    ?: runCatching { DesktopPlatform.decodeImageBytesToBufferedImage(rawBytes) }.getOrNull()
             }
             ?.takeIf { it.width > 0 && it.height > 0 }
             ?: return renderIcon(size = targetSize, hasUnread = false)

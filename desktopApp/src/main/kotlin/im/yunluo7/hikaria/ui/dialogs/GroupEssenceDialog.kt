@@ -358,6 +358,7 @@ fun GroupEssenceDialog(
                                                                 faceId = fid,
                                                                 contentDescription = seg.text.ifBlank { null },
                                                                 animated = false,
+                                                                targetSizeDp = 20.dp,
                                                                 modifier = Modifier.size(20.dp),
                                                             )
                                                         } else {

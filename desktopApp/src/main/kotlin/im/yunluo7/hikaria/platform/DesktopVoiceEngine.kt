@@ -23,6 +23,7 @@ import im.yunluo7.hikaria.protocol.VoiceMetadataCache
 import im.yunluo7.hikaria.protocol.VoicePlaybackSpeed
 import im.yunluo7.hikaria.protocol.VoiceRecordingMode
 import im.yunluo7.hikaria.protocol.VoiceWaveformCodec
+import im.yunluo7.hikaria.ui.media.ByteBudgetLruCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -228,10 +229,32 @@ object PcmTimeStretcher {
 object DesktopAudioDecoder {
     private const val MAX_PCM_BYTES = VOICE_SAMPLE_RATE * 2 * 600 // 10 minutes cap
     private const val MAX_CACHE_ENTRIES = 6
+    internal const val MAX_CACHE_BYTES = 16L * 1024L * 1024L
+    internal const val MODERATE_TRIM_BYTES = 6L * 1024L * 1024L
 
-    private val pcmCache = object : LinkedHashMap<String, DecodedPcm>(MAX_CACHE_ENTRIES, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DecodedPcm>?): Boolean =
-            size > MAX_CACHE_ENTRIES
+    private val pcmCache = ByteBudgetLruCache<String, DecodedPcm>(
+        maxBytes = MAX_CACHE_BYTES,
+        maxEntries = MAX_CACHE_ENTRIES,
+    ) { it.samples.size.toLong() * 2L }
+
+    fun trimMemory(aggressive: Boolean = false) {
+        if (aggressive) {
+            pcmCache.clear()
+        } else {
+            pcmCache.trimToBytes(MODERATE_TRIM_BYTES)
+        }
+    }
+
+    fun clearCache() {
+        pcmCache.clear()
+    }
+
+    internal fun currentCacheBytes(): Long = pcmCache.currentBytes()
+
+    internal fun currentCacheSize(): Int = pcmCache.size()
+
+    internal fun putCachedForTest(key: String, pcm: DecodedPcm) {
+        pcmCache.put(key, pcm)
     }
 
     fun decodeToPcm(file: File): Result<DecodedPcm> {
@@ -239,9 +262,7 @@ object DesktopAudioDecoder {
             return Result.failure(IllegalStateException("语音文件不存在"))
         }
         val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
-        synchronized(pcmCache) {
-            pcmCache[key]?.let { return Result.success(it) }
-        }
+        pcmCache.get(key)?.let { return Result.success(it) }
 
         val result = runCatching {
             val head = ByteArray(12)
@@ -267,9 +288,7 @@ object DesktopAudioDecoder {
             } else {
                 decodeViaFfmpeg(file)
             }
-            synchronized(pcmCache) {
-                pcmCache[key] = decoded
-            }
+            pcmCache.put(key, decoded)
             decoded
         }
         return result
@@ -280,14 +299,42 @@ object DesktopAudioDecoder {
         if (existing != null && existing.durationMs > 0L && existing.waveform.isNotEmpty()) {
             return existing
         }
-        val pcm = decodeToPcm(file).getOrNull() ?: return null
-        val waveform = VoiceWaveformCodec.computeWaveformFromPcm16(pcm.samples)
-        val result = VoiceAnalysisResult(durationMs = pcm.durationMs, waveform = waveform)
+        if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+
+        // Fast streaming 32 KB path for WAV files: computes 100 waveform bars without
+        // file.readBytes(), ShortArray conversion, or polluting pcmCache.
+        VoiceWaveformCodec.analyzeWavFile(file, barCount = 100)?.let { analyzed ->
+            VoiceMetadataCache.put(cacheKey, url, analyzed)
+            return analyzed
+        }
+
+        // If playback already decoded this clip into pcmCache, reuse it without spawning ffmpeg.
+        val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        pcmCache.get(key)?.let { cachedPcm ->
+            val waveform = VoiceWaveformCodec.computeWaveformFromPcm16(cachedPcm.samples)
+            val result = VoiceAnalysisResult(durationMs = cachedPcm.durationMs, waveform = waveform)
+            VoiceMetadataCache.put(cacheKey, url, result)
+            return result
+        }
+
+        // Non-WAV fallback: decode PCM bytes via ffmpeg and compute waveform directly from
+        // little-endian PCM16 bytes without ShortArray allocation or caching full PCM in pcmCache.
+        val pcmBytes = runCatching { decodeViaFfmpegBytes(file) }.getOrNull() ?: return null
+        val durationMs = ((pcmBytes.size / 2).toLong() * 1000L) / VOICE_SAMPLE_RATE
+        val waveform = VoiceWaveformCodec.computeWaveformFromPcm16Bytes(pcmBytes, barCount = 100)
+        val result = VoiceAnalysisResult(durationMs = durationMs, waveform = waveform)
         VoiceMetadataCache.put(cacheKey, url, result)
         return result
     }
 
     private fun decodeViaFfmpeg(file: File): DecodedPcm {
+        val pcmBytes = decodeViaFfmpegBytes(file)
+        val shorts = VoiceWaveformCodec.pcm16BytesToShorts(pcmBytes)
+        val durationMs = (shorts.size.toLong() * 1000L) / VOICE_SAMPLE_RATE
+        return DecodedPcm(samples = shorts, sampleRate = VOICE_SAMPLE_RATE, durationMs = durationMs)
+    }
+
+    private fun decodeViaFfmpegBytes(file: File): ByteArray {
         val ffmpeg = findExecutable("ffmpeg")
             ?: error("需要安装 ffmpeg 以解码并绘制语音波形")
         val process = ProcessBuilder(
@@ -362,9 +409,7 @@ object DesktopAudioDecoder {
                 }
                 error(errMsg)
             }
-            val shorts = VoiceWaveformCodec.pcm16BytesToShorts(pcmBytes)
-            val durationMs = (shorts.size.toLong() * 1000L) / VOICE_SAMPLE_RATE
-            return DecodedPcm(samples = shorts, sampleRate = VOICE_SAMPLE_RATE, durationMs = durationMs)
+            return pcmBytes
         } finally {
             runCatching { process.destroyForcibly() }
         }
@@ -996,22 +1041,20 @@ class DesktopVoiceRecorder {
         DesktopVoicePlaybackController.stop()
         stopCaptureLoop()
         val rawPcm = synchronized(pcmLock) { pcmBuffer.toByteArray() }
-        val shorts = VoiceWaveformCodec.pcm16BytesToShorts(rawPcm)
-        val durMs = (shorts.size.toLong() * 1000L) / VOICE_SAMPLE_RATE
-        if (durMs < MIN_VOICE_RECORD_MS || shorts.isEmpty()) {
+        val sampleCount = rawPcm.size / 2
+        val durMs = (sampleCount.toLong() * 1000L) / VOICE_SAMPLE_RATE
+        if (durMs < MIN_VOICE_RECORD_MS || sampleCount <= 0) {
             resetStateTo(VoiceRecordingMode.READY)
             error("录音时间太短")
         }
         resetStateTo(VoiceRecordingMode.IDLE)
         val wavBytes = VoiceWaveformCodec.encodePcm16MonoWav(rawPcm, VOICE_SAMPLE_RATE)
-        val waveform = VoiceWaveformCodec.computeWaveformFromPcm16(shorts, barCount = 100)
-        val pcm = DecodedPcm(shorts, VOICE_SAMPLE_RATE, durMs)
+        val waveform = VoiceWaveformCodec.computeWaveformFromPcm16Bytes(rawPcm, barCount = 100)
         RecordedVoicePayload(
             wavBytes = wavBytes,
             mimeType = "audio/wav",
             durationMs = durMs,
             waveform = waveform,
-            pcm = pcm,
         )
     }
 

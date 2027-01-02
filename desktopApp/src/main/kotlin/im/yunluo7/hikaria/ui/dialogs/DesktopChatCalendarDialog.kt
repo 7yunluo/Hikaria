@@ -44,6 +44,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +63,7 @@ import im.yunluo7.hikaria.protocol.ChatDateFormatter
 import im.yunluo7.hikaria.ui.components.DesktopVerticalScrollbarOverlay
 import im.yunluo7.hikaria.ui.media.CachedMediaImage
 import im.yunluo7.hikaria.ui.media.MediaLoadingSpinner
+import im.yunluo7.hikaria.ui.media.quantizeDecodeDimensionPx
 import im.yunluo7.hikaria.ui.theme.LocalLiuliPalette
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.Text
@@ -504,6 +506,13 @@ private fun DesktopCalendarDayCellView(
                     val cacheKey = remember(roomId, previewMsgId, previewFile) {
                         MediaCacheKey.forMessageFile(roomId, previewMsgId, previewFile)
                     }
+                    // Preserve short-edge sharpness for ContentScale.Crop on non-square (16:9 / 9:20) photos.
+                    val cellThumbMaxDimPx = quantizeDecodeDimensionPx(
+                        targetDp = 96f,
+                        density = LocalDensity.current.density,
+                        minPx = 96,
+                        maxPx = 192,
+                    )
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -522,7 +531,7 @@ private fun DesktopCalendarDayCellView(
                             contentDescription = ChatDateFormatter.formatFullDate(cell.epochDay),
                             contentScale = ContentScale.Crop,
                             animated = false,
-                            maxDimensionPx = 128,
+                            maxDimensionPx = cellThumbMaxDimPx,
                             showLoadingSpinner = false,
                             modifier = Modifier.fillMaxSize(),
                         )
