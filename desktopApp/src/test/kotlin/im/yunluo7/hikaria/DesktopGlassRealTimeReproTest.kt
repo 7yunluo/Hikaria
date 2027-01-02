@@ -253,6 +253,22 @@ class DesktopGlassRealTimeReproTest {
         return "$label(caps=${bd.snapshotCaptureCount}, hits=${bd.snapshotHitCount}, live=${bd.liveReplayCount}, defTok=$defTok/$defReady, wasBypass=$wasBypass, awaitAdv=$awaitingAdv, pending=$pendingCap, pre=[${dumpPreBlurredImages(bd)}], key=${lastKey.toString().take(120)})"
     }
 
+    private fun resolvePlatformScrollConfigOverride(platformName: String?): androidx.compose.runtime.ProvidedValue<*>? {
+        if (platformName == null) return null
+        val scrollableKt = Class.forName("androidx.compose.foundation.gestures.DesktopScrollable_desktopKt")
+        @Suppress("UNCHECKED_CAST")
+        val localScrollConfig = scrollableKt.getMethod("getLocalScrollConfig").invoke(null)
+            as androidx.compose.runtime.ProvidableCompositionLocal<Any>
+        val configClassName = when (platformName) {
+            "macos" -> "androidx.compose.foundation.gestures.MacOSCocoaConfig"
+            "windows" -> "androidx.compose.foundation.gestures.WindowsWinUIConfig"
+            "linux" -> "androidx.compose.foundation.gestures.LinuxGnomeConfig"
+            else -> error("Unknown platform scroll config: $platformName")
+        }
+        val instance = Class.forName(configClassName).getField("INSTANCE").get(null)
+        return localScrollConfig provides instance
+    }
+
     private fun buildExactChatScrollScene(
         materialStyle: GlassMaterialStyle,
         densityScale: Float = 1f,
@@ -261,12 +277,14 @@ class DesktopGlassRealTimeReproTest {
         useLazyColumnGraphicsLayer: Boolean = true,
         usePerItemGraphicsLayer: Boolean = true,
         contentRevealInitial: Float = 1f,
+        scrollConfigPlatform: String? = null,
     ): ChatSceneHarness {
         val harness = ChatSceneHarness(
             initialMessages = initialMessages,
             contentRevealInitial = contentRevealInitial,
             wallpaperColor = wallpaperColor,
         )
+        val scrollConfigProvided = resolvePlatformScrollConfigOverride(scrollConfigPlatform)
         val scene = ImageComposeScene(
             width = (480 * densityScale).toInt(),
             height = (500 * densityScale).toInt(),
@@ -286,10 +304,12 @@ class DesktopGlassRealTimeReproTest {
                     bubbleClear = true,
                 ),
             ) {
-                CompositionLocalProvider(
-                    LocalWindowHibernating provides false,
-                    LocalWindowDeepHibernating provides false,
-                ) {
+                val baseProviders = buildList {
+                    add(LocalWindowHibernating provides false)
+                    add(LocalWindowDeepHibernating provides false)
+                    if (scrollConfigProvided != null) add(scrollConfigProvided)
+                }.toTypedArray()
+                CompositionLocalProvider(*baseProviders) {
                     val liuli = LocalLiuliPalette.current
                     val isLiquid = liuli.materialStyle == GlassMaterialStyle.LIQUID
                     val sharedRootBackdrop = rememberSinglePassLayerBackdrop()
@@ -760,6 +780,78 @@ class DesktopGlassRealTimeReproTest {
             return img!!
         }
 
+        fun scrolledPixelsFromBottom(densityScale: Float = 1f): Int {
+            val state = listState ?: return 0
+            val firstIdx = state.firstVisibleItemIndex
+            val firstOff = state.firstVisibleItemScrollOffset
+            if (firstIdx <= 0) return firstOff
+            // Lazy index 0 is bottom_anchor (0dp); indices 1..N map to messages[lastIndex..0].
+            var sumPx = 0
+            val msgs = messages
+            for (lazyIdx in 1 until firstIdx) {
+                val revIdx = lazyIdx - 1
+                if (revIdx in msgs.indices) {
+                    sumPx += (msgs[msgs.lastIndex - revIdx].heightDp * densityScale).toInt()
+                }
+            }
+            return sumPx + firstOff
+        }
+
+        fun waitForScrollSettle(
+            maxWaitFrames: Int = 45,
+            postSettleFrames: Int = 4,
+        ): SkiaImage {
+            var img: SkiaImage? = null
+            var waited = 0
+            while (waited < maxWaitFrames && listState?.isScrollInProgress == true) {
+                img = renderFrames(1)
+                waited += 1
+            }
+            assertTrue(
+                "LazyColumn scroll must settle within $maxWaitFrames frames (idx=${listState?.firstVisibleItemIndex}, off=${listState?.firstVisibleItemScrollOffset})",
+                listState?.isScrollInProgress != true,
+            )
+            if (postSettleFrames > 0) {
+                img = renderFrames(postSettleFrames)
+            }
+            return img ?: renderFrames(1)
+        }
+
+        fun wheelScrollUpUntilSettled(
+            position: Offset,
+            burstSteps: Int,
+            deltaYPerStep: Float,
+            minScrolledDeltaPx: Int,
+            densityScale: Float = 1f,
+            maxBursts: Int = 4,
+            postSettleFrames: Int = 5,
+            onBurstStep: ((burst: Int, step: Int, img: SkiaImage) -> Unit)? = null,
+        ): SkiaImage {
+            val startScrolledPx = scrolledPixelsFromBottom(densityScale)
+            var img: SkiaImage? = null
+            for (burst in 1..maxBursts) {
+                val beforeBurstPx = scrolledPixelsFromBottom(densityScale)
+                for (step in 1..burstSteps) {
+                    nowNs += 16_000_000L
+                    scene.sendPointerEvent(
+                        eventType = PointerEventType.Scroll,
+                        position = position,
+                        scrollDelta = Offset(0f, deltaYPerStep),
+                        timeMillis = nowNs / 1_000_000L,
+                    )
+                    val rendered = scene.render(nowNs)
+                    img = rendered
+                    onBurstStep?.invoke(burst, step, rendered)
+                }
+                img = waitForScrollSettle(maxWaitFrames = 45, postSettleFrames = postSettleFrames)
+                val nowScrolledPx = scrolledPixelsFromBottom(densityScale)
+                if (nowScrolledPx - startScrolledPx >= minScrolledDeltaPx || nowScrolledPx == beforeBurstPx) {
+                    break
+                }
+            }
+            return img!!
+        }
+
         fun close() {
             scene.close()
         }
@@ -794,133 +886,135 @@ class DesktopGlassRealTimeReproTest {
         )
     }
 
+    private fun runScenario1WheelAndProgrammaticScroll(
+        style: GlassMaterialStyle,
+        scrollConfigPlatform: String? = null,
+    ) {
+        val label = if (scrollConfigPlatform != null) "$style/$scrollConfigPlatform" else "$style"
+        println("\n==================== SCENARIO 1 ($label) ====================")
+        val h = buildExactChatScrollScene(
+            materialStyle = style,
+            densityScale = 1f,
+            initialMessages = buildScrollTestMessages(),
+            scrollConfigPlatform = scrollConfigPlatform,
+        )
+        try {
+            // Initial settle frames
+            var img = h.renderFrames(4)
+            val initUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
+            val initLower = readRegionAvgRgb(img, 100, 28, 380, 44)
+            val initEdge = readRegionAvgRgb(img, 100, 52, 380, 62)
+            println("[$label] INIT: upper=$initUpper lower=$initLower edge=$initEdge")
+            println("[$label] INIT list: firstIdx=${h.listState!!.firstVisibleItemIndex} firstOff=${h.listState!!.firstVisibleItemScrollOffset} vis=${h.listState!!.layoutInfo.visibleItemsInfo.map { "${it.key}@${it.offset}+${it.size}" }}")
+            println("[$label] INIT ${dumpSinglePass("root", h.rootBackdrop)} ${dumpSinglePass("chat", h.chatBackdrop)}")
+            println("[$label] INIT ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
+
+            assertTrue(
+                "[$label] Initial TopBar upper half must show RED tint (got $initUpper)",
+                initUpper.r > initUpper.b + 30.0 && initUpper.r > initUpper.g + 20.0,
+            )
+            assertTrue(
+                "[$label] Initial TopBar lower half must show RED tint (got $initLower)",
+                initLower.r > initLower.b + 30.0 && initLower.r > initLower.g + 20.0,
+            )
+
+            // --- Phase A: Mouse Wheel Scroll (PointerEventType.Scroll) ---
+            // Dispatch wheel bursts (6 * -2f = -12 units/burst -> ~300px Windows, ~268px Linux, 2 bursts = 240px macOS)
+            // so TopBar lands squarely on BLUE (m3..m6) across all desktop ScrollConfig scales, and wait until
+            // smooth wheel scrolling fully settles (releasing MutatePriority.UserInput) before Phase B.
+            img = h.wheelScrollUpUntilSettled(
+                position = Offset(240f, 250f),
+                burstSteps = 6,
+                deltaYPerStep = -2f,
+                minScrolledDeltaPx = 220,
+                densityScale = 1f,
+                maxBursts = 4,
+                postSettleFrames = 5,
+            ) { burst, step, frameImg ->
+                if (step == 1 || step == 6) {
+                    val u = readRegionAvgRgb(frameImg, 100, 10, 380, 24)
+                    val l = readRegionAvgRgb(frameImg, 100, 28, 380, 44)
+                    println("[$label] WHEEL b=$burst step=$step scrolling=${h.listState!!.isScrollInProgress} idx=${h.listState!!.firstVisibleItemIndex} off=${h.listState!!.firstVisibleItemScrollOffset} upper=$u lower=$l")
+                }
+            }
+            val afterWheelIdx = h.listState!!.firstVisibleItemIndex
+            val afterWheelOff = h.listState!!.firstVisibleItemScrollOffset
+            val wheelUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
+            val wheelLower = readRegionAvgRgb(img, 100, 28, 380, 44)
+            val wheelEdge = readRegionAvgRgb(img, 100, 52, 380, 62)
+            val belowBar = readRegionAvgRgb(img, 100, 75, 380, 95)
+            println("[$label] AFTER WHEEL SETTLED: idx=$afterWheelIdx off=$afterWheelOff vis=${h.listState!!.layoutInfo.visibleItemsInfo.map { "${it.key}@${it.offset}+${it.size}" }} upper=$wheelUpper lower=$wheelLower edge=$wheelEdge belowBar=$belowBar ${dumpSinglePass("chat", h.chatBackdrop)} ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
+            assertTrue(
+                "[$label] Mouse wheel must actually scroll list (idx=$afterWheelIdx off=$afterWheelOff)",
+                afterWheelIdx > 0 || afterWheelOff > 40,
+            )
+            assertTrue(
+                "[$label] After wheel scroll onto BLUE, TopBar UPPER half must show BLUE with NO RED ghost (got $wheelUpper)",
+                wheelUpper.b > wheelUpper.r + 30.0 && wheelUpper.b > wheelUpper.g + 20.0,
+            )
+            assertTrue(
+                "[$label] After wheel scroll onto BLUE, TopBar LOWER half must show BLUE with NO RED ghost (got $wheelLower)",
+                wheelLower.b > wheelLower.r + 30.0 && wheelLower.b > wheelLower.g + 20.0,
+            )
+            assertTrue(
+                "[$label] After wheel scroll onto BLUE, Top EdgeBlur must show BLUE with NO RED ghost (got $wheelEdge)",
+                wheelEdge.b > wheelEdge.r + 20.0,
+            )
+
+            // --- Phase B: Programmatic scrollToItem into pure GREEN wallpaper (m0..m2 transparent) ---
+            h.scope!!.launch { h.listState!!.scrollToItem(9, 0) }
+            for (f in 1..5) {
+                img = h.renderFrames(1)
+                val u = readRegionAvgRgb(img, 100, 10, 380, 24)
+                val l = readRegionAvgRgb(img, 100, 28, 380, 44)
+                val e = readRegionAvgRgb(img, 100, 52, 380, 62)
+                println("[$label] SCROLL_TO_WP settle+$f: vis=${h.listState!!.layoutInfo.visibleItemsInfo.map { "${it.key}@${it.offset}+${it.size}" }} upper=$u lower=$l edge=$e ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
+            }
+            val wpUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
+            val wpLower = readRegionAvgRgb(img, 100, 28, 380, 44)
+            val wpEdge = readRegionAvgRgb(img, 100, 52, 380, 62)
+            assertTrue(
+                "[$label] After scrollToItem onto pure GREEN wallpaper, TopBar UPPER must be GREEN (no RED/BLUE ghost, got $wpUpper)",
+                wpUpper.g > wpUpper.r + 25.0 && wpUpper.g > wpUpper.b + 25.0,
+            )
+            assertTrue(
+                "[$label] After scrollToItem onto pure GREEN wallpaper, TopBar LOWER must be GREEN (no RED/BLUE ghost, got $wpLower)",
+                wpLower.g > wpLower.r + 25.0 && wpLower.g > wpLower.b + 25.0,
+            )
+            assertTrue(
+                "[$label] After scrollToItem onto pure GREEN wallpaper, EdgeBlur must be GREEN (got $wpEdge)",
+                wpEdge.g > wpEdge.r + 25.0 && wpEdge.g > wpEdge.b + 25.0,
+            )
+
+            // --- Phase C: Programmatic animateScrollToItem back to RED (item 0) ---
+            h.scope!!.launch { h.listState!!.animateScrollToItem(0, 0) }
+            for (f in 1..40) {
+                img = h.renderFrames(1)
+                if (f == 1 || f == 10 || f == 20 || f == 40) {
+                    val u = readRegionAvgRgb(img, 100, 10, 380, 24)
+                    val l = readRegionAvgRgb(img, 100, 28, 380, 44)
+                    println("[$label] ANIM_SCROLL f=$f scrolling=${h.listState!!.isScrollInProgress} idx=${h.listState!!.firstVisibleItemIndex} upper=$u lower=$l ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
+                }
+            }
+            val backUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
+            val backLower = readRegionAvgRgb(img, 100, 28, 380, 44)
+            assertTrue(
+                "[$label] After animateScrollToItem back to RED, TopBar UPPER must be RED (got $backUpper)",
+                backUpper.r > backUpper.g + 20.0 && backUpper.r > backUpper.b + 30.0,
+            )
+            assertTrue(
+                "[$label] After animateScrollToItem back to RED, TopBar LOWER must be RED (got $backLower)",
+                backLower.r > backLower.g + 20.0 && backLower.r > backLower.b + 30.0,
+            )
+        } finally {
+            h.close()
+        }
+    }
+
     @Test
     fun scenario1_topBarAndEdgeBlurRealTimeRefreshAcrossWheelAndProgrammaticScroll() {
         for (style in listOf(GlassMaterialStyle.LIQUID, GlassMaterialStyle.FROSTED)) {
-            println("\n==================== SCENARIO 1 ($style) ====================")
-            val h = buildExactChatScrollScene(
-                materialStyle = style,
-                densityScale = 1f,
-                initialMessages = buildScrollTestMessages(),
-            )
-            try {
-                // Initial settle frames
-                var img = h.renderFrames(4)
-                val initUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
-                val initLower = readRegionAvgRgb(img, 100, 28, 380, 44)
-                val initEdge = readRegionAvgRgb(img, 100, 52, 380, 62)
-                println("[$style] INIT: upper=$initUpper lower=$initLower edge=$initEdge")
-                println("[$style] INIT list: firstIdx=${h.listState!!.firstVisibleItemIndex} firstOff=${h.listState!!.firstVisibleItemScrollOffset} vis=${h.listState!!.layoutInfo.visibleItemsInfo.map { "${it.key}@${it.offset}+${it.size}" }}")
-                println("[$style] INIT ${dumpSinglePass("root", h.rootBackdrop)} ${dumpSinglePass("chat", h.chatBackdrop)}")
-                println("[$style] INIT ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
-
-                assertTrue(
-                    "[$style] Initial TopBar upper half must show RED tint (got $initUpper)",
-                    initUpper.r > initUpper.b + 30.0 && initUpper.r > initUpper.g + 20.0,
-                )
-                assertTrue(
-                    "[$style] Initial TopBar lower half must show RED tint (got $initLower)",
-                    initLower.r > initLower.b + 30.0 && initLower.r > initLower.g + 20.0,
-                )
-
-                // --- Phase A: Mouse Wheel Scroll (PointerEventType.Scroll) ---
-                // Dispatch wheel events to scroll UP into older BLUE messages (m3..m6)
-                for (step in 1..10) {
-                    h.nowNs += 16_000_000L
-                    h.scene.sendPointerEvent(
-                        eventType = PointerEventType.Scroll,
-                        position = Offset(240f, 250f),
-                        scrollDelta = Offset(0f, -3f),
-                        timeMillis = h.nowNs / 1_000_000L,
-                    )
-                    img = h.scene.render(h.nowNs)
-                    if (step == 1 || step == 5 || step == 10) {
-                        val u = readRegionAvgRgb(img, 100, 10, 380, 24)
-                        val l = readRegionAvgRgb(img, 100, 28, 380, 44)
-                        println("[$style] WHEEL step=$step scrolling=${h.listState!!.isScrollInProgress} idx=${h.listState!!.firstVisibleItemIndex} off=${h.listState!!.firstVisibleItemScrollOffset} upper=$u lower=$l")
-                    }
-                }
-                val afterWheelIdx = h.listState!!.firstVisibleItemIndex
-                val afterWheelOff = h.listState!!.firstVisibleItemScrollOffset
-                println("[$style] AFTER WHEEL vis=${h.listState!!.layoutInfo.visibleItemsInfo.map { "${it.key}@${it.offset}+${it.size}" }}")
-
-                // Check 1, 2, 3, 5 settled frames after wheel scroll
-                for (f in 1..5) {
-                    img = h.renderFrames(1)
-                    val u = readRegionAvgRgb(img, 100, 10, 380, 24)
-                    val l = readRegionAvgRgb(img, 100, 28, 380, 44)
-                    val e = readRegionAvgRgb(img, 100, 52, 380, 62)
-                    val belowBar = readRegionAvgRgb(img, 100, 75, 380, 95)
-                    println("[$style] WHEEL settle+$f: upper=$u lower=$l edge=$e belowBar=$belowBar ${dumpSinglePass("chat", h.chatBackdrop)} ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
-                }
-                val wheelUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
-                val wheelLower = readRegionAvgRgb(img, 100, 28, 380, 44)
-                val wheelEdge = readRegionAvgRgb(img, 100, 52, 380, 62)
-                assertTrue(
-                    "[$style] Mouse wheel must actually scroll list (idx=$afterWheelIdx off=$afterWheelOff)",
-                    afterWheelIdx > 0 || afterWheelOff > 40,
-                )
-                assertTrue(
-                    "[$style] After wheel scroll onto BLUE, TopBar UPPER half must show BLUE with NO RED ghost (got $wheelUpper)",
-                    wheelUpper.b > wheelUpper.r + 30.0,
-                )
-                assertTrue(
-                    "[$style] After wheel scroll onto BLUE, TopBar LOWER half must show BLUE with NO RED ghost (got $wheelLower)",
-                    wheelLower.b > wheelLower.r + 30.0,
-                )
-                assertTrue(
-                    "[$style] After wheel scroll onto BLUE, Top EdgeBlur must show BLUE/GREEN with NO RED ghost (got $wheelEdge)",
-                    wheelEdge.b > wheelEdge.r + 20.0 || wheelEdge.g > wheelEdge.r + 20.0,
-                )
-
-                // --- Phase B: Programmatic scrollToItem into pure GREEN wallpaper (m0..m2 transparent) ---
-                h.scope!!.launch { h.listState!!.scrollToItem(9, 0) }
-                for (f in 1..5) {
-                    img = h.renderFrames(1)
-                    val u = readRegionAvgRgb(img, 100, 10, 380, 24)
-                    val l = readRegionAvgRgb(img, 100, 28, 380, 44)
-                    val e = readRegionAvgRgb(img, 100, 52, 380, 62)
-                    println("[$style] SCROLL_TO_WP settle+$f: vis=${h.listState!!.layoutInfo.visibleItemsInfo.map { "${it.key}@${it.offset}+${it.size}" }} upper=$u lower=$l edge=$e ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
-                }
-                val wpUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
-                val wpLower = readRegionAvgRgb(img, 100, 28, 380, 44)
-                val wpEdge = readRegionAvgRgb(img, 100, 52, 380, 62)
-                assertTrue(
-                    "[$style] After scrollToItem onto pure GREEN wallpaper, TopBar UPPER must be GREEN (no RED/BLUE ghost, got $wpUpper)",
-                    wpUpper.g > wpUpper.r + 25.0 && wpUpper.g > wpUpper.b + 25.0,
-                )
-                assertTrue(
-                    "[$style] After scrollToItem onto pure GREEN wallpaper, TopBar LOWER must be GREEN (no RED/BLUE ghost, got $wpLower)",
-                    wpLower.g > wpLower.r + 25.0 && wpLower.g > wpLower.b + 25.0,
-                )
-                assertTrue(
-                    "[$style] After scrollToItem onto pure GREEN wallpaper, EdgeBlur must be GREEN (got $wpEdge)",
-                    wpEdge.g > wpEdge.r + 25.0 && wpEdge.g > wpEdge.b + 25.0,
-                )
-
-                // --- Phase C: Programmatic animateScrollToItem back to RED (item 0) ---
-                h.scope!!.launch { h.listState!!.animateScrollToItem(0, 0) }
-                for (f in 1..40) {
-                    img = h.renderFrames(1)
-                    if (f == 1 || f == 10 || f == 20 || f == 40) {
-                        val u = readRegionAvgRgb(img, 100, 10, 380, 24)
-                        val l = readRegionAvgRgb(img, 100, 28, 380, 44)
-                        println("[$style] ANIM_SCROLL f=$f scrolling=${h.listState!!.isScrollInProgress} idx=${h.listState!!.firstVisibleItemIndex} upper=$u lower=$l ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
-                    }
-                }
-                val backUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
-                val backLower = readRegionAvgRgb(img, 100, 28, 380, 44)
-                assertTrue(
-                    "[$style] After animateScrollToItem back to RED, TopBar UPPER must be RED (got $backUpper)",
-                    backUpper.r > backUpper.g + 20.0 && backUpper.r > backUpper.b + 30.0,
-                )
-                assertTrue(
-                    "[$style] After animateScrollToItem back to RED, TopBar LOWER must be RED (got $backLower)",
-                    backLower.r > backLower.g + 20.0 && backLower.r > backLower.b + 30.0,
-                )
-            } finally {
-                h.close()
-            }
+            runScenario1WheelAndProgrammaticScroll(style = style)
         }
     }
 
@@ -1016,27 +1110,20 @@ class DesktopGlassRealTimeReproTest {
             }
             println("POST-BLINK: ${dumpSinglePass("chat", h.chatBackdrop)} ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
 
-            // Single wheel scroll burst onto BLUE, then wait 35 frames for full wheel settle!
-            for (step in 1..6) {
-                h.nowNs += 16_000_000L
-                h.scene.sendPointerEvent(
-                    eventType = PointerEventType.Scroll,
-                    position = Offset(240f * scale, 250f * scale),
-                    scrollDelta = Offset(0f, -3f),
-                    timeMillis = h.nowNs / 1_000_000L,
-                )
-                img = h.scene.render(h.nowNs)
-            }
-            for (f in 1..35) {
-                img = h.renderFrames(1)
-                if (f in listOf(1, 5, 10, 15, 20, 25, 30, 35)) {
-                    println("WHEEL-SETTLE+$f: scrolling=${h.listState!!.isScrollInProgress} upper=${rect(100, 10, 380, 24)} lower=${rect(100, 28, 380, 44)} below=${rect(100, 80, 380, 105)} ${dumpSinglePass("chat", h.chatBackdrop)} ${readGraphicsLayerTopRgb(h.chatBackdrop, scale)} ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
-                }
-            }
+            // Scroll wheel burst(s) past m7_red_top onto BLUE/GREEN across all desktop ScrollConfig scales, then settle!
+            img = h.wheelScrollUpUntilSettled(
+                position = Offset(240f * scale, 250f * scale),
+                burstSteps = 6,
+                deltaYPerStep = -2f,
+                minScrolledDeltaPx = (220 * scale).toInt(),
+                densityScale = scale,
+                maxBursts = 4,
+                postSettleFrames = 5,
+            )
             val settledU = rect(100, 10, 380, 24)
             val settledL = rect(100, 28, 380, 44)
             val below = rect(100, 80, 380, 105)
-            println("FINAL SETTLED WHEEL: upper=$settledU lower=$settledL below=$below")
+            println("FINAL SETTLED WHEEL: scrolling=${h.listState!!.isScrollInProgress} upper=$settledU lower=$settledL below=$below ${dumpSinglePass("chat", h.chatBackdrop)} ${readGraphicsLayerTopRgb(h.chatBackdrop, scale)} ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
             assertTrue("Settled mouse wheel TopBar UPPER must match BLUE/GREEN with NO RED ghost (upper=$settledU below=$below)", settledU.r < 60.0)
             assertTrue("Settled mouse wheel TopBar LOWER must match BLUE/GREEN with NO RED ghost (lower=$settledL below=$below)", settledL.r < 60.0)
         } finally {
@@ -1320,13 +1407,14 @@ class DesktopGlassRealTimeReproTest {
         }
     }
 
-    @Test
-    fun scenario4_idleHoverAndCursorBlinkZeroStormThenSubsequentScrollAndRoomSwitch() {
-        println("\n==================== SCENARIO 4 (Idle Hover / Cursor Blink + Subsequent Scroll & Switch) ====================")
+    private fun runScenario4IdleHoverAndSubsequentScroll(scrollConfigPlatform: String? = null) {
+        val tag = scrollConfigPlatform ?: "host"
+        println("\n==================== SCENARIO 4 ($tag: Idle Hover / Cursor Blink + Subsequent Scroll & Switch) ====================")
         val h = buildExactChatScrollScene(
             materialStyle = GlassMaterialStyle.LIQUID,
             densityScale = 1f,
             initialMessages = buildScrollTestMessages(),
+            scrollConfigPlatform = scrollConfigPlatform,
         )
         try {
             var img = h.renderFrames(4)
@@ -1334,7 +1422,7 @@ class DesktopGlassRealTimeReproTest {
             val compBd = h.composerCachedBackdrop!!
             val hdrCapsInit = hdrBd.snapshotCaptureCount
             val compCapsInit = compBd.snapshotCaptureCount
-            println("SETTLED INIT: hdrCaps=$hdrCapsInit compCaps=$compCapsInit ${dumpCachedBackdrop("header", hdrBd)}")
+            println("[$tag] SETTLED INIT: hdrCaps=$hdrCapsInit compCaps=$compCapsInit ${dumpCachedBackdrop("header", hdrBd)}")
 
             // Simulate 12 hover redraws + 12 cursor-blink chatLayer redraws while settled
             for (i in 1..12) {
@@ -1342,28 +1430,26 @@ class DesktopGlassRealTimeReproTest {
                 h.chatBlinkTick += 1
                 img = h.renderFrames(1)
             }
-            println("AFTER 12 IDLE/BLINK FRAMES: hdrCaps=${hdrBd.snapshotCaptureCount} compCaps=${compBd.snapshotCaptureCount} chatRecVer=${h.chatBackdrop!!.recordVersion}")
-            assertEquals("Header must NOT re-capture during idle hover/cursor blink", hdrCapsInit, hdrBd.snapshotCaptureCount)
-            assertEquals("Composer must NOT re-capture during idle hover/cursor blink", compCapsInit, compBd.snapshotCaptureCount)
+            println("[$tag] AFTER 12 IDLE/BLINK FRAMES: hdrCaps=${hdrBd.snapshotCaptureCount} compCaps=${compBd.snapshotCaptureCount} chatRecVer=${h.chatBackdrop!!.recordVersion}")
+            assertEquals("[$tag] Header must NOT re-capture during idle hover/cursor blink", hdrCapsInit, hdrBd.snapshotCaptureCount)
+            assertEquals("[$tag] Composer must NOT re-capture during idle hover/cursor blink", compCapsInit, compBd.snapshotCaptureCount)
 
-            // Subsequent mouse-wheel scroll MUST STILL update 100% to BLUE/GREEN once settled!
-            for (step in 1..5) {
-                h.nowNs += 16_000_000L
-                h.scene.sendPointerEvent(
-                    eventType = PointerEventType.Scroll,
-                    position = Offset(240f, 250f),
-                    scrollDelta = Offset(0f, -2f),
-                    timeMillis = h.nowNs / 1_000_000L,
-                )
-                img = h.scene.render(h.nowNs)
-            }
-            // Wait 30 frames so wheel smooth-scroll finishes and settles completely
-            img = h.renderFrames(30)
+            // Subsequent mouse-wheel scroll MUST STILL update 100% to BLUE/GREEN once settled
+            // (scroll at least 220px past m7_red_top on all desktop ScrollConfigs: Windows/Linux/macOS)!
+            img = h.wheelScrollUpUntilSettled(
+                position = Offset(240f, 250f),
+                burstSteps = 5,
+                deltaYPerStep = -2f,
+                minScrolledDeltaPx = 220,
+                densityScale = 1f,
+                maxBursts = 4,
+                postSettleFrames = 5,
+            )
             val afterScrollUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
             val afterScrollLower = readRegionAvgRgb(img, 100, 28, 380, 44)
-            println("POST-IDLE SCROLL SETTLED: scrolling=${h.listState!!.isScrollInProgress} upper=$afterScrollUpper lower=$afterScrollLower ${dumpCachedBackdrop("header", hdrBd)}")
-            assertTrue("Post-idle wheel scroll TopBar UPPER must update to BLUE/GREEN with NO RED ghost ($afterScrollUpper)", afterScrollUpper.r < 60.0)
-            assertTrue("Post-idle wheel scroll TopBar LOWER must update to BLUE/GREEN with NO RED ghost ($afterScrollLower)", afterScrollLower.r < 60.0)
+            println("[$tag] POST-IDLE SCROLL SETTLED: scrolling=${h.listState!!.isScrollInProgress} scrolledPx=${h.scrolledPixelsFromBottom(1f)} upper=$afterScrollUpper lower=$afterScrollLower ${dumpCachedBackdrop("header", hdrBd)}")
+            assertTrue("[$tag] Post-idle wheel scroll TopBar UPPER must update to BLUE/GREEN with NO RED ghost ($afterScrollUpper)", afterScrollUpper.r < 60.0)
+            assertTrue("[$tag] Post-idle wheel scroll TopBar LOWER must update to BLUE/GREEN with NO RED ghost ($afterScrollLower)", afterScrollLower.r < 60.0)
 
             // More idle ticks, then room switch to GREEN
             val capsBeforeIdle2 = hdrBd.snapshotCaptureCount
@@ -1372,19 +1458,24 @@ class DesktopGlassRealTimeReproTest {
                 h.chatBlinkTick += 1
                 img = h.renderFrames(1)
             }
-            assertEquals("Second idle phase must NOT re-capture", capsBeforeIdle2, hdrBd.snapshotCaptureCount)
+            assertEquals("[$tag] Second idle phase must NOT re-capture", capsBeforeIdle2, hdrBd.snapshotCaptureCount)
 
             h.roomId = 99L
             h.messages = (0..8).map { ReproMessage("g_$it", Color(0xFF00E676), heightDp = 100) }
             img = h.renderFrames(5)
             val afterSwitchUpper = readRegionAvgRgb(img, 100, 10, 380, 24)
             val afterSwitchLower = readRegionAvgRgb(img, 100, 28, 380, 44)
-            println("POST-IDLE ROOM SWITCH: upper=$afterSwitchUpper lower=$afterSwitchLower ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
-            assertTrue("Post-idle room switch TopBar UPPER must update to GREEN ($afterSwitchUpper)", afterSwitchUpper.g > afterSwitchUpper.b + 25.0 && afterSwitchUpper.g > afterSwitchUpper.r + 25.0)
-            assertTrue("Post-idle room switch TopBar LOWER must update to GREEN ($afterSwitchLower)", afterSwitchLower.g > afterSwitchLower.b + 25.0 && afterSwitchLower.g > afterSwitchLower.r + 25.0)
+            println("[$tag] POST-IDLE ROOM SWITCH: upper=$afterSwitchUpper lower=$afterSwitchLower ${dumpCachedBackdrop("header", h.headerCachedBackdrop)}")
+            assertTrue("[$tag] Post-idle room switch TopBar UPPER must update to GREEN ($afterSwitchUpper)", afterSwitchUpper.g > afterSwitchUpper.b + 25.0 && afterSwitchUpper.g > afterSwitchUpper.r + 25.0)
+            assertTrue("[$tag] Post-idle room switch TopBar LOWER must update to GREEN ($afterSwitchLower)", afterSwitchLower.g > afterSwitchLower.b + 25.0 && afterSwitchLower.g > afterSwitchLower.r + 25.0)
         } finally {
             h.close()
         }
+    }
+
+    @Test
+    fun scenario4_idleHoverAndCursorBlinkZeroStormThenSubsequentScrollAndRoomSwitch() {
+        runScenario4IdleHoverAndSubsequentScroll()
     }
 
     @Test
@@ -1772,25 +1863,20 @@ class DesktopGlassRealTimeReproTest {
                 val initU = readRegionAvgRgb(img, 100, 10, 380, 24)
                 val initL = readRegionAvgRgb(img, 100, 28, 380, 44)
                 println("[3a. Single Wheel Notch Crossing] INIT: upper=$initU lower=$initL vis=${h.listState!!.layoutInfo.visibleItemsInfo.map { "${it.key}@${it.offset}+${it.size}" }}")
-                // Mouse-wheel scroll moves m2_red (y=-6..74) down below TopBar so m1_wp (GREEN) fills y=0..66!
-                for (step in 1..3) {
-                    h.nowNs += 16_000_000L
-                    h.scene.sendPointerEvent(
-                        eventType = PointerEventType.Scroll,
-                        position = Offset(240f, 250f),
-                        scrollDelta = Offset(0f, -2.5f),
-                        timeMillis = h.nowNs / 1_000_000L,
-                    )
-                    img = h.scene.render(h.nowNs)
-                }
-                for (f in 1..25) {
-                    img = h.renderFrames(1)
-                    if (f in listOf(1, 2, 5, 10, 25)) {
-                        println("[3a. Single Wheel Notch] f=$f scrolling=${h.listState!!.isScrollInProgress} upper=${readRegionAvgRgb(img, 100, 10, 380, 24)} lower=${readRegionAvgRgb(img, 100, 28, 380, 44)} vis=${h.listState!!.layoutInfo.visibleItemsInfo.map { "${it.key}@${it.offset}+${it.size}" }} ${dumpCachedBackdrop("hdr", h.headerCachedBackdrop)}")
-                    }
-                }
+                // Mouse-wheel scroll moves m2_red (y=-6..74) down well below TopBar so m1_wp (GREEN) fills y=0..66
+                // across all desktop ScrollConfig scales (Windows/Linux/macOS)!
+                img = h.wheelScrollUpUntilSettled(
+                    position = Offset(240f, 250f),
+                    burstSteps = 3,
+                    deltaYPerStep = -2.5f,
+                    minScrolledDeltaPx = 140,
+                    densityScale = 1f,
+                    maxBursts = 3,
+                    postSettleFrames = 5,
+                )
                 val finalU = readRegionAvgRgb(img, 100, 10, 380, 24)
                 val finalL = readRegionAvgRgb(img, 100, 28, 380, 44)
+                println("[3a. Single Wheel Notch] SETTLED: scrolling=${h.listState!!.isScrollInProgress} upper=$finalU lower=$finalL vis=${h.listState!!.layoutInfo.visibleItemsInfo.map { "${it.key}@${it.offset}+${it.size}" }} ${dumpCachedBackdrop("hdr", h.headerCachedBackdrop)}")
                 if (!(finalU.g > finalU.r + 25.0 && finalL.g > finalL.r + 25.0)) {
                     results.add("Wheel Notch Settle FROZEN RED: upper=$finalU lower=$finalL")
                 }
@@ -2200,6 +2286,19 @@ class DesktopGlassRealTimeReproTest {
             } finally {
                 scene.close()
             }
+        }
+    }
+
+    @Test
+    fun scenario6_crossPlatformWheelScrollConfigsRefreshCleanly() {
+        for (platform in listOf("macos", "windows", "linux")) {
+            runScenario1WheelAndProgrammaticScroll(
+                style = GlassMaterialStyle.LIQUID,
+                scrollConfigPlatform = platform,
+            )
+            runScenario4IdleHoverAndSubsequentScroll(
+                scrollConfigPlatform = platform,
+            )
         }
     }
 }
